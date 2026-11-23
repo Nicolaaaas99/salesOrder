@@ -1506,7 +1506,11 @@ export function OrderAssistantScreen({
         )}
 
         {/* Split pane: history grid | draft */}
-        <div className="grid grid-cols-[1fr_380px] gap-2 flex-1 min-h-0">
+        {/* grid-rows-[minmax(0,1fr)] pins the single row to the available
+            height. Without it the implicit row is content-sized, so a long
+            draft grows the row past the viewport and pushes the Continue
+            button below the fold. */}
+        <div className="grid grid-cols-[1fr_380px] grid-rows-[minmax(0,1fr)] gap-2 flex-1 min-h-0">
           <HistoryGrid
             orders={orders}
             isLoading={isLoadingOrders}
