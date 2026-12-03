@@ -192,6 +192,17 @@ export function OrderAssistantScreen({
   const { defaultWarehouseCode, sessionDate, role } = useAuth();
   const [routes, setRoutes] = useState<Option[]>([]);
   const [selectedRoute, setSelectedRoute] = useState<Option | null>(null);
+  // Enter / Tab in the Route box picks the top match, then the cursor goes
+  // to the Customer box (2026-12-03). That box is rebuilt per route (keyed),
+  // so it's focused once the new one is mounted.
+  const customerSelectRef = useRef<any>(null);
+  const routeKeyAt = useRef(0);
+  const focusCustomerNext = useRef(false);
+  useEffect(() => {
+    if (!focusCustomerNext.current) return;
+    focusCustomerNext.current = false;
+    requestAnimationFrame(() => customerSelectRef.current?.focus());
+  }, [selectedRoute]);
   const [selectedCustomer, setSelectedCustomer] = useState<Option | null>(null);
   // Customer → number of orders already placed TODAY on this route. Fetched
   // whenever the route changes and after every successful order placement so
@@ -1341,10 +1352,15 @@ export function OrderAssistantScreen({
                       // by mistake" escape) before the switch takes
                       // effect. Clearing the route also clears the
                       // customer, so the same gate applies.
+                      const byKey = Date.now() - routeKeyAt.current < 500;
                       tryLeaveCurrentCustomer(() => {
+                        if (next && byKey) focusCustomerNext.current = true;
                         setSelectedRoute(next);
                         if (!next) setSelectedCustomer(null);
                       });
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === "Tab") routeKeyAt.current = Date.now();
                     }}
                     placeholder="Search..."
                     isDisabled={isLoadingRoutes}
@@ -1361,6 +1377,7 @@ export function OrderAssistantScreen({
                     Customer
                   </div>
                   <AsyncSelect
+                    ref={customerSelectRef}
                     key={selectedRoute?.value ?? "all"}
                     cacheOptions={!!selectedRoute}
                     defaultOptions

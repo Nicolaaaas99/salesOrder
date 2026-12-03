@@ -1,7 +1,6 @@
 import { Suspense, lazy, useState } from "react";
-import { BarChart3, ClipboardList, History, Inbox, Shield, Target as TargetIcon, Truck } from "lucide-react";
+import { BarChart3, ClipboardList, History, Inbox, Target as TargetIcon, Truck } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
-import { AdminUsersScreen } from "./AdminUsersScreen";
 import { DeliveriesScreen } from "./DeliveriesScreen";
 import { OrderIntakeScreen } from "./OrderIntakeScreen";
 import { CustomerSalesHistoryScreen } from "./CustomerSalesHistoryScreen";
@@ -23,7 +22,7 @@ const loadingScreen = (
 /** Hub landing for the Analytics tab. Contact Log card remains hidden
  *  until that phase is built — add it back here when ready. */
 type View =
-  | "hub" | "deliveries" | "order-intake" | "customer-history" | "performance" | "admin-users"
+  | "hub" | "deliveries" | "order-intake" | "customer-history" | "performance"
   | "targets" | "inbox" | "models";
 
 type Props = {
@@ -34,7 +33,6 @@ type Props = {
 
 export function AnalyticsScreen({ onOpenOrder }: Props = {}) {
   const { role } = useAuth();
-  const isAdmin = role === "ADMIN";
   const isSupervisorPlus = role === "SUPERVISOR" || role === "ADMIN";
   // Forecasting management screens: SUPERVISOR + ADMIN (backend enforces too).
   const canManage = FORECASTING_UI_ENABLED && (role === "SUPERVISOR" || role === "ADMIN");
@@ -53,9 +51,6 @@ export function AnalyticsScreen({ onOpenOrder }: Props = {}) {
   }
   if (view === "performance" && TARGETS_FEATURE_ENABLED) {
     return <PerformanceScreen onBack={backToHub} />;
-  }
-  if (view === "admin-users" && isSupervisorPlus) {
-    return <AdminUsersScreen onBack={backToHub} />;
   }
   if (canManage && (view === "targets" || view === "inbox" || view === "models")) {
     return (
@@ -135,19 +130,6 @@ export function AnalyticsScreen({ onOpenOrder }: Props = {}) {
                 onClick={() => setView("models")}
               />
             </>
-          )}
-          {isSupervisorPlus && (
-            <HubCard
-              icon={<Shield className="w-6 h-6" />}
-              iconClass="bg-purple-100 text-purple-700"
-              title="Users & Roles"
-              description={
-                isAdmin
-                  ? "Add agents, set roles and warehouses, see who is online."
-                  : "Set agents' warehouses, see who is online."
-              }
-              onClick={() => setView("admin-users")}
-            />
           )}
         </div>
       </div>

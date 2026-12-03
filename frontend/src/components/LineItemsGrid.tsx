@@ -445,25 +445,25 @@ export function LineItemsGrid({
   const warehouseOptions = warehouses.map((w) => ({
     key: w.code, display: w.code, description: w.description,
   }));
-  const taxOptions = taxTypes.map((t) => ({
-    key: t.id, display: t.code, description: t.description, extra: `${t.rate}%`,
-  }));
 
   const priceLabel = taxMode === "Inclusive" ? "Price (incl)" : "Price (excl)";
   const lineTotalLabel = taxMode === "Inclusive" ? "Line Incl" : "Line Excl";
   const lastLineHasItem = lines.length > 0 && !!lines[lines.length - 1].stock_code;
 
-  // Grow the Qty column so even large quantities stay fully visible as the
-  // rep types. Measurements: .cell-input has 6px horizontal padding; the TD
-  // adds 5px — so 22 px of chrome before any digits. Each monospace digit
-  // at 12 px font is ~8 px, so 11 px/digit + 34 px padding gives slack even
-  // on OS DPI scaling. Floored at the original 70 px so short-digit orders
-  // look identical to before.
-  const maxQtyDigits = Math.max(
-    2,
-    ...lines.map((l) => String(Math.floor(l.quantity || 0)).length),
+  // Qty column: wide enough for the longest quantity on the order, decimals
+  // included. A <th> width is only a HINT in an auto-layout table, so the
+  // cell's inner box gets a hard min-width (qtyInnerPx) the table must
+  // respect: 9 px per character + input padding/border (14) + the pack
+  // lock button and gap (20). Floor 72 px; grows with longer quantities.
+  const maxQtyChars = Math.max(
+    3,
+    ...lines.map((l) => String(Math.round((l.quantity || 0) * 100) / 100).length),
   );
-  const qtyColumnPx = Math.max(70, maxQtyDigits * 11 + 34);
+  const qtyInnerPx = Math.max(72, maxQtyChars * 9 + 14 + 20);
+  const qtyColumnPx = qtyInnerPx + 10; // + td padding
+  // Disc % isn't captured any more; the column only comes back for an order
+  // that already carries a line discount, so a discount is never hidden.
+  const showDiscount = lines.some((l) => (l.discount_percent || 0) !== 0);
 
   return (
     <section className="panel grid-panel">
@@ -474,23 +474,21 @@ export function LineItemsGrid({
         )}
       </header>
       <div className="grid-scroll">
-        <table className="line-grid">
+        <table className="line-grid line-grid--left">
           <thead>
             <tr>
               <th style={{ width: 30 }}>#</th>
               <th style={{ width: 42 }}>Mod</th>
               <th style={{ width: 130 }}>Item</th>
-              <th style={{ width: 190 }}>Item Description</th>
-              <th style={{ width: 180 }}>Description</th>
+              <th style={{ width: 240 }}>Description</th>
               <th style={{ width: 125 }}>Warehouse</th>
               <th style={{ width: 70 }}>Avail.</th>
               <th style={{ width: 50 }}>Pack</th>
-              <th style={{ width: qtyColumnPx }}>Qty</th>
+              <th style={{ width: qtyColumnPx, minWidth: qtyColumnPx }}>Qty</th>
               <th style={{ width: 50 }}>UOM</th>
               <th style={{ width: 100 }}>{priceLabel}</th>
-              <th style={{ width: 80 }}>Tax</th>
               <th style={{ width: 55 }}>Rate %</th>
-              <th style={{ width: 60 }}>Disc %</th>
+              {showDiscount && <th style={{ width: 60 }}>Disc %</th>}
               <th style={{ width: 100 }}>{lineTotalLabel}</th>
               <th style={{ width: 90 }}>Tax Amt</th>
               <th style={{ width: 28 }}></th>
@@ -618,7 +616,6 @@ export function LineItemsGrid({
                       }}
                     />
                   </td>
-                  <td className="ellipsis" title={line.item_description}>{line.item_description}</td>
                   <td>
                     <input
                       className="cell-input"
@@ -626,6 +623,13 @@ export function LineItemsGrid({
                       disabled={cellsDisabled}
                       maxLength={100}
                       onChange={(e) => updateLine(i, { description: e.target.value })}
+                      // Never left empty: a blank description goes back to
+                      // the item's own description when the cell is left.
+                      onBlur={(e) => {
+                        if (!e.target.value.trim()) {
+                          updateLine(i, { description: line.item_description });
+                        }
+                      }}
                     />
                   </td>
                   <td>
@@ -656,7 +660,15 @@ export function LineItemsGrid({
                     {hasItem && line.pack_size > 1 ? `× ${line.pack_size}` : ""}
                   </td>
                   <td data-qty>
-                    <div className="flex items-center gap-0.5">
+                    <div
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "minmax(0, 1fr) auto",
+                        alignItems: "center",
+                        gap: 2,
+                        minWidth: qtyInnerPx,
+                      }}
+                    >
                       <NumberCell
                         className="cell-input num"
                         value={line.quantity}
@@ -743,26 +755,17 @@ export function LineItemsGrid({
                     )}
                     <BrokenPriceFlag line={line} taxTypes={taxTypes} />
                   </td>
-                  <td>
-                    <SelectCell
-                      value={line.tax_type_id}
-                      options={taxOptions}
-                      minDropdownWidth={320}
-                      disabled={cellsDisabled}
-                      readOnly
-                      allowClear={false}
-                      onChange={(v) => updateLine(i, { tax_type_id: v == null ? null : Number(v) })}
-                    />
-                  </td>
                   <td className="num">{hasItem ? fmtNumber(rate) : ""}</td>
-                  <td>
-                    <NumberCell
-                      className="cell-input num"
-                      value={line.discount_percent}
-                      disabled={cellsDisabled}
-                      onChange={(v) => updateLine(i, { discount_percent: v })}
-                    />
-                  </td>
+                  {showDiscount && (
+                    <td>
+                      <NumberCell
+                        className="cell-input num"
+                        value={line.discount_percent}
+                        disabled={cellsDisabled}
+                        onChange={(v) => updateLine(i, { discount_percent: v })}
+                      />
+                    </td>
+                  )}
                   <td className="num">{hasItem ? fmtNumber(lineDisplayed) : ""}</td>
                   <td className="num">{hasItem ? fmtNumber(lineTax) : ""}</td>
                   <td>

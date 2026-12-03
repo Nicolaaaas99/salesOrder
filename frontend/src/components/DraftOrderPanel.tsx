@@ -331,9 +331,8 @@ export function DraftOrderPanel({
                 >
                   Units
                 </th>
-                <th className="text-center py-0.5 px-1 font-medium w-[40px] leading-tight">
-                  <div>Price</div>
-                  <div className="text-[9px] font-normal text-gray-500">(incl)</div>
+                <th className="text-center py-1 px-1 font-medium w-[72px] whitespace-nowrap">
+                  Price <span className="font-normal text-gray-500">(Incl)</span>
                 </th>
                 <th className="text-right py-1 px-1 font-medium w-16">Total</th>
                 <th className="w-6"></th>

@@ -1,17 +1,16 @@
 import { useCallback, useMemo, useState } from "react";
-import { FileClock, LogOut, UserCircle } from "lucide-react";
 import { SalesOrderTab } from "./components/SalesOrderTab";
 import { OrderAssistantScreen } from "./components/OrderAssistantScreen";
 import { AnalyticsScreen } from "./components/AnalyticsScreen";
 import { LoginScreen } from "./components/LoginScreen";
 import { SessionDateModal } from "./components/SessionDateModal";
 import { DefaultWarehouseModal } from "./components/DefaultWarehouseModal";
-import { WarehouseSwitcher } from "./components/WarehouseSwitcher";
+import { AppSidebar, SIDEBAR_ICONS, type SidebarItem } from "./components/AppSidebar";
+import { AdminUsersScreen } from "./components/AdminUsersScreen";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { useAutoReloadOnNewVersion } from "./utils/autoReload";
 import { useHeartbeat } from "./utils/useHeartbeat";
 import { usePendingReviewCount } from "./utils/usePendingReviewCount";
-import { CountBadge } from "./components/CountBadge";
 import { DraftsModal, StaleDraftsPrompt } from "./components/DraftsDialogs";
 import { ConfirmDialogHost } from "./components/ConfirmDialog";
 import { api } from "./api/client";
@@ -30,7 +29,7 @@ function readFinishLater(): Set<number> {
   }
 }
 
-type View = "assistant" | "order" | "overview";
+type View = "assistant" | "order" | "overview" | "users";
 
 // Toggle the Sales Order Entry tab button on/off without touching the rest
 // of the plumbing. The view itself stays mounted so the Edit flow from
@@ -59,7 +58,8 @@ function AppShell() {
 }
 
 function AuthenticatedApp() {
-  const { username, role, logout } = useAuth();
+  const { role } = useAuth();
+  const isSupervisorPlus = role === "SUPERVISOR" || role === "ADMIN";
   // Keeps this user "online" on Users & Roles while the app is open.
   useHeartbeat(true);
   const [view, setView] = useState<View>("assistant");
@@ -155,6 +155,20 @@ function AuthenticatedApp() {
     [finishLater, openDraft],
   );
 
+  // Left-hand menu (was the top tabs, 2026-12-03). Users & Roles is its
+  // own section (was a card on Analytics), supervisors + admins as before.
+  const sidebarItems: SidebarItem[] = [
+    { id: "assistant", label: "Order Assistant", icon: SIDEBAR_ICONS.assistant },
+    ...(SHOW_SALES_ORDER_ENTRY_TAB
+      ? [{
+          id: "order", label: "Sales Order Entry", icon: SIDEBAR_ICONS.order,
+          badge: pendingReviews, badgeTitle: "orders waiting for price review",
+        }]
+      : []),
+    { id: "overview", label: "Analytics", icon: SIDEBAR_ICONS.overview },
+    ...(isSupervisorPlus ? [{ id: "users", label: "Users & Roles", icon: SIDEBAR_ICONS.users }] : []),
+  ];
+
   const handleEditDone = useCallback(() => {
     if (!originAfterEdit) return;
     setView(originAfterEdit);
@@ -162,75 +176,18 @@ function AuthenticatedApp() {
   }, [originAfterEdit]);
 
   return (
-    <div className="h-screen flex flex-col">
-      <nav className="app-tabbar flex-shrink-0 flex items-center">
-        <div className="flex gap-1">
-          <button
-            className={`app-tab ${view === "assistant" ? "app-tab--active" : ""}`}
-            onClick={() => setView("assistant")}
-          >
-            Order Assistant
-          </button>
-          {SHOW_SALES_ORDER_ENTRY_TAB && (
-            <button
-              className={`app-tab ${view === "order" ? "app-tab--active" : ""}`}
-              onClick={() => setView("order")}
-            >
-              Sales Order Entry
-              <CountBadge count={pendingReviews} title="orders waiting for price review" />
-            </button>
-          )}
-          <button
-            className={`app-tab ${view === "overview" ? "app-tab--active" : ""}`}
-            onClick={() => setView("overview")}
-          >
-            Analytics
-          </button>
-        </div>
-
-        <div className="ml-auto flex items-center gap-3 pr-3">
-          <button
-            onClick={() => setDraftsOpen(true)}
-            className="flex items-center gap-1 text-xs text-gray-700 hover:text-blue-700"
-            title="Orders you saved as a draft"
-          >
-            <FileClock className="w-3.5 h-3.5" />
-            Drafts
-            <CountBadge count={drafts.length} title="draft orders" />
-          </button>
-          <WarehouseSwitcher />
-          <span className="flex items-center gap-1 text-xs text-gray-600">
-            <UserCircle className="w-4 h-4 text-gray-500" />
-            {username}
-            {role && (
-              <span
-                className={`ml-1 inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
-                  role === "ADMIN"
-                    ? "bg-purple-100 text-purple-700 border border-purple-200"
-                    : role === "SUPERVISOR"
-                      ? "bg-blue-100 text-blue-700 border border-blue-200"
-                      : "bg-gray-100 text-gray-600 border border-gray-200"
-                }`}
-                title={`Signed in as ${role.toLowerCase()}`}
-              >
-                {role}
-              </span>
-            )}
-          </span>
-          <button
-            onClick={logout}
-            className="flex items-center gap-1 text-xs text-gray-600 hover:text-red-600"
-            title="Sign out"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            Sign out
-          </button>
-        </div>
-      </nav>
+    <div className="h-screen flex">
+      <AppSidebar
+        items={sidebarItems}
+        active={view}
+        onPick={(id) => setView(id as View)}
+        draftsCount={drafts.length}
+        onOpenDrafts={() => setDraftsOpen(true)}
+      />
 
       {/* Sized views fit the remaining viewport; SalesOrderTab manages its own
           overflow (its content can be tall), the other two fit exactly. */}
-      <main className="flex-1 min-h-0">
+      <main className="flex-1 min-w-0 h-full">
         <div
           className="h-full"
           style={{ display: view === "assistant" ? "block" : "none" }}
@@ -262,6 +219,12 @@ function AuthenticatedApp() {
         >
           <AnalyticsScreen onOpenOrder={openOrderInEntryTab} />
         </div>
+        {/* Mounted only while open: it loads the user list on open. */}
+        {isSupervisorPlus && view === "users" && (
+          <div className="h-full overflow-y-auto">
+            <AdminUsersScreen />
+          </div>
+        )}
       </main>
 
       {draftsOpen && (

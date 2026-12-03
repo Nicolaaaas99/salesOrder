@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { User, Phone, Mail, Pencil, Check, X } from "lucide-react";
+import { User, Phone, Mail, MapPin, Pencil, Check, X } from "lucide-react";
 import type { CustomerDetail } from "../api/types";
 import { api } from "../api/client";
 
@@ -76,6 +76,12 @@ export function CustomerContactStrip({ customer, onUpdated }: Props) {
       cancel();
     }
   }
+
+  const address = (customer.delivery_address || "")
+    .split("\n")
+    .map((x) => x.trim())
+    .filter(Boolean)
+    .join(", ");
 
   if (isEditing) {
     return (
@@ -193,7 +199,7 @@ export function CustomerContactStrip({ customer, onUpdated }: Props) {
           <span className="text-gray-400">—</span>
         )}
       </span>
-      <span className="flex items-center gap-1.5 text-gray-700 min-w-0 flex-1">
+      <span className="flex items-center gap-1.5 text-gray-700 min-w-0">
         <Mail className="w-4 h-4 text-gray-400 flex-shrink-0" />
         {customer.contact_email ? (
           <a
@@ -205,6 +211,18 @@ export function CustomerContactStrip({ customer, onUpdated }: Props) {
           </a>
         ) : (
           <span className="text-gray-400">—</span>
+        )}
+      </span>
+      {/* Physical address (Evolution's Physical1-5 + code), one line; the
+          full address shows on hover. Read-only. */}
+      <span className="flex items-center gap-1.5 text-gray-700 min-w-0 flex-1">
+        <MapPin className="w-4 h-4 text-gray-400 flex-shrink-0" />
+        {address ? (
+          <span className="truncate" title={customer.delivery_address}>
+            {address}
+          </span>
+        ) : (
+          <span className="text-gray-400">No physical address</span>
         )}
       </span>
     </div>
