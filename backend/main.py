@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 import config
 from request_context import current_request_path
-from routers import auth, lookups, sales_orders, debug, history, contact_log, analytics, order_intake, order_import, drafts, price_review, targets, admin, forecasting
+from routers import auth, lookups, sales_orders, debug, history, contact_log, analytics, order_intake, order_import, drafts, price_review, targets, admin, forecasting, pricing, price_alerts, deals
 from connection import connect
 
 # Log to stdout so IIS httpPlatformHandler writes it to backend\logs\stdout_*.log
@@ -47,6 +47,7 @@ app.add_middleware(
 
 api = APIRouter(prefix="/api")
 api.include_router(auth.router)
+api.include_router(deals.router)
 api.include_router(lookups.router)
 api.include_router(sales_orders.router)
 api.include_router(debug.router)
@@ -55,11 +56,14 @@ api.include_router(contact_log.router)
 api.include_router(analytics.router)
 api.include_router(order_intake.router)
 api.include_router(order_import.router)
+api.include_router(order_import.files_router)   # PDF links opened in a tab (ticket, no header)
 api.include_router(drafts.router)
 api.include_router(price_review.router)
 api.include_router(targets.router)
 api.include_router(admin.router)
 api.include_router(forecasting.router)
+api.include_router(pricing.router)
+api.include_router(price_alerts.router)
 app.include_router(api)
 
 
@@ -69,6 +73,12 @@ def startup_event():
         connect()
     except Exception as e:
         print(f"WARNING: Evolution SDK failed to connect on startup: {e}")
+    # Pricing: write any scheduled price changes that are due but missed
+    # (SQL Agent job didn't run, server was down). In a thread so start-up
+    # never waits on it; it never raises.
+    import threading
+    from services.price_lists import apply_due_on_startup
+    threading.Thread(target=apply_due_on_startup, name="pricing-catch-up", daemon=True).start()
 
 
 @app.get("/api/health")

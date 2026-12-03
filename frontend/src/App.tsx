@@ -1,23 +1,24 @@
 import { useCallback, useMemo, useState } from "react";
-import { FileClock, LogOut, UserCircle } from "lucide-react";
 import { SalesOrderTab } from "./components/SalesOrderTab";
 import { OrderAssistantScreen } from "./components/OrderAssistantScreen";
 import { AnalyticsScreen } from "./components/AnalyticsScreen";
+import { PricingScreen } from "./components/PricingScreen";
+import { AdminUsersScreen } from "./components/AdminUsersScreen";
 import { LoginScreen } from "./components/LoginScreen";
 import { SessionDateModal } from "./components/SessionDateModal";
 import { DefaultWarehouseModal } from "./components/DefaultWarehouseModal";
-import { WarehouseSwitcher } from "./components/WarehouseSwitcher";
+import { AppSidebar, SIDEBAR_ICONS, type SidebarItem } from "./components/AppSidebar";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { useAutoReloadOnNewVersion } from "./utils/autoReload";
 import { useHeartbeat } from "./utils/useHeartbeat";
-import { usePendingReviewCount } from "./utils/usePendingReviewCount";
-import { CountBadge } from "./components/CountBadge";
+import { useMyBadges } from "./utils/usePendingReviewCount";
 import { DraftsModal, StaleDraftsPrompt } from "./components/DraftsDialogs";
 import { ConfirmDialogHost } from "./components/ConfirmDialog";
 import { api } from "./api/client";
 import type { DraftDetail, DraftSummary } from "./api/types";
 import { notifyDraftsChanged, useDrafts } from "./utils/drafts";
 import { extractErrorMsg } from "./utils/format";
+import { backdropClose } from "./utils/backdrop";
 
 // Stale drafts the agent chose to "Finish" this session: not asked again
 // until the next sign-in (they're still deleted after 3 days).
@@ -30,7 +31,7 @@ function readFinishLater(): Set<number> {
   }
 }
 
-type View = "assistant" | "order" | "overview";
+type View = "assistant" | "order" | "overview" | "pricing" | "users";
 
 // Toggle the Sales Order Entry tab button on/off without touching the rest
 // of the plumbing. The view itself stays mounted so the Edit flow from
@@ -59,12 +60,42 @@ function AppShell() {
 }
 
 function AuthenticatedApp() {
-  const { username, role, logout } = useAuth();
+  const { can } = useAuth();
   // Keeps this user "online" on Users & Roles while the app is open.
   useHeartbeat(true);
-  const [view, setView] = useState<View>("assistant");
-  // Imported orders waiting for a supervisor: badge on the tab + card.
-  const pendingReviews = usePendingReviewCount(role === "SUPERVISOR" || role === "ADMIN");
+  // Tabs by access right (Users & Roles). Sales Order Entry also holds
+  // Order Import; Pricing holds Price review / batches / alerts.
+  const showAssistant = can("orders.assistant");
+  const showEntry = can("orders.entry") || can("orders.import");
+  const showPricing =
+    can("pricing.draft") || can("deals.draft") || can("pricereview.own") || can("pricereview.approve");
+  const showAnalytics =
+    can("analytics.deliveries") ||
+    can("analytics.intake") ||
+    can("analytics.csh") ||
+    can("analytics.targets");
+  // Users & Roles: its own section (was a card on Analytics).
+  const showUsers = can("users.view");
+  const firstView: View = showAssistant
+    ? "assistant"
+    : showEntry
+      ? "order"
+      : showPricing
+        ? "pricing"
+        : showAnalytics
+          ? "overview"
+          : "users";
+  const [view, setView] = useState<View>(firstView);
+  // Mounted the first time it's opened, then kept (hidden) so switching tabs
+  // doesn't lose a batch being edited. Loads on open only — no timers.
+  const [pricingMounted, setPricingMounted] = useState(false);
+  if (view === "pricing" && !pricingMounted) setPricingMounted(true);
+  // Pricing badges (imports awaiting price approval, batches awaiting
+  // approval / sent back): on the tab + the cards.
+  const badges = useMyBadges(can("pricereview.approve") || can("pricing.draft") || can("deals.draft"));
+  const pricingBadge =
+    badges.reviews + badges.batches_to_approve + badges.batches_sent_back +
+    (badges.deals_to_approve ?? 0) + (badges.deals_sent_back ?? 0);
   // When another tab (e.g. Route Overview) wants to open an existing order
   // for editing, it drops the order number here and switches us to the
   // Sales Order Entry tab. SalesOrderTab's effect picks it up and loads it.
@@ -155,6 +186,22 @@ function AuthenticatedApp() {
     [finishLater, openDraft],
   );
 
+  // Left-hand menu (was the top tabs): same screens, same access rights.
+  const sidebarItems: SidebarItem[] = [
+    ...(showAssistant ? [{ id: "assistant", label: "Order Assistant", icon: SIDEBAR_ICONS.assistant }] : []),
+    ...(SHOW_SALES_ORDER_ENTRY_TAB && showEntry
+      ? [{ id: "order", label: "Sales Order Entry", icon: SIDEBAR_ICONS.order }]
+      : []),
+    ...(showPricing
+      ? [{
+          id: "pricing", label: "Pricing", icon: SIDEBAR_ICONS.pricing,
+          badge: pricingBadge, badgeTitle: "waiting for you on Pricing",
+        }]
+      : []),
+    ...(showAnalytics ? [{ id: "overview", label: "Analytics", icon: SIDEBAR_ICONS.overview }] : []),
+    ...(showUsers ? [{ id: "users", label: "Users & Roles", icon: SIDEBAR_ICONS.users }] : []),
+  ];
+
   const handleEditDone = useCallback(() => {
     if (!originAfterEdit) return;
     setView(originAfterEdit);
@@ -162,87 +209,33 @@ function AuthenticatedApp() {
   }, [originAfterEdit]);
 
   return (
-    <div className="h-screen flex flex-col">
-      <nav className="app-tabbar flex-shrink-0 flex items-center">
-        <div className="flex gap-1">
-          <button
-            className={`app-tab ${view === "assistant" ? "app-tab--active" : ""}`}
-            onClick={() => setView("assistant")}
-          >
-            Order Assistant
-          </button>
-          {SHOW_SALES_ORDER_ENTRY_TAB && (
-            <button
-              className={`app-tab ${view === "order" ? "app-tab--active" : ""}`}
-              onClick={() => setView("order")}
-            >
-              Sales Order Entry
-              <CountBadge count={pendingReviews} title="orders waiting for price review" />
-            </button>
-          )}
-          <button
-            className={`app-tab ${view === "overview" ? "app-tab--active" : ""}`}
-            onClick={() => setView("overview")}
-          >
-            Analytics
-          </button>
-        </div>
-
-        <div className="ml-auto flex items-center gap-3 pr-3">
-          <button
-            onClick={() => setDraftsOpen(true)}
-            className="flex items-center gap-1 text-xs text-gray-700 hover:text-blue-700"
-            title="Orders you saved as a draft"
-          >
-            <FileClock className="w-3.5 h-3.5" />
-            Drafts
-            <CountBadge count={drafts.length} title="draft orders" />
-          </button>
-          <WarehouseSwitcher />
-          <span className="flex items-center gap-1 text-xs text-gray-600">
-            <UserCircle className="w-4 h-4 text-gray-500" />
-            {username}
-            {role && (
-              <span
-                className={`ml-1 inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
-                  role === "ADMIN"
-                    ? "bg-purple-100 text-purple-700 border border-purple-200"
-                    : role === "SUPERVISOR"
-                      ? "bg-blue-100 text-blue-700 border border-blue-200"
-                      : "bg-gray-100 text-gray-600 border border-gray-200"
-                }`}
-                title={`Signed in as ${role.toLowerCase()}`}
-              >
-                {role}
-              </span>
-            )}
-          </span>
-          <button
-            onClick={logout}
-            className="flex items-center gap-1 text-xs text-gray-600 hover:text-red-600"
-            title="Sign out"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            Sign out
-          </button>
-        </div>
-      </nav>
+    <div className="h-screen flex">
+      <AppSidebar
+        items={sidebarItems}
+        active={view}
+        onPick={(id) => setView(id as View)}
+        draftsCount={drafts.length}
+        onOpenDrafts={() => setDraftsOpen(true)}
+      />
 
       {/* Sized views fit the remaining viewport; SalesOrderTab manages its own
           overflow (its content can be tall), the other two fit exactly. */}
-      <main className="flex-1 min-h-0">
-        <div
-          className="h-full"
-          style={{ display: view === "assistant" ? "block" : "none" }}
-        >
-          <OrderAssistantScreen
-            onOpenOrder={openOrderInEntryTab}
-            drafts={drafts}
-            onOpenDraft={openDraft}
-            pendingDraft={pendingAssistantDraft}
-            clearPendingDraft={() => setPendingAssistantDraft(null)}
-          />
-        </div>
+      <main className="flex-1 min-w-0 h-full">
+        {/* Not mounted at all without access (it loads customers on open). */}
+        {showAssistant && (
+          <div
+            className="h-full"
+            style={{ display: view === "assistant" ? "block" : "none" }}
+          >
+            <OrderAssistantScreen
+              onOpenOrder={openOrderInEntryTab}
+              drafts={drafts}
+              onOpenDraft={openDraft}
+              pendingDraft={pendingAssistantDraft}
+              clearPendingDraft={() => setPendingAssistantDraft(null)}
+            />
+          </div>
+        )}
         <div
           className="h-full overflow-y-auto"
           style={{ display: view === "order" ? "block" : "none" }}
@@ -251,7 +244,6 @@ function AuthenticatedApp() {
             pendingOrderNo={pendingOrderNo}
             clearPendingOrder={clearPendingOrder}
             onEditDone={originAfterEdit ? handleEditDone : undefined}
-            pendingReviews={pendingReviews}
             pendingDraft={pendingEntryDraft}
             clearPendingDraft={() => setPendingEntryDraft(null)}
           />
@@ -262,6 +254,17 @@ function AuthenticatedApp() {
         >
           <AnalyticsScreen onOpenOrder={openOrderInEntryTab} />
         </div>
+        {/* Mounted only while open: it loads the user list on open. */}
+        {showUsers && view === "users" && (
+          <div className="h-full overflow-y-auto">
+            <AdminUsersScreen />
+          </div>
+        )}
+        {pricingMounted && (
+          <div className="h-full" style={{ display: view === "pricing" ? "block" : "none" }}>
+            <PricingScreen onOpenOrder={openOrderInEntryTab} badges={badges} />
+          </div>
+        )}
       </main>
 
       {draftsOpen && (
@@ -287,7 +290,7 @@ function AuthenticatedApp() {
       )}
       <ConfirmDialogHost />
       {draftError && !draftsOpen && (
-        <div className="modal-backdrop" onClick={() => setDraftError(null)}>
+        <div className="modal-backdrop" {...backdropClose(() => setDraftError(null))}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <h2 className="modal-title">Draft</h2>
             <p className="modal-body">{draftError}</p>

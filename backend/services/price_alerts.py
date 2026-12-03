@@ -1,0 +1,424 @@
+"""Price Alerts (Pricing tab) — everything charged or set up at the wrong price.
+
+  * Open orders on the wrong price   — Unprocessed sales orders (DocState 1).
+  * Invoiced at the wrong price      — Archived sales orders WITH an invoice
+    number (DocState 4, InvNumber <> ''), at the processed quantity. A split
+    order's copy also reaches DocState 4 but has no invoice number and repeats
+    the original's processed quantities (checked 2026-11-17), so it's skipped.
+    Over- AND undercharges are listed; a supervisor marks each line credited
+    (credit note number) or closed (reason) -> _tb_SOPriceInvoiceAlert, which
+    also holds what a later step needs to create the credit note in Evolution.
+  * Warehouse price differences      — the same price list + item priced
+    differently in 01.HOF_MAK and 01.HOF_POL. "Fix" creates draft price
+    batches (effective today) so the fix goes through the normal, logged update.
+
+The RIGHT price of an order line = the latest SCHEDULED / APPLIED batch change
+for the customer's price list + item with an effective date on or before the
+order's delivery date (latest effective date, then latest scheduled — the same
+order as _sp_SOApplyScheduledPrices). Lines with a customer deal at that date
+are skipped (a deal beats the price list). Only items that have been through a
+price batch are checked: there's no record of the right price before that.
+
+Also listed: lines that took a price from a batch that was later CANCELLED or
+taken back to DRAFT (from _tb_SOPriceScheduledUse) and differ from Evolution's
+price in their warehouse, when no other batch covers them.
+
+PERFORMANCE: on a supervisor's click only (no timers). The orders are
+collected first (customers on the batches' price lists, delivery date window)
+into a table variable, then one set-based join to their lines.
+"""
+from __future__ import annotations
+
+from datetime import date, timedelta
+from typing import Dict, Iterable, List, Literal, Optional
+
+from fastapi import HTTPException
+from sqlalchemy import bindparam, text
+from sqlalchemy.orm import Session
+
+from services import price_lists as pl
+
+T_ALERT = "[SOAssistant].dbo._tb_SOPriceInvoiceAlert"
+T_BATCH, T_LIST, T_CHANGE, T_USE = pl.T_BATCH, pl.T_LIST, pl.T_CHANGE, pl.T_USE
+
+Kind = Literal["open", "invoiced"]
+DEFAULT_INVOICED_DAYS = 90
+MAX_INVOICED_DAYS = 400
+PRICE_EPS = 0.00001
+
+_STATE = {
+    "open": "N.DocState = 1",
+    # Invoiced: the archived original with its invoice number (not split copies).
+    "invoiced": "N.DocState = 4 AND N.InvNumber > ''",
+}
+_QTY = {"open": "L.fQuantity", "invoiced": "L.fQtyProcessed"}
+
+_DEAL = """
+  AND NOT EXISTS (
+      SELECT 1 FROM [SOAssistant].dbo._vw_SOActiveDeals AD
+      WHERE AD.DCLink = {dc} AND AD.iStockID = L.iStockCodeID
+        AND AD.dEffDate <= {dd} AND AD.dExpDate >= {dd})"""
+
+_APPLICABLE = f"""
+    SELECT TOP 1 C.idChange, C.idBatch, C.fNewPriceIncl, C.fNewPriceExcl
+    FROM {T_CHANGE} C
+    JOIN {T_BATCH} B ON B.idBatch = C.idBatch
+    WHERE C.iPriceListID = {{pl}} AND C.iStockID = L.iStockCodeID
+      AND B.cStatus IN ('SCHEDULED', 'APPLIED') AND B.dEffectiveDate <= {{dd}}
+    ORDER BY B.dEffectiveDate DESC, B.dtScheduledAt DESC, C.idChange DESC"""
+
+_LINE_COLS = """
+       L.idInvoiceLines AS line_id, L.iStockCodeID AS stock_id,
+       LTRIM(RTRIM(STK.Code)) AS stock_code, LTRIM(RTRIM(STK.Description_1)) AS description,
+       L.iWarehouseID AS whse_id, W.Code AS whse,
+       {qty} AS qty, L.fUnitPriceIncl AS ch_incl, L.fUnitPriceExcl AS ch_excl, L.fTaxRate AS tax_rate,
+       A.cStatus AS a_status, A.cCreditNoteNo AS a_cn, A.cNote AS a_note, A.cBy AS a_by, A.dtAt AS a_at"""
+
+_DIFFERS = """
+  AND ABS(CASE WHEN {ti} = 1 THEN L.fUnitPriceIncl - {ei} ELSE L.fUnitPriceExcl - {ee} END) >= 0.00001"""
+
+
+def _batch_sql() -> str:
+    """Orders whose price differs from the batch price for their delivery date."""
+    return f"""
+SET NOCOUNT ON;
+DECLARE @from DATE = (SELECT MIN(B.dEffectiveDate) FROM {T_BATCH} B
+                      WHERE B.cStatus IN ('SCHEDULED', 'APPLIED') {{batch_b}});
+IF @from IS NULL SET @from = '9999-12-31';
+IF @from < :floor SET @from = :floor;
+DECLARE @lists TABLE (iPriceListID INT PRIMARY KEY);
+INSERT INTO @lists
+SELECT DISTINCT C.iPriceListID FROM {T_CHANGE} C JOIN {T_BATCH} B ON B.idBatch = C.idBatch
+WHERE B.cStatus IN ('SCHEDULED', 'APPLIED') {{batch_c}};
+DECLARE @orders TABLE (AutoIndex INT PRIMARY KEY, OrderNum VARCHAR(50), InvNumber VARCHAR(50),
+                       InvDate DATE, DeliveryDate DATE, TaxInclusive BIT, DCLink INT,
+                       Account VARCHAR(50), Name VARCHAR(100), PriceListID INT);
+INSERT INTO @orders
+SELECT N.AutoIndex, N.OrderNum, N.InvNumber, CAST(N.InvDate AS date), CAST(N.DeliveryDate AS date),
+       N.TaxInclusive, CL.DCLink, LTRIM(RTRIM(CL.Account)), CL.Name, CL.iARPriceListNameID
+FROM dbo.InvNum N
+JOIN dbo.Client CL ON CL.DCLink = N.AccountID
+JOIN @lists LS ON LS.iPriceListID = CL.iARPriceListNameID
+WHERE N.DocType = 4 AND {{state}} AND {{scope}};
+
+SELECT 'batch' AS source, O.AutoIndex AS order_id, O.OrderNum AS order_num,
+       O.InvNumber AS invoice_num, O.InvDate AS invoice_date, O.DeliveryDate AS delivery_date,
+       O.TaxInclusive AS tax_inclusive, O.Account AS account, O.Name AS customer,
+       PL.cPriceListName AS price_list,{_LINE_COLS},
+       X.fNewPriceIncl AS ex_incl, X.fNewPriceExcl AS ex_excl, X.idChange AS change_id, X.idBatch AS batch_id
+FROM @orders O
+JOIN dbo._btblInvoiceLines L ON L.iInvoiceID = O.AutoIndex
+CROSS APPLY ({_APPLICABLE.format(pl="O.PriceListID", dd="O.DeliveryDate")}) X
+JOIN {T_LIST} PL ON PL.idBatch = X.idBatch AND PL.iPriceListID = O.PriceListID
+JOIN dbo.StkItem STK ON STK.StockLink = L.iStockCodeID
+LEFT JOIN dbo.WhseMst W ON W.WhseLink = L.iWarehouseID
+LEFT JOIN {T_ALERT} A ON A.iInvoiceLineID = L.idInvoiceLines
+WHERE {{qty}} > 0 {{batch_x}}{_DEAL.format(dc="O.DCLink", dd="O.DeliveryDate")}{_DIFFERS.format(ti="O.TaxInclusive", ei="X.fNewPriceIncl", ee="X.fNewPriceExcl")}
+ORDER BY O.DeliveryDate, O.OrderNum, STK.Code;
+"""
+
+
+def _cancelled_sql() -> str:
+    """Orders that took a price from a batch later cancelled / back to draft,
+    not covered by another batch, and different from Evolution's price in
+    the line's warehouse."""
+    return f"""
+SELECT 'cancelled' AS source, N.AutoIndex AS order_id, N.OrderNum AS order_num,
+       N.InvNumber AS invoice_num, CAST(N.InvDate AS date) AS invoice_date,
+       CAST(N.DeliveryDate AS date) AS delivery_date, N.TaxInclusive AS tax_inclusive,
+       LTRIM(RTRIM(CL.Account)) AS account, CL.Name AS customer,
+       PN.cName AS price_list,{_LINE_COLS},
+       P.fInclPrice AS ex_incl, P.fExclPrice AS ex_excl, UC.idChange AS change_id, UC.idBatch AS batch_id
+FROM (SELECT U.cOrderNum, C.iPriceListID, C.iStockID, MAX(C.idChange) AS idChange, MAX(C.idBatch) AS idBatch
+      FROM {T_USE} U
+      JOIN {T_CHANGE} C ON C.idChange = U.idChange
+      JOIN {T_BATCH} B ON B.idBatch = C.idBatch
+      WHERE B.cStatus IN ('DRAFT', 'SUBMITTED', 'CANCELLED') {{batch_c}}
+      GROUP BY U.cOrderNum, C.iPriceListID, C.iStockID) UC
+JOIN dbo.InvNum N ON N.DocType = 4 AND N.OrderNum = UC.cOrderNum COLLATE DATABASE_DEFAULT
+JOIN dbo.Client CL ON CL.DCLink = N.AccountID
+JOIN dbo._btblInvoiceLines L ON L.iInvoiceID = N.AutoIndex AND L.iStockCodeID = UC.iStockID
+JOIN dbo._etblPriceListPrices P ON P.iPriceListNameID = UC.iPriceListID
+                               AND P.iStockID = L.iStockCodeID AND P.iWarehouseID = L.iWarehouseID
+JOIN dbo._etblPriceListName PN ON PN.IDPriceListName = UC.iPriceListID
+JOIN dbo.StkItem STK ON STK.StockLink = L.iStockCodeID
+LEFT JOIN dbo.WhseMst W ON W.WhseLink = L.iWarehouseID
+LEFT JOIN {T_ALERT} A ON A.iInvoiceLineID = L.idInvoiceLines
+WHERE {{state}} AND {{qty}} > 0 AND {{scope}}
+  AND NOT EXISTS ({_APPLICABLE.format(pl="UC.iPriceListID", dd="N.DeliveryDate")}){_DEAL.format(dc="CL.DCLink", dd="N.DeliveryDate")}{_DIFFERS.format(ti="N.TaxInclusive", ei="P.fInclPrice", ee="P.fExclPrice")}
+ORDER BY N.DeliveryDate, N.OrderNum, STK.Code;
+"""
+
+
+# ---------------------------------------------------------------------------
+# Pure helpers (unit-tested)
+# ---------------------------------------------------------------------------
+
+def line_difference(qty: float, charged_incl: float, expected_incl: float) -> float:
+    """qty x (charged - right price), incl VAT, to the cent. > 0 = the
+    customer was charged too much (credit note); < 0 = too little."""
+    return round(float(qty) * (float(charged_incl) - float(expected_incl)) + 0.0, 2)
+
+
+def fix_price(mak: float, pol: float, use: str) -> float:
+    """The price both warehouses get. A zero price is a MISSING price, never
+    a choice: when one warehouse is 0 the other's price is used whatever was
+    picked (MAK 0 / POL 49.50 -> 49.50 for MAK, POL, higher and lower)."""
+    if use not in ("MAK", "POL", "HIGHER", "LOWER"):
+        raise ValueError(f"Unknown choice {use!r}")
+    mak, pol = float(mak or 0), float(pol or 0)
+    if mak <= 0 or pol <= 0:
+        return max(mak, pol)
+    if use == "MAK":
+        return mak
+    if use == "POL":
+        return pol
+    if use == "HIGHER":
+        return max(mak, pol)
+    return min(mak, pol)
+
+
+def chunk_by_lists(rows: List[dict], max_lists: int = pl.MAX_LISTS_PER_BATCH) -> List[List[dict]]:
+    """Group fix rows into batches of at most `max_lists` price lists each
+    (a list's rows always stay together)."""
+    by_list: Dict[int, List[dict]] = {}
+    for r in rows:
+        by_list.setdefault(int(r["price_list_id"]), []).append(r)
+    ids = sorted(by_list, key=lambda i: by_list[i][0].get("price_list") or "")
+    return [[r for lid in ids[i:i + max_lists] for r in by_list[lid]]
+            for i in range(0, len(ids), max_lists)]
+
+
+# ---------------------------------------------------------------------------
+# Orders on the wrong price
+# ---------------------------------------------------------------------------
+
+def _f(v) -> Optional[float]:
+    return float(v) if v is not None else None
+
+
+def _row_out(r) -> dict:
+    qty = float(r["qty"] or 0)
+    ch, ex = float(r["ch_incl"] or 0), float(r["ex_incl"] or 0)
+    return {
+        "source": r["source"],
+        "order_id": int(r["order_id"]), "order_num": r["order_num"],
+        "invoice_num": r["invoice_num"] or None, "invoice_date": pl._iso(r["invoice_date"]),
+        "delivery_date": pl._iso(r["delivery_date"]),
+        "tax_inclusive": bool(r["tax_inclusive"]),
+        "account": r["account"], "customer": r["customer"] or "", "price_list": r["price_list"],
+        "line_id": int(r["line_id"]), "stock_id": int(r["stock_id"]),
+        "stock_code": r["stock_code"], "description": r["description"] or "",
+        "warehouse_id": int(r["whse_id"] or 0), "warehouse": r["whse"] or "",
+        "qty": qty, "tax_rate": float(r["tax_rate"] or 0),
+        "charged": round(ch, 5), "charged_excl": round(float(r["ch_excl"] or 0), 5),
+        "expected": round(ex, 5), "expected_excl": round(float(r["ex_excl"] or 0), 5),
+        "line_difference": line_difference(qty, ch, ex),
+        "change_id": int(r["change_id"]) if r["change_id"] is not None else None,
+        "batch_id": int(r["batch_id"]) if r["batch_id"] is not None else None,
+        "status": r["a_status"], "credit_note_no": r["a_cn"], "note": r["a_note"],
+        "closed_by": r["a_by"], "closed_at": pl._iso(r["a_at"]),
+    }
+
+
+def order_alerts(db: Session, kind: Kind, batch_id: Optional[int] = None,
+                 days: int = DEFAULT_INVOICED_DAYS, order_ids: Optional[Iterable[int]] = None,
+                 include_closed: bool = False) -> List[dict]:
+    """Order lines charged a different price than they should have.
+    open: every unprocessed order from the earliest batch's effective date.
+    invoiced: invoices delivered in the last `days` days (or `order_ids`)."""
+    if kind not in _STATE:
+        raise HTTPException(400, f"Unknown alert kind {kind!r}")
+    days = max(1, min(int(days or DEFAULT_INVOICED_DAYS), MAX_INVOICED_DAYS))
+    floor = date(1900, 1, 1) if kind == "open" else date.today() - timedelta(days=days)
+    ids = sorted({int(i) for i in order_ids}) if order_ids is not None else None
+    if ids is not None and not ids:
+        return []
+    params: dict = {"floor": floor}
+    bp = []
+    if ids is not None:
+        scope_b, scope_c = "N.AutoIndex IN :ids", "N.AutoIndex IN :ids"
+        params["ids"] = ids
+        bp.append(bindparam("ids", expanding=True))
+    else:
+        scope_b, scope_c = "N.DeliveryDate >= @from", "N.DeliveryDate >= :floor"
+    if batch_id is not None:
+        params["b"] = int(batch_id)
+        f_b, f_c, f_x = "AND B.idBatch = :b", "AND C.idBatch = :b", "AND X.idBatch = :b"
+    else:
+        f_b = f_c = f_x = ""
+    fmt = {"state": _STATE[kind], "qty": _QTY[kind]}
+    sql_a = _batch_sql().format(batch_b=f_b, batch_c=f_c, batch_x=f_x, scope=scope_b, **fmt)
+    sql_b = _cancelled_sql().format(batch_c=f_c, scope=scope_c, **fmt)
+    rows = list(db.execute(text(sql_a).bindparams(*bp), params).mappings().all())
+    rows += db.execute(text(sql_b).bindparams(*bp), params).mappings().all()
+    out = [_row_out(r) for r in rows]
+    if kind == "invoiced" and not include_closed:
+        out = [o for o in out if not o["status"]]
+    out.sort(key=lambda o: (o["delivery_date"] or "", o["order_num"], o["stock_code"]))
+    return out
+
+
+def close_invoice_lines(db: Session, username: str, order_ids: List[int], line_ids: List[int],
+                        status: str, credit_note_no: Optional[str], note: Optional[str]) -> int:
+    """Mark invoiced lines credited (credit note number) or closed (reason).
+    The lines are re-checked here, and their figures stored as a snapshot."""
+    status = (status or "").upper()
+    if status not in ("CREDITED", "CLOSED"):
+        raise HTTPException(400, "Status must be CREDITED or CLOSED.")
+    cn = (credit_note_no or "").strip()[:50] or None
+    note = (note or "").strip()[:400] or None
+    if status == "CREDITED" and not cn:
+        raise HTTPException(400, "Enter the credit note number.")
+    if status == "CLOSED" and not note:
+        raise HTTPException(400, "Give a reason for closing these lines.")
+    wanted = {int(i) for i in line_ids}
+    if not wanted:
+        raise HTTPException(400, "Pick at least one line.")
+    lines = [l for l in order_alerts(db, "invoiced", order_ids=order_ids, include_closed=True)
+             if l["line_id"] in wanted]
+    if len(lines) != len(wanted):
+        raise HTTPException(409, "Some lines are no longer at a wrong price. Refresh and try again.")
+    for l in lines:
+        db.execute(text(f"DELETE FROM {T_ALERT} WHERE iInvoiceLineID = :id"), {"id": l["line_id"]})
+        db.execute(text(
+            f"""
+            INSERT INTO {T_ALERT} (iInvoiceLineID, iInvoiceID, cInvNumber, cOrderNum, iAccountID, cAccount,
+                iStockID, cStockCode, iWarehouseID, fQuantity, fChargedIncl, fChargedExcl,
+                fExpectedIncl, fExpectedExcl, fTaxRate, fDiffIncl, idChange, idBatch,
+                cStatus, cCreditNoteNo, cNote, cBy)
+            SELECT :line, :inv, :invno, :ord, N.AccountID, :acc, :stk, :code, :whse, :qty, :ci, :ce,
+                   :ei, :ee, :rate, :diff, :chg, :bat, :st, :cn, :note, :u
+            FROM dbo.InvNum N WHERE N.AutoIndex = :inv
+            """
+        ), {"line": l["line_id"], "inv": l["order_id"], "invno": (l["invoice_num"] or "")[:50],
+            "ord": l["order_num"][:50], "acc": l["account"][:50], "stk": l["stock_id"],
+            "code": l["stock_code"][:20], "whse": l["warehouse_id"], "qty": l["qty"],
+            "ci": l["charged"], "ce": l["charged_excl"], "ei": l["expected"], "ee": l["expected_excl"],
+            "rate": l["tax_rate"], "diff": l["line_difference"], "chg": l["change_id"],
+            "bat": l["batch_id"], "st": status, "cn": cn, "note": note, "u": username})
+    db.commit()
+    return len(lines)
+
+
+def reopen_invoice_lines(db: Session, line_ids: List[int]) -> int:
+    ids = sorted({int(i) for i in line_ids})
+    if not ids:
+        return 0
+    n = db.execute(text(f"DELETE FROM {T_ALERT} WHERE iInvoiceLineID IN :ids AND iCreditNoteID IS NULL")
+                   .bindparams(bindparam("ids", expanding=True)), {"ids": ids}).rowcount
+    db.commit()
+    return int(n or 0)
+
+
+# ---------------------------------------------------------------------------
+# Warehouse price differences (01.HOF_MAK vs 01.HOF_POL)
+# ---------------------------------------------------------------------------
+
+# Evolution can hold TWO OR MORE rows for one price list + item + warehouse
+# (editing a price sometimes adds new rows and leaves the old ones; e.g.
+# Mooncloud 170: 25.60 and 31.90 in both MAK and POL). Each warehouse is
+# compared as a whole (2026-12-03): its newest row, lowest and highest price.
+# The same duplicates in both warehouses are NOT a difference; joining row by
+# row used to pair 25.60 with 31.90 and list phantom differences, twice.
+WAREHOUSE_DIFF_SQL = f"""
+WITH R AS (
+    SELECT P.iPriceListNameID AS L, P.iStockID AS S, P.iWarehouseID AS W, P.fInclPrice AS incl,
+           rn = ROW_NUMBER() OVER (PARTITION BY P.iPriceListNameID, P.iStockID, P.iWarehouseID
+                                   ORDER BY P.IDPriceListPrices DESC),
+           lo = MIN(P.fInclPrice) OVER (PARTITION BY P.iPriceListNameID, P.iStockID, P.iWarehouseID),
+           hi = MAX(P.fInclPrice) OVER (PARTITION BY P.iPriceListNameID, P.iStockID, P.iWarehouseID)
+    FROM dbo._etblPriceListPrices P
+    WHERE P.iWarehouseID IN (:mak, :pol)
+), A AS (SELECT * FROM R WHERE rn = 1)
+SELECT PN.IDPriceListName AS price_list_id, PN.cName AS price_list,
+       STK.StockLink AS stock_id, LTRIM(RTRIM(STK.Code)) AS stock_code,
+       LTRIM(RTRIM(STK.Description_1)) AS description, GRP.StGroup AS item_group,
+       CAST(ISNULL(NULLIF(STK.ulIIPerCrate, 0), 1) AS float) AS pack_size,
+       MAK.incl AS mak_incl, MAK.lo AS mak_lo, MAK.hi AS mak_hi,
+       POL.incl AS pol_incl, POL.lo AS pol_lo, POL.hi AS pol_hi,
+       PendingBatch = (SELECT TOP 1 C.idBatch FROM {T_CHANGE} C
+                       JOIN {T_BATCH} B ON B.idBatch = C.idBatch
+                       WHERE C.iPriceListID = MAK.L AND C.iStockID = MAK.S
+                         AND C.dtAppliedAt IS NULL AND B.cStatus IN ('DRAFT', 'SUBMITTED', 'SCHEDULED')
+                       ORDER BY B.dEffectiveDate DESC, C.idBatch DESC)
+FROM A MAK
+JOIN A POL ON POL.L = MAK.L AND POL.S = MAK.S AND POL.W = :pol
+JOIN dbo._etblPriceListName PN ON PN.IDPriceListName = MAK.L
+JOIN dbo.StkItem STK ON STK.StockLink = MAK.S
+JOIN dbo._etblStockDetails DET ON DET.StockID = STK.StockLink AND DET.WhseID < 1
+JOIN dbo.GrpTbl GRP ON GRP.idGrpTbl = DET.GroupID
+WHERE MAK.W = :mak
+  AND (ABS(MAK.incl - POL.incl) >= 0.000005 OR ABS(MAK.lo - POL.lo) >= 0.000005
+       OR ABS(MAK.hi - POL.hi) >= 0.000005)
+  AND STK.ItemActive = 1
+  AND GRP.StGroup IN :groups
+  AND LEFT(STK.Code, 2) NOT IN :excluded
+ORDER BY PN.cName, STK.Code
+"""
+
+
+def _other_price(newest: float, lo: float, hi: float) -> Optional[float]:
+    """A warehouse with two prices on rows for the same item: the one that
+    isn't the newest row's (None when it has a single price)."""
+    if abs(hi - lo) < 0.000005:
+        return None
+    return round(lo if abs(newest - hi) < 0.000005 else hi, 5)
+
+
+def warehouse_differences(db: Session) -> List[dict]:
+    """Price list + item priced differently in 01.HOF_MAK and 01.HOF_POL
+    (the price-batch items: same item groups as the batch screen). One row
+    per price list + item; prices are each warehouse's newest row, with the
+    other price when a warehouse has duplicate rows that disagree."""
+    rows = db.execute(
+        text(WAREHOUSE_DIFF_SQL).bindparams(bindparam("groups", expanding=True),
+                                             bindparam("excluded", expanding=True)),
+        {"mak": pl.WHSE_MAK, "pol": pl.WHSE_POL, "groups": list(pl.ITEM_GROUPS),
+         "excluded": list(pl.EXCLUDED_CODE_PREFIXES)},
+    ).mappings().all()
+    out = []
+    for r in rows:
+        mak, pol = float(r["mak_incl"] or 0), float(r["pol_incl"] or 0)
+        out.append({
+            "price_list_id": int(r["price_list_id"]), "price_list": r["price_list"],
+            "stock_id": int(r["stock_id"]), "stock_code": r["stock_code"],
+            "description": r["description"] or "", "item_group": r["item_group"],
+            "pack_size": float(r["pack_size"] or 1),
+            "mak_incl": round(mak, 5), "pol_incl": round(pol, 5), "difference": round(pol - mak, 5),
+            "mak_also": _other_price(mak, float(r["mak_lo"] or 0), float(r["mak_hi"] or 0)),
+            "pol_also": _other_price(pol, float(r["pol_lo"] or 0), float(r["pol_hi"] or 0)),
+            "pending_batch_id": int(r["PendingBatch"]) if r["PendingBatch"] is not None else None,
+        })
+    return out
+
+
+def create_fix_batches(db: Session, username: str, pairs: List[dict], use: str) -> List[int]:
+    """Draft price batches (effective today, at most 8 price lists each) that
+    set the picked items to one price in both warehouses. The supervisor checks
+    and schedules them like any batch (applied immediately: effective today)."""
+    use = (use or "").upper()
+    if use not in ("MAK", "POL", "HIGHER", "LOWER"):
+        raise HTTPException(400, "Choose which price to use: MAK, POL, HIGHER or LOWER.")
+    wanted = {(int(p["price_list_id"]), int(p["stock_id"])) for p in pairs}
+    if not wanted:
+        raise HTTPException(400, "Pick at least one item.")
+    current = {(d["price_list_id"], d["stock_id"]): d for d in warehouse_differences(db)}
+    rows = [current[k] for k in wanted if k in current]
+    if not rows:
+        raise HTTPException(409, "These prices are already the same in both warehouses. Refresh.")
+    batch_ids = []
+    for chunk in chunk_by_lists(rows):
+        list_ids = []
+        for r in chunk:
+            if r["price_list_id"] not in list_ids:
+                list_ids.append(r["price_list_id"])
+        bid = pl.create_batch(db, username, "Warehouse price fix",
+                              date.today(), list_ids)
+        pl.save_batch(db, bid, username, "Warehouse price fix",
+                      date.today(), list_ids, None,
+                      [{"price_list_id": r["price_list_id"], "stock_id": r["stock_id"],
+                        "entered_as": "U", "entered_price": fix_price(r["mak_incl"], r["pol_incl"], use),
+                        "adjust_pct": None} for r in chunk])
+        batch_ids.append(bid)
+    return batch_ids

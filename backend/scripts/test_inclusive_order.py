@@ -117,13 +117,15 @@ def main() -> None:
         unit_incl = float(r["unit_price_incl"] or 0)
         if args.mode == "Inclusive":
             expected = cents(qty * price)
-            ok = abs(unit_incl - price) < 0.005 and abs(cents(line_incl) - expected) < Decimal("0.005")
+            # Unit prices are 5 decimals (2026-11-15): Evolution must keep the
+            # exact price sent, and charge ROUND(qty x price, 2).
+            ok = abs(unit_incl - price) < 1e-6 and abs(cents(line_incl) - expected) < Decimal("0.005")
             exp_txt, res_txt = f"{float(expected):.2f}", ("OK" if ok else "DIFFERENT")
         else:
             ok = True  # Exclusive run is for comparison only
             exp_txt, res_txt = "-", ""
         all_ok &= ok
-        print(f"{code:<8}{price:>9.4f}{float(r['unit_price_excl'] or 0):>11.4f}{unit_incl:>10.4f}"
+        print(f"{code:<8}{price:>9.5f}{float(r['unit_price_excl'] or 0):>11.5f}{unit_incl:>10.5f}"
               f"{float(r['line_total_excl'] or 0):>11.2f}{float(r['line_total_tax'] or 0):>10.2f}"
               f"{line_incl:>11.2f}{exp_txt:>11}  {res_txt}")
 

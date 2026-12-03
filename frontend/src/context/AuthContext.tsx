@@ -7,6 +7,16 @@ import {
   type ReactNode,
 } from "react";
 import { auth as authApi, type AppUserRole } from "../api/client";
+import { hasRight, type Right } from "../utils/permissions";
+
+function readRights(): string[] {
+  try {
+    const v = JSON.parse(sessionStorage.getItem("auth_rights") || "[]");
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+}
 
 type AuthState = {
   username: string | null;
@@ -19,6 +29,8 @@ type AuthState = {
    *  (Add target button, CSH maintenance pencil, admin screen, …)
    *  branches off this value. */
   role: AppUserRole | null;
+  /** Access rights (utils/permissions.ts) — what every screen checks. */
+  rights: string[];
   token: string | null;
   /** `YYYY-MM-DD` in LOCAL calendar. Null until the rep picks one at the
    *  start of a session. All sales-order date defaults use this. */
@@ -36,10 +48,12 @@ type AuthContextValue = AuthState & {
   login: (username: string, password: string) => Promise<void>;
   logout: () => void;
   setSessionDate: (date: string) => void;
-  /** Persists the agent's chosen default warehouse to the backend
-   *  (_rtblAgents.iDefWhseId) and syncs local state. Called by the
-   *  DefaultWarehouseModal on first login. */
+  /** Saves the user's own warehouse (the app's own users table — never
+   *  Evolution) and syncs local state. Called by the DefaultWarehouseModal
+   *  and the warehouse switcher. */
   setDefaultWarehouseCode: (code: string) => Promise<void>;
+  /** Does the signed-in user have this right? */
+  can: (right: Right) => boolean;
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -63,6 +77,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       username: sessionStorage.getItem("auth_username"),
       agentId: storedAgentId ? Number(storedAgentId) : null,
       role: storedRole,
+      rights: readRights(),
       sessionDate: sessionStorage.getItem("auth_session_date"),
       defaultWarehouseCode: sessionStorage.getItem("auth_default_warehouse"),
       forceExtOrderNum: sessionStorage.getItem("auth_force_ext_order_num") === "1",
@@ -79,6 +94,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       sessionStorage.removeItem("auth_agent_id");
     }
     sessionStorage.setItem("auth_role", res.role);
+    sessionStorage.setItem("auth_rights", JSON.stringify(res.rights ?? []));
     // Fresh login = re-prompt for session date.
     sessionStorage.removeItem("auth_session_date");
     if (res.default_warehouse_code) {
@@ -96,6 +112,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       username: res.username,
       agentId: res.agent_id ?? null,
       role: res.role,
+      rights: res.rights ?? [],
       sessionDate: null,
       defaultWarehouseCode: res.default_warehouse_code ?? null,
       forceExtOrderNum: !!res.force_ext_order_num,
@@ -110,6 +127,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     sessionStorage.removeItem("auth_username");
     sessionStorage.removeItem("auth_agent_id");
     sessionStorage.removeItem("auth_role");
+    sessionStorage.removeItem("auth_rights");
     sessionStorage.removeItem("auth_session_date");
     sessionStorage.removeItem("auth_default_warehouse");
     sessionStorage.removeItem("auth_force_ext_order_num");
@@ -118,6 +136,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       username: null,
       agentId: null,
       role: null,
+      rights: [],
       sessionDate: null,
       defaultWarehouseCode: null,
       forceExtOrderNum: false,
@@ -137,6 +156,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       defaultWarehouseCode: res.default_warehouse_code,
     }));
   }, []);
+
+  const can = useCallback((right: Right) => hasRight(state.rights, right), [state.rights]);
 
   // On first mount with a cached token, re-fetch /auth/me so the per-session
   // tenant config (default warehouse, force-ext-order-num) stays fresh — e.g.
@@ -163,10 +184,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           sessionStorage.removeItem("auth_agent_id");
         }
         sessionStorage.setItem("auth_role", me.role);
+        sessionStorage.setItem("auth_rights", JSON.stringify(me.rights ?? []));
         setState((prev) => ({
           ...prev,
           agentId: me.agent_id ?? null,
           role: me.role,
+          rights: me.rights ?? [],
           defaultWarehouseCode: me.default_warehouse_code ?? null,
           forceExtOrderNum: !!me.force_ext_order_num,
         }));
@@ -186,6 +209,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         username: null,
         agentId: null,
         role: null,
+        rights: [],
         sessionDate: null,
         defaultWarehouseCode: null,
         forceExtOrderNum: false,
@@ -196,7 +220,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   return (
     <AuthContext.Provider
-      value={{ ...state, login, logout, setSessionDate, setDefaultWarehouseCode }}
+      value={{ ...state, login, logout, setSessionDate, setDefaultWarehouseCode, can }}
     >
       {children}
     </AuthContext.Provider>

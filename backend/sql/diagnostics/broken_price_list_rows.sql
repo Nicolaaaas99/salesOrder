@@ -16,7 +16,7 @@
    * Evolution UNDERcharges -> lost revenue (e.g. MOO099: R25.90 instead of
                                R29.79).
 
- Scope: your two DCs (48 = 01.HOF_MAK, 49 = 01.HOF_POL) and only price
+ Scope: your two DCs (48 = 01.HOF_POL, 49 = 01.HOF_MAK) and only price
  lists that are assigned to at least one customer. Edit @Whse to change.
 
  Result sets:
@@ -61,7 +61,7 @@ CROSS APPLY (
 ) T
 CROSS APPLY (
     SELECT CorrectIncl = ROUND(CAST(PR.fExclPrice AS decimal(19, 6))
-                               * (1 + CAST(T.TaxRate AS decimal(9, 4)) / 100), 2)
+                               * (1 + CAST(T.TaxRate AS decimal(9, 4)) / 100), 5, 1)  -- 5 dp, rounded down
 ) C
 WHERE PR.fExclPrice > 0
   AND STK.ItemActive = 1

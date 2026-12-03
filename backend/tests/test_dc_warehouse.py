@@ -36,8 +36,8 @@ class FakeDB:
         self.calls.append((sql, params))
         if "WhseLink IN (48, 49)" in sql:
             return _Result(DC_ROWS)
-        if "FROM dbo._rtblAgents" in sql:
-            return _Result([{"idAgents": 7}])
+        if "SELECT TOP 1 U.idAppUser" in sql:
+            return _Result([{"idAppUser": 7}])
         return _Result([])
 
     def commit(self):
@@ -47,27 +47,26 @@ class FakeDB:
 # ---- the order-line guard ---------------------------------------------------
 
 def test_agent_lines_must_be_on_their_own_warehouse():
-    dw.check_order_line_warehouses(FakeDB(), "AGENT", "01.HOF_MAK", ["01.hof_mak ", "01.HOF_MAK"])
+    dw.check_order_line_warehouses(FakeDB(), False, "01.HOF_MAK", ["01.hof_mak ", "01.HOF_MAK"])
     with pytest.raises(HTTPException) as e:
-        dw.check_order_line_warehouses(FakeDB(), "AGENT", "01.HOF_MAK", ["01.HOF_MAK", "01.HOF_POL"])
+        dw.check_order_line_warehouses(FakeDB(), False, "01.HOF_MAK", ["01.HOF_MAK", "01.HOF_POL"])
     assert e.value.status_code == 400 and "01.HOF_POL" in e.value.detail
 
 
 def test_agent_without_a_warehouse_is_told_to_ask_an_admin():
     with pytest.raises(HTTPException) as e:
-        dw.check_order_line_warehouses(FakeDB(), "AGENT", None, ["01.HOF_MAK"])
+        dw.check_order_line_warehouses(FakeDB(), False, None, ["01.HOF_MAK"])
     assert "admin" in e.value.detail
 
 
-@pytest.mark.parametrize("role", ["SUPERVISOR", "ADMIN"])
-def test_supervisors_may_use_either_dc_but_nothing_else(role):
-    dw.check_order_line_warehouses(FakeDB(), role, "01.HOF_MAK", ["01.HOF_POL", "01.HOF_MAK"])
+def test_supervisors_may_use_either_dc_but_nothing_else():
+    dw.check_order_line_warehouses(FakeDB(), True, "01.HOF_MAK", ["01.HOF_POL", "01.HOF_MAK"])
     with pytest.raises(HTTPException):
-        dw.check_order_line_warehouses(FakeDB(), role, "01.HOF_MAK", ["01.HOF_MAN1"])
+        dw.check_order_line_warehouses(FakeDB(), True, "01.HOF_MAK", ["01.HOF_MAN1"])
 
 
 def test_lines_without_a_warehouse_are_left_alone():
-    dw.check_order_line_warehouses(FakeDB(), "AGENT", None, [None, ""])
+    dw.check_order_line_warehouses(FakeDB(), False, None, [None, ""])
 
 
 def test_customer_card_dc_maps_to_the_dc_warehouse():
@@ -86,6 +85,7 @@ def client_as():
         db = FakeDB()
         main.app.dependency_overrides[auth.get_current_user] = lambda: "rep"
         main.app.dependency_overrides[auth.get_current_user_role] = lambda: role
+        main.app.dependency_overrides[auth.get_current_rights] = lambda: auth.effective_rights(role)
         main.app.dependency_overrides[get_db] = lambda: db
         return TestClient(main.app), db
     yield _make
@@ -104,8 +104,10 @@ def test_supervisor_switches_to_a_dc_only(client_as, role):
     c, db = client_as(role)
     r = c.post("/api/auth/default-warehouse", json={"code": "01.HOF_POL"})
     assert r.status_code == 200 and r.json()["default_warehouse_code"] == "01.HOF_POL"
-    upd = [p for sql, p in db.calls if "UPDATE dbo._rtblAgents" in sql]
-    assert upd == [{"whse_id": 48, "agent_id": 7}]
+    # Kept in OUR users table; Evolution's agent record is never written.
+    upd = [p for sql, p in db.calls if "UPDATE [SOAssistant].dbo._tb_SOAppUsers SET iDefWhseID" in sql]
+    assert upd == [{"w": 48, "id": 7}]
+    assert not any("_rtblAgents" in sql and "UPDATE" in sql for sql, _ in db.calls)
     r = c.post("/api/auth/default-warehouse", json={"code": "01.HOF_MAN1"})
     assert r.status_code == 400
 
@@ -133,6 +135,7 @@ def customer_client():
         db = CustomerDB()
         main.app.dependency_overrides[auth.get_current_user] = lambda: "sup"
         main.app.dependency_overrides[auth.get_current_user_role] = lambda: role
+        main.app.dependency_overrides[auth.get_current_rights] = lambda: auth.effective_rights(role)
         main.app.dependency_overrides[get_db] = lambda: db
         return TestClient(main.app), db
     yield _make

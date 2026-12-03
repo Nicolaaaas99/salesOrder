@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, HelpCircle } from "lucide-react";
+import { backdropClose } from "../utils/backdrop";
 
 /** In-app replacement for window.confirm:
  *
@@ -47,7 +48,7 @@ export function ConfirmDialogHost() {
   const danger = req.tone === "danger";
 
   return (
-    <div className="modal-backdrop" style={{ zIndex: 4000 }} onClick={() => close(false)}>
+    <div className="modal-backdrop" style={{ zIndex: 4000 }} {...backdropClose(() => close(false))}>
       <div
         className="modal"
         style={{ maxWidth: 400 }}

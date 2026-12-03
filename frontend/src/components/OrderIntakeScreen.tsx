@@ -366,7 +366,7 @@ export function OrderIntakeScreen({ onBack, onOpenOrder }: Props) {
           <div className="flex items-center justify-between mb-1">
             <h2 className="text-sm font-semibold text-gray-900">
               {METRICS.find((m) => m.key === metric)!.label}
-              {metric !== "orders" && ` ${BASES.find((b) => b.value === basis)!.label.toLowerCase()}`} per hour
+              {metric !== "orders" && ` ${BASES.find((b) => b.value === basis)!.label.toLowerCase()}`} Per Hour
               {isRange && <span className="font-normal text-gray-500"> · all days in range combined</span>}
             </h2>
             <Legend sources={visibleSources} />
@@ -800,7 +800,7 @@ function UserHourTable({
   return (
     <section className="bg-white border rounded shadow-sm">
       <h2 className="text-sm font-semibold text-gray-900 px-3 pt-3 pb-2">
-        By agent and hour <span className="font-normal text-gray-500">· click a number to see the orders</span>
+        By Agent and Hour <span className="font-normal text-gray-500">· click a number to see the orders</span>
       </h2>
       <div className="overflow-x-auto">
         <table className="w-full text-xs tabular-nums">
@@ -1301,10 +1301,10 @@ function DrillPage({
                   <th className="text-right font-medium px-2 py-1.5">Qty</th>
                   <th className="text-right font-medium px-2 py-1.5">Litres</th>
                   <th className="text-right font-medium px-2 py-1.5">Excl</th>
-                  <th className="text-right font-medium px-2 py-1.5">Inv litres</th>
-                  <th className="text-right font-medium px-2 py-1.5">Inv excl</th>
-                  <th className="text-right font-medium px-2 py-1.5">Lost litres</th>
-                  <th className="text-right font-medium px-3 py-1.5">Lost excl</th>
+                  <th className="text-right font-medium px-2 py-1.5">Inv Litres</th>
+                  <th className="text-right font-medium px-2 py-1.5">Inv Excl</th>
+                  <th className="text-right font-medium px-2 py-1.5">Lost Litres</th>
+                  <th className="text-right font-medium px-3 py-1.5">Lost Excl</th>
                 </tr>
               </thead>
               <tbody>

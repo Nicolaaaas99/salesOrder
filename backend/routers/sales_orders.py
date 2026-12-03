@@ -7,9 +7,9 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
 
 import schemas
-from auth import get_current_user, resolve_role
+from auth import get_current_user, load_rights, require_right, resolve_role
 from routers.auth import _default_warehouse_for
-from services.dc_warehouse import check_customer_dc, check_order_line_warehouses
+from services.dc_warehouse import can_choose_own_warehouse, check_customer_dc, check_order_line_warehouses
 from database import get_db
 from routers.lookups import (
     corporate_groups,
@@ -20,6 +20,7 @@ from routers.lookups import (
 from services.audit import write_order_audit
 from services.contact_log import write_contact_log
 from services.drafts import delete_after_order
+from services.price_lists import record_scheduled_price_use
 from services.forecasting.suggestions import record_order_decisions
 from services.sales_order_service import create_sales_order, update_sales_order
 from services import short_cache
@@ -130,6 +131,16 @@ def _compute_order_incl_total(payload: schemas.SalesOrderCreate, db: Session) ->
     return (total_excl + total_tax) * doc_disc_factor
 
 
+# Which right places an order from each screen (payload.source).
+_CREATE_RIGHTS = {
+    "ORDER_ASSISTANT": ("orders.assistant",),
+    "SALES_ORDER_ENTRY": ("orders.entry",),
+    "ORDER_IMPORT": ("orders.import", "pricereview.approve"),
+}
+# Editing / cancelling / rescheduling an order: either order screen.
+_EDIT = Depends(require_right("orders.assistant", "orders.entry"))
+
+
 @router.post("", response_model=schemas.SalesOrderCreateResponse, status_code=201)
 def place_order(
     payload: schemas.SalesOrderCreate,
@@ -142,12 +153,17 @@ def place_order(
 
     _enforce_ext_order_requirement(db, payload)
 
-    # Which warehouse the lines may come from depends on who is capturing
-    # (services/dc_warehouse.py). Resolved here, not as a dependency,
-    # because Order Import / Price Review call place_order directly.
+    # Access + which warehouse the lines may come from depend on who is
+    # capturing (auth.RIGHTS, services/dc_warehouse.py). Resolved here, not
+    # as a dependency, because Order Import / Price Review call place_order
+    # directly.
+    rights = load_rights(db, username, resolve_role(db, username))
+    need = _CREATE_RIGHTS.get(payload.source or "", ("orders.assistant", "orders.entry"))
+    if not any(r in rights for r in need):
+        raise HTTPException(403, "You don't have access to place orders here. Ask an admin on Users & Roles.")
     check_order_line_warehouses(
         db,
-        resolve_role(db, username),
+        can_choose_own_warehouse(rights),
         _default_warehouse_for(db, username),
         (l.warehouse_code for l in payload.lines),
     )
@@ -276,6 +292,11 @@ def place_order(
         )
     # The order finishes its draft (best-effort).
     delete_after_order(db, payload.draft_id, username)
+    # Lines charged a scheduled price Evolution doesn't have yet (best-effort).
+    record_scheduled_price_use(
+        db, result.order_no, payload.customer_account, payload.delivery_date,
+        username, payload.lines,
+    )
     return result
 
 
@@ -468,6 +489,10 @@ def list_orders_by_order_date(
 # Server returns whichever it likes, so loading the same order could pick
 # a different slice each time. Prefer the most open slice (Unprocessed >
 # Partial > Archived), newest first — same rule as /by-order-date.
+# :state (optional) puts the copy the user actually picked first: the Open
+# dialog lists the archived copy and the partial copy as separate rows, and
+# "Load as Template" on the archived one used to open the partial copy for
+# EDITING, with its old prices (2026-12-02).
 DETAIL_HEADER_SQL = """
     SELECT TOP 1
         inv.AutoIndex     AS auto_index,
@@ -489,7 +514,8 @@ DETAIL_HEADER_SQL = """
     LEFT JOIN Client c ON c.DCLink = inv.AccountID
     LEFT JOIN Project p ON p.ProjectLink = inv.ProjectID
     WHERE inv.OrderNum = :order_no AND inv.DocType = 4
-    ORDER BY CASE inv.DocState WHEN 1 THEN 1 WHEN 3 THEN 2 WHEN 4 THEN 3 ELSE 4 END,
+    ORDER BY CASE WHEN inv.DocState = :state THEN 0 ELSE 1 END,
+             CASE inv.DocState WHEN 1 THEN 1 WHEN 3 THEN 2 WHEN 4 THEN 3 ELSE 4 END,
              inv.AutoIndex DESC
 """
 
@@ -522,8 +548,12 @@ DETAIL_LINES_SQL = """
 """
 
 
-def _load_sales_order(order_no: str, db: Session) -> schemas.SalesOrderDetail:
-    header = db.execute(text(DETAIL_HEADER_SQL), {"order_no": order_no}).mappings().first()
+def _load_sales_order(
+    order_no: str, db: Session, state: Optional[int] = None
+) -> schemas.SalesOrderDetail:
+    header = db.execute(
+        text(DETAIL_HEADER_SQL), {"order_no": order_no, "state": state}
+    ).mappings().first()
     if not header:
         raise HTTPException(404, f"Sales order '{order_no}' not found")
 
@@ -623,11 +653,15 @@ def _load_sales_order(order_no: str, db: Session) -> schemas.SalesOrderDetail:
 
 
 @router.get("/{order_no}", response_model=schemas.SalesOrderDetail)
-def get_sales_order(order_no: str, db: Session = Depends(get_db)):
-    return _load_sales_order(order_no, db)
+def get_sales_order(
+    order_no: str,
+    state: Optional[int] = Query(None, description="DocState of the copy picked (split orders)"),
+    db: Session = Depends(get_db),
+):
+    return _load_sales_order(order_no, db, state)
 
 
-@router.put("/{order_no}", response_model=schemas.SalesOrderCreateResponse)
+@router.put("/{order_no}", response_model=schemas.SalesOrderCreateResponse, dependencies=[_EDIT])
 def update_order(
     order_no: str,
     payload: schemas.SalesOrderCreate,
@@ -669,10 +703,14 @@ def update_order(
         source_app=payload.source or "UNKNOWN",
     )
     short_cache.invalidate("orders_today")
+    record_scheduled_price_use(
+        db, result.order_no, payload.customer_account, payload.delivery_date,
+        username, payload.lines, replace=True,
+    )
     return result
 
 
-@router.patch("/{order_no}/delivery-date", response_model=schemas.SalesOrderDetail)
+@router.patch("/{order_no}/delivery-date", response_model=schemas.SalesOrderDetail, dependencies=[_EDIT])
 def update_delivery_date(
     order_no: str,
     payload: schemas.UpdateDeliveryDateRequest,
@@ -737,7 +775,7 @@ def update_delivery_date(
     return _load_sales_order(order_no, db)
 
 
-@router.post("/{order_no}/cancel", response_model=schemas.CancelOrderResponse)
+@router.post("/{order_no}/cancel", response_model=schemas.CancelOrderResponse, dependencies=[_EDIT])
 def cancel_order(
     order_no: str,
     db: Session = Depends(get_db),

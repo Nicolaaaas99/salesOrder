@@ -132,3 +132,91 @@ def test_dismiss_a_line_that_is_no_longer_open():
         dismiss_line(7, DismissRequest(reason="Customer error"), db=_DismissDb(rowcount=0),
                      username="Sup")
     assert e.value.status_code == 409
+
+
+# ---------------------------------------------------------------------------
+# Dismiss withdraws the draft fix made for the line (2026-12-03)
+# ---------------------------------------------------------------------------
+
+class _FixDb:
+    """Answers the few queries _withdraw_fix makes."""
+
+    def __init__(self, others=(), batch_status="DRAFT", left=0):
+        self.others, self.batch_status, self.left = list(others), batch_status, left
+        self.deleted_changes, self.deleted_batches, self.events = [], [], []
+
+    def execute(self, stmt, params=None):
+        sql = str(stmt)
+        db = self
+
+        class _R:
+            def mappings(self_inner):
+                return self_inner
+
+            def all(self_inner):
+                if "dtArchivedAt IS NULL" in sql:
+                    return db.others
+                if "_tb_SOPriceChange C" in sql:
+                    return [{"idChange": 5, "idBatch": 20, "cStatus": db.batch_status}]
+                return []   # no deal loads
+
+            def scalar(self_inner):
+                return db.left
+
+        if sql.startswith("DELETE FROM [SOAssistant].dbo._tb_SOPriceChange"):
+            self.deleted_changes.append(params["c"])
+        if sql.startswith("DELETE FROM [SOAssistant].dbo._tb_SOPriceBatch"):
+            self.deleted_batches.append(params["b"])
+        if "_tb_SOPriceBatchEvent" in sql:
+            self.events.append(params)
+        return _R()
+
+    def commit(self):
+        pass
+
+    def rollback(self):
+        pass
+
+
+_DISMISSED = {"idPriceDecision": 7, "cStockCode": "305", "StockId": 4354, "PriceListId": 10,
+              "fPOIncl": 31.5, "CustomerDC": 0, "CustomerGroupId": 0}
+
+
+def _no_load_checks(monkeypatch):
+    from services import price_lists as pl
+    monkeypatch.setattr(pl, "_batch_row", lambda db, b: {"cStatus": "DRAFT"})
+
+
+def test_dismiss_deletes_a_draft_batch_that_only_had_this_fix(monkeypatch):
+    from routers.price_review import _withdraw_fix
+    _no_load_checks(monkeypatch)
+    db = _FixDb()
+    note = _withdraw_fix(db, _DISMISSED, "Sup")
+    assert db.deleted_changes == [5] and db.deleted_batches == [20]
+    assert "#20 deleted" in note
+
+
+def test_dismiss_takes_the_item_out_of_a_bigger_draft(monkeypatch):
+    from routers.price_review import _withdraw_fix
+    _no_load_checks(monkeypatch)
+    db = _FixDb(left=3)
+    note = _withdraw_fix(db, _DISMISSED, "Sup")
+    assert db.deleted_changes == [5] and db.deleted_batches == []
+    assert "305 taken out of draft price batch #20" in note
+
+
+def test_dismiss_keeps_the_fix_another_open_line_needs(monkeypatch):
+    from routers.price_review import _withdraw_fix
+    _no_load_checks(monkeypatch)
+    other = {**_DISMISSED, "idPriceDecision": 8}
+    db = _FixDb(others=[other])
+    assert _withdraw_fix(db, _DISMISSED, "Sup") == ""
+    assert db.deleted_changes == [] and db.deleted_batches == []
+
+
+def test_dismiss_never_touches_a_batch_sent_for_approval(monkeypatch):
+    from routers.price_review import _withdraw_fix
+    _no_load_checks(monkeypatch)
+    db = _FixDb(batch_status="SUBMITTED")
+    note = _withdraw_fix(db, _DISMISSED, "Sup")
+    assert db.deleted_changes == [] and "#20 is submitted" in note

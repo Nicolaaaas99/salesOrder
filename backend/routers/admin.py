@@ -11,27 +11,44 @@ deactivate themselves. Prevents a single-admin install from becoming
 unmanageable. Other admins can still demote / deactivate you if there
 are multiple admins in the system.
 """
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 import schemas
-from auth import get_current_user, get_current_user_role, presence, require_min_role
+from auth import (
+    DEFAULTS,
+    RIGHT_KEYS,
+    RIGHTS,
+    clear_rights_cache,
+    effective_rights,
+    get_current_user,
+    get_current_user_role,
+    presence,
+    require_min_role,
+    require_right,
+)
 from database import get_db
-from services.dc_warehouse import dc_warehouses
+from services.dc_warehouse import set_user_warehouse
 
 
 router = APIRouter(
     prefix="/admin",
     tags=["admin"],
-    # SUPERVISOR+ to get in at all (agents 403 before touching the DB).
-    # SUPERVISORs get a limited view (2026-11-12): registered non-admin
-    # users only, and the only change they may make is an AGENT's
-    # warehouse. Adding users, roles and activation stay ADMIN-only.
-    dependencies=[Depends(require_min_role("SUPERVISOR"))],
+    # The "users.view" right to get in at all (supervisors by default,
+    # admins always). Without ADMIN it's a limited view (2026-11-12):
+    # registered non-admin users only, and the only change allowed is an
+    # AGENT's warehouse. Adding users, roles, activation and access rights
+    # stay ADMIN-only.
+    dependencies=[Depends(require_right("users.view"))],
 )
+
+_ADMIN_ONLY = Depends(require_min_role("ADMIN"))
+T_ROLE_RIGHT = "[SOAssistant].dbo._tb_SORoleRight"
+T_USER_RIGHT = "[SOAssistant].dbo._tb_SOAppUserRight"
+EDITABLE_ROLES = ("AGENT", "SUPERVISOR")
 
 
 def _is_admin(role: str) -> bool:
@@ -69,8 +86,31 @@ _ADMIN_USER_SELECT = """
     w.Code              AS default_warehouse_code
 """
 
-# The agent's default warehouse (_rtblAgents.iDefWhseId -> WhseMst.Code).
-_WHSE_JOIN = "LEFT JOIN [BA_00_LPD_CON].dbo.WhseMst w ON w.WhseLink = g.iDefWhseId"
+# The user's warehouse, kept in OUR table (_tb_SOAppUsers.iDefWhseID).
+_WHSE_JOIN = "LEFT JOIN [BA_00_LPD_CON].dbo.WhseMst w ON w.WhseLink = u.iDefWhseID"
+
+
+def _access_rows(db: Session):
+    """(role changes {role: [(right, allow)]}, user changes {idAppUser: {right: allow}})."""
+    roles: Dict[str, list] = {}
+    for role, key, allow in db.execute(text(f"SELECT cRole, cRight, bAllow FROM {T_ROLE_RIGHT}")).all():
+        roles.setdefault(role, []).append((key, bool(allow)))
+    users: Dict[int, Dict[str, bool]] = {}
+    for uid, key, allow in db.execute(text(f"SELECT idAppUser, cRight, bAllow FROM {T_USER_RIGHT}")).all():
+        if key in RIGHT_KEYS:
+            users.setdefault(int(uid), {})[key] = bool(allow)
+    return roles, users
+
+
+def _with_access(users: List[schemas.AdminUserRow], db: Session) -> List[schemas.AdminUserRow]:
+    roles, overrides = _access_rows(db)
+    for u in users:
+        if u.app_user_id is None or not u.role:
+            continue
+        own = {} if u.role == "ADMIN" else overrides.get(u.app_user_id, {})
+        u.right_overrides = own
+        u.rights = sorted(effective_rights(u.role, roles.get(u.role, []), own.items()))
+    return users
 
 
 def _row_to_user(r) -> schemas.AdminUserRow:
@@ -156,7 +196,7 @@ def list_users(db: Session = Depends(get_db), role: str = Depends(get_current_us
     if not _is_admin(role):
         # Supervisors: registered users only, and never the admins.
         users = [u for u in users if u.app_user_id is not None and u.role != "ADMIN"]
-    return users
+    return _with_access(users, db)
 
 
 @router.get("/presence", response_model=List[schemas.UserPresence])
@@ -175,7 +215,7 @@ def list_presence(db: Session = Depends(get_db), role: str = Depends(get_current
     "/users",
     response_model=schemas.AdminUserRow,
     status_code=201,
-    dependencies=[Depends(require_min_role("ADMIN"))],
+    dependencies=[_ADMIN_ONLY],
 )
 def create_user(
     payload: schemas.AdminUserCreate,
@@ -280,20 +320,12 @@ def update_user(
         set_parts.append("bActive = :active")
         params["active"] = 1 if payload.is_active else 0
 
-    # Default warehouse: lives on the Evolution agent record, not on
-    # _tb_SOAppUsers. The only way an AGENT's warehouse changes.
+    # Warehouse: kept in OUR users table (2026-11-17) - Evolution's agent
+    # record is never written.
     if payload.default_warehouse_code is not None:
-        code = payload.default_warehouse_code.strip().upper()
-        links = dc_warehouses(db)
-        if code not in links:
-            raise HTTPException(400, f"Warehouse must be one of {', '.join(sorted(links))}.")
-        db.execute(
-            text("UPDATE [BA_00_LPD_CON].dbo._rtblAgents SET iDefWhseId = :whse WHERE idAgents = :agent"),
-            {"whse": links[code], "agent": existing.agent_id},
-        )
-        db.commit()
+        set_user_warehouse(db, app_user_id, payload.default_warehouse_code)
         if not set_parts:
-            return _fetch_user_row(db, app_user_id=app_user_id) or existing
+            return _one_with_access(db, app_user_id) or existing
 
     if not set_parts:
         # Nothing to do — return the row as-is rather than running an
@@ -307,9 +339,82 @@ def update_user(
         params,
     )
     db.commit()
-    row = _fetch_user_row(db, app_user_id=app_user_id)
+    clear_rights_cache()   # a role change changes the user's rights
+    row = _one_with_access(db, app_user_id)
     if row is None:
         # Row vanished between the UPDATE and the re-read — very rare,
         # treat as 404.
         raise HTTPException(404, f"App user id {app_user_id} not found")
     return row
+
+
+def _one_with_access(db: Session, app_user_id: int) -> Optional[schemas.AdminUserRow]:
+    row = _fetch_user_row(db, app_user_id=app_user_id)
+    return _with_access([row], db)[0] if row else None
+
+
+# ---------------- Access rights (ADMIN only) ---------------------------------
+
+def _role_defaults(db: Session) -> Dict[str, List[str]]:
+    roles, _ = _access_rows(db)
+    return {r: sorted(effective_rights(r, roles.get(r, []))) for r in EDITABLE_ROLES}
+
+
+@router.get("/access", response_model=schemas.AccessSetup, dependencies=[_ADMIN_ONLY])
+def access_setup(db: Session = Depends(get_db)):
+    """Every right (in screen order) and each role's current defaults."""
+    return schemas.AccessSetup(
+        rights=[schemas.RightInfo(key=k, area=a, label=l) for k, a, l in RIGHTS],
+        role_defaults=_role_defaults(db),
+        built_in_defaults={r: sorted(DEFAULTS[r]) for r in EDITABLE_ROLES},
+    )
+
+
+def _check_keys(keys) -> None:
+    bad = sorted(set(keys) - RIGHT_KEYS)
+    if bad:
+        raise HTTPException(400, f"Unknown right(s): {', '.join(bad)}")
+
+
+@router.put("/access/roles/{role}", response_model=schemas.AccessSetup, dependencies=[_ADMIN_ONLY])
+def set_role_defaults(role: str, payload: schemas.RoleDefaultsUpdate,
+                      db: Session = Depends(get_db), me_username: str = Depends(get_current_user)):
+    """Replace a role's defaults. Stored as the differences from the
+    built-in defaults. Everyone on the role follows, except where a user
+    has their own change."""
+    role = (role or "").strip().upper()
+    if role not in EDITABLE_ROLES:
+        raise HTTPException(400, "Only the Agent and Supervisor defaults can be changed (admins have everything).")
+    want = set(payload.rights)
+    _check_keys(want)
+    built = DEFAULTS[role]
+    db.execute(text(f"DELETE FROM {T_ROLE_RIGHT} WHERE cRole = :r"), {"r": role})
+    rows = [{"r": role, "k": k, "a": 1 if k in want else 0, "by": me_username[:50]}
+            for k in sorted(RIGHT_KEYS) if (k in want) != (k in built)]
+    if rows:
+        db.execute(text(f"INSERT INTO {T_ROLE_RIGHT} (cRole, cRight, bAllow, cBy) VALUES (:r, :k, :a, :by)"), rows)
+    db.commit()
+    clear_rights_cache()
+    return access_setup(db)
+
+
+@router.put("/users/{app_user_id}/rights", response_model=schemas.AdminUserRow, dependencies=[_ADMIN_ONLY])
+def set_user_rights(app_user_id: int, payload: schemas.UserRightsUpdate,
+                    db: Session = Depends(get_db), me_username: str = Depends(get_current_user)):
+    """Replace the user's own changes. Rights left out (or the same as the
+    role's default) follow the role."""
+    existing = _fetch_user_row(db, app_user_id=app_user_id)
+    if existing is None:
+        raise HTTPException(404, f"App user id {app_user_id} not found")
+    if existing.role == "ADMIN":
+        raise HTTPException(400, "Admins have every right; there's nothing to change.")
+    _check_keys(payload.overrides)
+    base = set(_role_defaults(db).get(existing.role or "", []))
+    rows = [{"u": app_user_id, "k": k, "a": 1 if v else 0, "by": me_username[:50]}
+            for k, v in sorted(payload.overrides.items()) if bool(v) != (k in base)]
+    db.execute(text(f"DELETE FROM {T_USER_RIGHT} WHERE idAppUser = :u"), {"u": app_user_id})
+    if rows:
+        db.execute(text(f"INSERT INTO {T_USER_RIGHT} (idAppUser, cRight, bAllow, cBy) VALUES (:u, :k, :a, :by)"), rows)
+    db.commit()
+    clear_rights_cache()
+    return _one_with_access(db, app_user_id)

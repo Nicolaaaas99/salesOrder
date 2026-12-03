@@ -326,7 +326,7 @@ export function ScenarioModal({
                     <table className="w-full text-xs">
                       <thead className="bg-gray-50 text-gray-600 sticky top-0">
                         <tr>
-                          <th className="text-left px-2 py-1 font-medium">Customer × product</th>
+                          <th className="text-left px-2 py-1 font-medium">Customer × Product</th>
                           <th className="text-left px-2 py-1 font-medium">Flags</th>
                           <th className="text-left px-2 py-1 font-medium">Why</th>
                           <th className="text-right px-2 py-1 font-medium">Decision</th>

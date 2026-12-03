@@ -19,13 +19,14 @@ Flow (frontend: OrderImportScreen):
 """
 import logging
 from typing import List, Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Response, UploadFile
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 import schemas
-from auth import _ROLE_RANK, get_current_user, get_current_user_role
+from auth import get_current_rights, get_current_user, require_right
 from database import get_db
 from routers.auth import _default_warehouse_for
 from routers.sales_orders import place_order
@@ -73,7 +74,8 @@ logger = logging.getLogger(__name__)
 router = APIRouter(
     prefix="/order-import",
     tags=["order-import"],
-    dependencies=[Depends(get_current_user)],
+    # Importing, or seeing / approving imports awaiting price review.
+    dependencies=[Depends(require_right("orders.import", "pricereview.own", "pricereview.approve"))],
 )
 
 MAX_PDF_BYTES = 10 * 1024 * 1024
@@ -85,8 +87,10 @@ def _app_version(
     return (x_app_version or "").strip()[:32] or None
 
 
-def _is_supervisor(role: str) -> bool:
-    return _ROLE_RANK.get((role or "").upper(), -1) >= _ROLE_RANK["SUPERVISOR"]
+def _is_supervisor(rights) -> bool:
+    """Approve imports / set PO prices / fix pack sizes: the
+    "pricereview.approve" right (supervisors by default, admins always)."""
+    return "pricereview.approve" in (rights or ())
 
 
 def _customer_or_404(db: Session, account: str) -> dict:
@@ -96,12 +100,12 @@ def _customer_or_404(db: Session, account: str) -> dict:
     return customer
 
 
-def _validate(db: Session, payload: ImportValidateRequest, username: str, role: str):
+def _validate(db: Session, payload: ImportValidateRequest, username: str, rights):
     customer = _customer_or_404(db, payload.customer_account)
     result = validate_import(
         db, customer, payload.document, payload.delivery_date,
         _default_warehouse_for(db, username),
-        payload.price_overrides, _is_supervisor(role),
+        payload.price_overrides, _is_supervisor(rights),
         payload.pack_decisions,
     )
     return customer, result
@@ -137,18 +141,61 @@ async def parse_order(
     return doc
 
 
+def _pdf_response(doc: dict) -> Response:
+    """The PDF inline, named "<account> - PO <po> - <order>.pdf". The ASCII
+    filename= is a fallback; filename*= carries the exact (UTF-8) name."""
+    name = store.document_display_name(doc)
+    ascii_name = name.encode("ascii", "replace").decode().replace("?", "_")
+    return Response(
+        content=bytes(doc["bData"]),
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": (
+                f"inline; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name)}"
+            ),
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
 @router.get("/documents/{doc_id}")
 def get_document(doc_id: int, db: Session = Depends(get_db)):
     """The original PO PDF, shown inline in the browser."""
     doc = store.get_document(db, doc_id)
     if not doc:
         raise HTTPException(404, "Document not found")
-    name = (doc["cFileName"] or "order.pdf").replace('"', "")
-    return Response(
-        content=bytes(doc["bData"]),
-        media_type="application/pdf",
-        headers={"Content-Disposition": f'inline; filename="{name}"'},
-    )
+    return _pdf_response(doc)
+
+
+@router.post("/documents/{doc_id}/link")
+def document_link(doc_id: int, db: Session = Depends(get_db)):
+    """A short-lived link that opens the PDF in a browser tab under its
+    proper name (see store.issue_document_link). One keyed lookup, on click."""
+    doc = store.get_document(db, doc_id, with_data=False)
+    if not doc:
+        raise HTTPException(404, "Document not found")
+    ticket = store.issue_document_link(doc_id)
+    name = quote(store.document_display_name(doc))
+    return {"url": f"/api/order-import/files/{ticket}/{name}"}
+
+
+# No auth header on this one: the browser tab opens it directly. The ticket
+# (random, expires after 10 minutes) was issued to a signed-in user with the
+# rights above; the name at the end is only there for the tab / "Save as".
+files_router = APIRouter(prefix="/order-import/files", tags=["order-import"])
+
+
+@files_router.get("/{ticket}/{name}")
+def open_document_file(ticket: str, name: str, db: Session = Depends(get_db)):
+    doc_id = store.document_for_link(ticket)
+    if doc_id is None:
+        raise HTTPException(
+            404, "This link has expired. Open the document again from the app."
+        )
+    doc = store.get_document(db, doc_id)
+    if not doc:
+        raise HTTPException(404, "Document not found")
+    return _pdf_response(doc)
 
 
 @router.get("/store-check", response_model=StoreCheck)
@@ -174,9 +221,9 @@ def validate_order(
     payload: ImportValidateRequest,
     db: Session = Depends(get_db),
     username: str = Depends(get_current_user),
-    role: str = Depends(get_current_user_role),
+    rights: frozenset = Depends(get_current_rights),
 ):
-    return _validate(db, payload, username, role)[1]
+    return _validate(db, payload, username, rights)[1]
 
 
 @router.get("/mappings", response_model=List[ItemMapping])
@@ -246,8 +293,8 @@ def delete_mapping(map_id: int, db: Session = Depends(get_db)):
 # Pack sizes (supervisor / admin)
 # ---------------------------------------------------------------------------
 
-def _require_supervisor(role: str, what: str) -> None:
-    if not _is_supervisor(role):
+def _require_supervisor(rights, what: str) -> None:
+    if not _is_supervisor(rights):
         raise HTTPException(403, f"Only a supervisor can {what}.")
 
 
@@ -256,12 +303,12 @@ def save_pack_fix(
     payload: PackFixRequest,
     db: Session = Depends(get_db),
     username: str = Depends(get_current_user),
-    role: str = Depends(get_current_user_role),
+    rights: frozenset = Depends(get_current_rights),
 ):
     """THEIR pack size: correct it (the line is read with `pack`) or accept
     it (`pack` = `doc_pack`: their case and our crate differ, both right).
     Remembered for the corporate group while their PO prints `doc_pack`."""
-    _require_supervisor(role, "change a retailer's pack size")
+    _require_supervisor(rights, "change a retailer's pack size")
     if not (payload.supplier_code or "").strip() and not (payload.item_code or "").strip():
         raise HTTPException(400, "The line has no supplier code or item code.")
     if not (0 < payload.doc_pack <= 10000 and 0 < payload.pack <= 10000):
@@ -295,9 +342,9 @@ def save_pack_fix(
 def remove_pack_fix(
     fix_id: int,
     db: Session = Depends(get_db),
-    role: str = Depends(get_current_user_role),
+    rights: frozenset = Depends(get_current_rights),
 ):
-    _require_supervisor(role, "change a retailer's pack size")
+    _require_supervisor(rights, "change a retailer's pack size")
     delete_pack_fix(db, fix_id)
     db.commit()
 
@@ -307,12 +354,12 @@ def save_our_pack(
     payload: OurPackRequest,
     db: Session = Depends(get_db),
     username: str = Depends(get_current_user),
-    role: str = Depends(get_current_user_role),
+    rights: frozenset = Depends(get_current_rights),
 ):
     """OUR pack size: StkItem.ulIIPerCrate in Evolution. Used everywhere
     (Order Assistant pack snapping, forecasting), so supervisor only and
     logged in _tb_SOPackSizeAudit."""
-    _require_supervisor(role, "change our pack size in Evolution")
+    _require_supervisor(rights, "change our pack size in Evolution")
     if not 1 <= payload.pack <= 10000:
         raise HTTPException(400, "The pack size must be between 1 and 10 000.")
     try:
@@ -342,7 +389,7 @@ def create_imported_order(
     payload: ImportCreateRequest,
     db: Session = Depends(get_db),
     username: str = Depends(get_current_user),
-    role: str = Depends(get_current_user_role),
+    rights: frozenset = Depends(get_current_rights),
     app_version: Optional[str] = Depends(_app_version),
 ):
     if not payload.dates_confirmed:
@@ -350,7 +397,7 @@ def create_imported_order(
 
     review = None
     if payload.review_id is not None:
-        if not _is_supervisor(role):
+        if not _is_supervisor(rights):
             raise HTTPException(403, "Only a supervisor can create an order from a review.")
         review = store.get_review(db, payload.review_id)
         if not review:
@@ -358,13 +405,13 @@ def create_imported_order(
         if review.status != "PENDING":
             raise HTTPException(409, f"This review is already {review.status.lower()}.")
 
-    customer, result = _validate(db, payload, username, role)
+    customer, result = _validate(db, payload, username, rights)
     if not result.can_create:
         if result.can_submit_review:
             raise HTTPException(
                 400,
-                "Some lines need a supervisor (prices that differ from the PO, or units "
-                "that round down to no crates). Submit the order for review.",
+                "Some prices differ from the PO and need a supervisor. "
+                "Submit the order for review.",
             )
         problems = [i.message for i in result.issues if i.blocking]
         if not problems and not result.totals.agrees:
@@ -392,6 +439,15 @@ def create_imported_order(
                 unit_price=l.unit_incl,
                 tax_type_id=l.tax_type_id,
                 discount_percent=0,
+                # Recorded only when the line charges OUR scheduled price
+                # (not the PO's or a supervisor's).
+                scheduled_change_id=(
+                    l.scheduled_change_id
+                    if l.scheduled_change_id and l.unit_incl is not None
+                    and l.evo_unit_incl is not None
+                    and abs(l.unit_incl - l.evo_unit_incl) < 1e-6
+                    else None
+                ),
             )
             for l in result.lines
             if not l.excluded   # crates: not charged
@@ -443,18 +499,22 @@ def submit_review(
     payload: ImportReviewSubmit,
     db: Session = Depends(get_db),
     username: str = Depends(get_current_user),
-    role: str = Depends(get_current_user_role),
+    rights: frozenset = Depends(get_current_rights),
 ):
-    # Re-checked as an agent: overrides never count towards a submission.
+    # Re-checked as an agent: price overrides never count towards a
+    # submission. The pack choices do, and are stored with the document so
+    # the supervisor opens the review with them.
     payload.price_overrides = {}
+    payload.document.pack_decisions = {
+        **(payload.document.pack_decisions or {}), **(payload.pack_decisions or {})
+    }
     payload.pack_decisions = {}
-    customer, result = _validate(db, payload, username, "AGENT")
+    customer, result = _validate(db, payload, username, frozenset())
     if not result.can_submit_review:
         raise HTTPException(
             400,
-            "Only orders whose sole problems are PO prices that differ from ours, or "
-            "units that round down to no crates, can be submitted for review. "
-            "Fix the other items first.",
+            "Only orders whose sole problems are PO prices that differ from ours "
+            "can be submitted for review. Fix the other items first.",
         )
     if result.pending_reviews:
         raise HTTPException(
@@ -481,25 +541,25 @@ def list_reviews(
     status: Optional[str] = "PENDING",
     db: Session = Depends(get_db),
     username: str = Depends(get_current_user),
-    role: str = Depends(get_current_user_role),
+    rights: frozenset = Depends(get_current_rights),
 ):
     """Supervisors see every review; agents see the ones they submitted."""
     status = (status or "").upper() or None
     if status and status not in ("PENDING", "CREATED", "REJECTED"):
         raise HTTPException(400, "Unknown status")
     return store.list_reviews(
-        db, status, None if _is_supervisor(role) else username
+        db, status, None if _is_supervisor(rights) else username
     )
 
 
 @router.get("/reviews/pending-count")
 def pending_review_count(
     db: Session = Depends(get_db),
-    role: str = Depends(get_current_user_role),
+    rights: frozenset = Depends(get_current_rights),
 ):
     """Badge count for supervisors / admins; agents always get 0 (no query).
     Declared before /reviews/{review_id} so the path isn't read as an id."""
-    return {"pending": store.count_pending_reviews(db) if _is_supervisor(role) else 0}
+    return {"pending": store.count_pending_reviews(db) if _is_supervisor(rights) else 0}
 
 
 @router.get("/reviews/{review_id}", response_model=ImportReviewDetail)
@@ -507,11 +567,11 @@ def get_review(
     review_id: int,
     db: Session = Depends(get_db),
     username: str = Depends(get_current_user),
-    role: str = Depends(get_current_user_role),
+    rights: frozenset = Depends(get_current_rights),
 ):
     review = store.get_review(db, review_id)
     if not review or (
-        not _is_supervisor(role)
+        not _is_supervisor(rights)
         and review.submitted_by.lower() != (username or "").lower()
     ):
         raise HTTPException(404, "Review not found")
@@ -524,9 +584,9 @@ def reject_review(
     payload: ImportReviewReject,
     db: Session = Depends(get_db),
     username: str = Depends(get_current_user),
-    role: str = Depends(get_current_user_role),
+    rights: frozenset = Depends(get_current_rights),
 ):
-    if not _is_supervisor(role):
+    if not _is_supervisor(rights):
         raise HTTPException(403, "Only a supervisor can reject a review.")
     if not (payload.note or "").strip():
         raise HTTPException(400, "Give a reason for rejecting the order.")

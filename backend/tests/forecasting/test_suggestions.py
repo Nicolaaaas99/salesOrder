@@ -87,6 +87,21 @@ class TestClassifyDecisions:
 
 
 class TestPersistenceIsBestEffort:
+    @pytest.fixture(autouse=True)
+    def _table_exists(self, monkeypatch):
+        monkeypatch.setattr(sugg, "_table_state", {"exists": True, "checked": 1e18})
+
+    def test_missing_table_skips_the_insert(self, monkeypatch):
+        """Without the table the INSERT takes ~10 s to fail: skip it."""
+        monkeypatch.setattr(sugg, "_table_state", {"exists": None, "checked": 0.0})
+        db = MagicMock()
+        db.execute.return_value.scalar.return_value = None       # OBJECT_ID -> NULL
+        ids = sugg.record_presentation(
+            db, customer="C1", delivery_date=date(2026, 11, 9), username="rep",
+            rows=[sugg.PresentationRow("A", 24.0, sugg.SOURCE_BASE_MODEL)])
+        assert ids == {}
+        assert not any("INSERT INTO" in str(c.args[0]) for c in db.execute.call_args_list)
+
     def test_presentation_failure_returns_empty_and_rolls_back(self):
         db = MagicMock()
         db.execute.side_effect = RuntimeError("table missing")

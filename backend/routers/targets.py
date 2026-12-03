@@ -22,7 +22,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 import schemas
-from auth import get_current_user, get_current_user_role, require_min_role
+from auth import get_current_user, get_current_user_role, require_right
 from database import get_db
 from services.targets import is_active, litres_for, resolve_window
 
@@ -292,7 +292,7 @@ def list_targets(
     "",
     response_model=schemas.TargetWithActual,
     status_code=201,
-    dependencies=[Depends(require_min_role("SUPERVISOR"))],
+    dependencies=[Depends(require_right("analytics.targets"))],
 )
 def create_target(
     payload: schemas.TargetCreate,
@@ -341,7 +341,7 @@ def create_target(
 @router.patch(
     "/{target_id}",
     response_model=schemas.TargetWithActual,
-    dependencies=[Depends(require_min_role("SUPERVISOR"))],
+    dependencies=[Depends(require_right("analytics.targets"))],
 )
 def update_target(
     target_id: int,
@@ -395,7 +395,7 @@ def update_target(
 @router.delete(
     "/{target_id}",
     status_code=204,
-    dependencies=[Depends(require_min_role("SUPERVISOR"))],
+    dependencies=[Depends(require_right("analytics.targets"))],
 )
 def delete_target(target_id: int, db: Session = Depends(get_db)):
     result = db.execute(

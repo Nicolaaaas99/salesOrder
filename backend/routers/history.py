@@ -9,7 +9,7 @@ from services.forecasting import weeks as fc_weeks
 from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
 
-from auth import get_current_user
+from auth import get_current_user, require_right
 from database import get_db
 import schemas
 from services.pricing import resolve_customer_prices
@@ -153,7 +153,8 @@ def _route_label(route) -> str:
     return (route or "").strip() or "No route"
 
 
-@router.get("/deliveries", response_model=List[schemas.DeliveryCustomer])
+@router.get("/deliveries", response_model=List[schemas.DeliveryCustomer],
+            dependencies=[Depends(require_right("analytics.deliveries"))])
 def list_deliveries(
     from_date: Optional[date] = Query(None, alias="from"),
     to_date: Optional[date] = Query(None, alias="to"),
@@ -195,7 +196,7 @@ def _query_deliveries(db: Session, frm: date, to: date) -> List[schemas.Delivery
     return list(out.values())
 
 
-@router.get("/export-orders-per-day")
+@router.get("/export-orders-per-day", dependencies=[Depends(require_right("analytics.deliveries"))])
 def export_orders_per_day(
     on_date: Optional[date] = Query(None, alias="date"),
     from_date: Optional[date] = Query(None, alias="from"),
@@ -428,7 +429,9 @@ def list_customer_deal_items(
             STK.ulIIMainCategory       AS category,
             pr.PriceSource             AS source,
             pr.ExclPrice               AS unit_price,
-            pr.InclPrice               AS unit_price_incl
+            pr.InclPrice               AS unit_price_incl,
+            pr.ScheduledChangeID       AS scheduled_change_id,
+            pr.ScheduledFrom           AS scheduled_from
         FROM [SOAssistant].dbo._fn_SOCustomerPriceAsOf(:as_of) pr
         JOIN dbo.StkItem STK ON STK.StockLink = pr.iStockID
         WHERE {' AND '.join(where)}
@@ -443,6 +446,8 @@ def list_customer_deal_items(
             source=(r["source"] or "Price List"),
             unit_price=float(r["unit_price"] or 0),
             unit_price_incl=float(r["unit_price_incl"] or 0),
+            scheduled_change_id=r["scheduled_change_id"],
+            scheduled_from=r["scheduled_from"],
         )
         for r in rows
         if r["stock_code"]
@@ -827,6 +832,8 @@ def order_suggestions(
                 s.unit_price = p.excl_price
                 s.unit_price_incl = p.incl_price
                 s.price_list_broken = p.price_list_broken
+                s.scheduled_change_id = p.scheduled_change_id
+                s.scheduled_from = p.scheduled_from
                 s.price_source = p.source
             else:
                 s.price_source = "None"

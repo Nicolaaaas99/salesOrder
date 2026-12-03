@@ -1,7 +1,6 @@
 import { Suspense, lazy, useState } from "react";
-import { BarChart3, ClipboardList, History, Inbox, Shield, Target as TargetIcon, Truck } from "lucide-react";
+import { BarChart3, ClipboardList, History, Inbox, Target as TargetIcon, Truck } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
-import { AdminUsersScreen } from "./AdminUsersScreen";
 import { DeliveriesScreen } from "./DeliveriesScreen";
 import { OrderIntakeScreen } from "./OrderIntakeScreen";
 import { CustomerSalesHistoryScreen } from "./CustomerSalesHistoryScreen";
@@ -23,7 +22,7 @@ const loadingScreen = (
 /** Hub landing for the Analytics tab. Contact Log card remains hidden
  *  until that phase is built — add it back here when ready. */
 type View =
-  | "hub" | "deliveries" | "order-intake" | "customer-history" | "performance" | "admin-users"
+  | "hub" | "deliveries" | "order-intake" | "customer-history" | "performance"
   | "targets" | "inbox" | "models";
 
 type Props = {
@@ -33,29 +32,26 @@ type Props = {
 };
 
 export function AnalyticsScreen({ onOpenOrder }: Props = {}) {
-  const { role } = useAuth();
-  const isAdmin = role === "ADMIN";
-  const isSupervisorPlus = role === "SUPERVISOR" || role === "ADMIN";
-  // Forecasting management screens: SUPERVISOR + ADMIN (backend enforces too).
-  const canManage = FORECASTING_UI_ENABLED && (role === "SUPERVISOR" || role === "ADMIN");
+  const { can } = useAuth();
+  // Each card behind its access right (Users & Roles; backend enforces too).
+  const canDeliveries = can("analytics.deliveries");
+  const canIntake = can("analytics.intake");
+  const canHistory = can("analytics.csh");
+  const canManage = FORECASTING_UI_ENABLED && can("analytics.targets");
   const [view, setView] = useState<View>("hub");
   const backToHub = () => setView("hub");
 
-  if (view === "deliveries") {
+  if (view === "deliveries" && canDeliveries) {
     return <DeliveriesScreen onOpenOrder={onOpenOrder} onBack={backToHub} />;
   }
-  // Order Intake: SUPERVISOR + ADMIN only (backend enforces too).
-  if (view === "order-intake" && isSupervisorPlus) {
+  if (view === "order-intake" && canIntake) {
     return <OrderIntakeScreen onOpenOrder={onOpenOrder} onBack={backToHub} />;
   }
-  if (view === "customer-history") {
+  if (view === "customer-history" && canHistory) {
     return <CustomerSalesHistoryScreen onBack={backToHub} />;
   }
   if (view === "performance" && TARGETS_FEATURE_ENABLED) {
     return <PerformanceScreen onBack={backToHub} />;
-  }
-  if (view === "admin-users" && isSupervisorPlus) {
-    return <AdminUsersScreen onBack={backToHub} />;
   }
   if (canManage && (view === "targets" || view === "inbox" || view === "models")) {
     return (
@@ -76,14 +72,16 @@ export function AnalyticsScreen({ onOpenOrder }: Props = {}) {
         </header>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <HubCard
-            icon={<Truck className="w-6 h-6" />}
-            iconClass="bg-blue-100 text-blue-700"
-            title="Deliveries"
-            description="Order counts per customer on a given date."
-            onClick={() => setView("deliveries")}
-          />
-          {isSupervisorPlus && (
+          {canDeliveries && (
+            <HubCard
+              icon={<Truck className="w-6 h-6" />}
+              iconClass="bg-blue-100 text-blue-700"
+              title="Deliveries"
+              description="Order counts per customer on a given date."
+              onClick={() => setView("deliveries")}
+            />
+          )}
+          {canIntake && (
             <HubCard
               icon={<ClipboardList className="w-6 h-6" />}
               iconClass="bg-sky-100 text-sky-700"
@@ -92,13 +90,15 @@ export function AnalyticsScreen({ onOpenOrder }: Props = {}) {
               onClick={() => setView("order-intake")}
             />
           )}
-          <HubCard
-            icon={<History className="w-6 h-6" />}
-            iconClass="bg-emerald-100 text-emerald-700"
-            title="Customer Sales History"
-            description="Weekly sales pivot."
-            onClick={() => setView("customer-history")}
-          />
+          {canHistory && (
+            <HubCard
+              icon={<History className="w-6 h-6" />}
+              iconClass="bg-emerald-100 text-emerald-700"
+              title="Customer Sales History"
+              description="Weekly sales pivot."
+              onClick={() => setView("customer-history")}
+            />
+          )}
           {/* Performance & Targets is behind a feature flag — hidden
               for a client demo while the design is being revised. Flip
               TARGETS_FEATURE_ENABLED in src/featureFlags.ts to show. */}
@@ -135,19 +135,6 @@ export function AnalyticsScreen({ onOpenOrder }: Props = {}) {
                 onClick={() => setView("models")}
               />
             </>
-          )}
-          {isSupervisorPlus && (
-            <HubCard
-              icon={<Shield className="w-6 h-6" />}
-              iconClass="bg-purple-100 text-purple-700"
-              title="Users & Roles"
-              description={
-                isAdmin
-                  ? "Add agents, set roles and warehouses, see who is online."
-                  : "Set agents' warehouses, see who is online."
-              }
-              onClick={() => setView("admin-users")}
-            />
           )}
         </div>
       </div>

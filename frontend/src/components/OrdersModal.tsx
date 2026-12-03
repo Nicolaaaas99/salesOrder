@@ -66,10 +66,10 @@ export function OrdersModal({ customer, date, orders, isLoading, onClose, onView
                 <tr className="text-gray-700 border-b border-gray-300">
                   <th className="text-left px-3 py-1.5 font-semibold">Order #</th>
                   <th className="text-left px-3 py-1.5 font-semibold">Description</th>
-                  <th className="text-left px-3 py-1.5 font-semibold">Order date</th>
+                  <th className="text-left px-3 py-1.5 font-semibold">Order Date</th>
                   <th className="text-left px-3 py-1.5 font-semibold">Delivery</th>
                   <th className="text-left px-3 py-1.5 font-semibold">Status</th>
-                  <th className="text-right px-3 py-1.5 font-semibold">Total (incl)</th>
+                  <th className="text-right px-3 py-1.5 font-semibold">Total (Incl)</th>
                   <th className="w-24"></th>
                 </tr>
               </thead>

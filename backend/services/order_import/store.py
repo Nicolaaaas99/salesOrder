@@ -12,6 +12,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import secrets
+import threading
+import time
 from typing import List, Optional
 
 from sqlalchemy import text
@@ -65,12 +69,72 @@ def save_document(
     return int(row[0])
 
 
-def get_document(db: Session, doc_id: int) -> Optional[dict]:
+def get_document(db: Session, doc_id: int, with_data: bool = True) -> Optional[dict]:
+    cols = "cFileName, cCustomerAccount, cPONumber, cOrderNum"
     row = db.execute(
-        text(f"SELECT cFileName, bData FROM {DOC_TABLE} WHERE idDocument = :id"),
+        text(
+            f"SELECT {cols}{', bData' if with_data else ''} "
+            f"FROM {DOC_TABLE} WHERE idDocument = :id"
+        ),
         {"id": doc_id},
     ).mappings().first()
     return dict(row) if row else None
+
+
+_BAD_FILENAME_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
+
+
+def _clean(part: Optional[str]) -> str:
+    return " ".join(_BAD_FILENAME_CHARS.sub(" ", part or "").split())
+
+
+def document_display_name(doc: dict) -> str:
+    """The name the PDF opens / saves under: customer account, the customer's
+    PO number and our sales order number, e.g.
+    "ACC001 - PO 4500123 - SO0012345.pdf". Built when opened (not stored), so
+    it picks up the customer / order once they are linked, and older
+    documents get it too. Parts not known yet are left out; with none known
+    it falls back to the file name as uploaded (kept in cFileName)."""
+    parts = [
+        _clean(doc.get("cCustomerAccount")),
+        f"PO {_clean(doc.get('cPONumber'))}" if _clean(doc.get("cPONumber")) else "",
+        _clean(doc.get("cOrderNum")),
+    ]
+    name = " - ".join(p for p in parts if p)
+    if not name:
+        original = _clean(doc.get("cFileName"))
+        name = original[:-4] if original.lower().endswith(".pdf") else original
+    return f"{(name or 'order')[:150]}.pdf"
+
+
+# Short-lived links for opening a PDF in a browser tab. The tab can't send
+# the Authorization header, and opening the PDF as a blob: URL names it after
+# a random id (tab title and "Save as"). So the app asks for a link (with the
+# header) and opens /api/order-import/files/<ticket>/<name>.pdf instead.
+# Memory only, like the login sessions; reusable until it expires because
+# the browser's PDF viewer may fetch again to save or print.
+DOCUMENT_LINK_SECONDS = 10 * 60
+_doc_links: dict[str, tuple[int, float]] = {}
+_doc_links_lock = threading.Lock()
+
+
+def issue_document_link(doc_id: int) -> str:
+    now = time.time()
+    ticket = secrets.token_urlsafe(24)
+    with _doc_links_lock:
+        for t, (_, exp) in list(_doc_links.items()):
+            if exp < now:
+                del _doc_links[t]
+        _doc_links[ticket] = (doc_id, now + DOCUMENT_LINK_SECONDS)
+    return ticket
+
+
+def document_for_link(ticket: str) -> Optional[int]:
+    with _doc_links_lock:
+        entry = _doc_links.get(ticket)
+    if not entry or entry[1] < time.time():
+        return None
+    return entry[0]
 
 
 def document_for_order(db: Session, order_num: str) -> Optional[int]:
@@ -191,7 +255,7 @@ def create_review(
             "json": document.model_dump_json(),
             "total": document.total_incl,
             "lines": sum(1 for l in result.lines
-                         if l.needs_review or l.status == "PACK_MISMATCH"),
+                         if l.needs_review),
             "user": (username or "")[:50],
             "note": (note or "").strip()[:500] or None,
         },

@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import math
 import logging
+import time
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Iterable, Optional
@@ -255,6 +256,32 @@ def _insert_rows(db: Session, customer: str, delivery_date: date, username: str,
     return ids
 
 
+# Whether _tb_SOOrderSuggestion exists, re-checked at most every
+# _TABLE_CHECK_TTL seconds. Without the table (forecasting_schema.sql not
+# run) the multi-row INSERT doesn't fail fast: the ODBC driver describes
+# each NULL parameter against the missing table, ~10 s for 90 suggestions
+# on every customer load. With the table the same INSERT takes ~0.2 s.
+_TABLE_CHECK_TTL = 600
+_table_state: dict = {"exists": None, "checked": 0.0}
+
+
+def _suggestion_table_exists(db: Session) -> bool:
+    now = time.monotonic()
+    if _table_state["exists"] is None or now - _table_state["checked"] > _TABLE_CHECK_TTL:
+        try:
+            _table_state["exists"] = db.execute(text(
+                "SELECT OBJECT_ID('[SOAssistant].dbo._tb_SOOrderSuggestion', 'U')"
+            )).scalar() is not None
+        except Exception:  # noqa: BLE001
+            db.rollback()
+            _table_state["exists"] = False
+        _table_state["checked"] = now
+        if not _table_state["exists"]:
+            log.warning("_tb_SOOrderSuggestion is missing (run forecasting_schema.sql): "
+                        "suggestion presentations are not recorded")
+    return bool(_table_state["exists"])
+
+
 def record_presentation(
     db: Session,
     *,
@@ -265,7 +292,7 @@ def record_presentation(
 ) -> dict[str, int]:
     """Persist one presentation (everything shown for one customer load).
     Returns {STOCK: idOrderSuggestion}; {} on failure (logged)."""
-    if not rows:
+    if not rows or not _suggestion_table_exists(db):
         return {}
     try:
         ids = _insert_rows(db, customer, delivery_date, username, resolve_agent_id(db, username), [

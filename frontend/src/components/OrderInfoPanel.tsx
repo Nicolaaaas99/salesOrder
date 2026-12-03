@@ -33,6 +33,7 @@ export function OrderInfoPanel({
         <div>
           <input
             className="input"
+            data-field="ext"
             value={externalOrder}
             onChange={(e) => onChange({ externalOrder: e.target.value })}
             style={extMissing ? { borderColor: "#dc2626", backgroundColor: "#fef2f2" } : undefined}
@@ -46,10 +47,10 @@ export function OrderInfoPanel({
         </div>
 
         <label>Order Date</label>
-        <DateInput value={orderDate} onChange={(v) => onChange({ orderDate: v })} />
+        <DateInput field="order" value={orderDate} onChange={(v) => onChange({ orderDate: v })} />
 
         <label>Due Date</label>
-        <DateInput value={dueDate} onChange={(v) => onChange({ dueDate: v })} />
+        <DateInput field="due" value={dueDate} onChange={(v) => onChange({ dueDate: v })} />
       </div>
     </section>
   );

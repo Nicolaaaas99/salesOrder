@@ -3,6 +3,7 @@ import { Pencil, X, Ban, CalendarDays, FileText } from "lucide-react";
 import { api } from "../api/client";
 import type { SalesOrderDetail } from "../api/types";
 import { fmtCurrency } from "../utils/format";
+import { fmtPrice } from "../utils/price";
 import { DateInput } from "./DateInput";
 import { today, nextBusinessDay } from "../utils/date";
 
@@ -98,6 +99,9 @@ export function OrderSummaryModal({
   const deliveryIsFuture = !!detail?.delivery_date && detail.delivery_date > todayIso;
   const canFullyEdit = !!onEdit && isUnprocessed && deliveryIsFuture;
   const canReschedule = isUnprocessed && !deliveryIsFuture;
+  // Delivering today or earlier: lines are locked, but the order can still be
+  // opened to update its prices (prices-only edit, 2026-12-02).
+  const canUpdatePrices = !!onEdit && isUnprocessed && !deliveryIsFuture;
   const canCancel = !!onCancel && isUnprocessed;
 
   async function doCancel() {
@@ -233,9 +237,9 @@ export function OrderSummaryModal({
                     >
                       Qty
                     </th>
-                    <th className="text-right px-3 py-1.5 font-semibold">Price (excl)</th>
-                    <th className="text-right px-3 py-1.5 font-semibold">Price (incl)</th>
-                    <th className="text-right px-3 py-1.5 font-semibold">Line Total (incl)</th>
+                    <th className="text-right px-3 py-1.5 font-semibold">Price (Excl)</th>
+                    <th className="text-right px-3 py-1.5 font-semibold">Price (Incl)</th>
+                    <th className="text-right px-3 py-1.5 font-semibold">Line Total (Incl)</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -266,10 +270,10 @@ export function OrderSummaryModal({
                           )}
                         </td>
                         <td className="px-3 py-1.5 text-right font-mono text-gray-900">
-                          {fmtCurrency(l.unit_price)}
+                          R {fmtPrice(l.unit_price)}
                         </td>
                         <td className="px-3 py-1.5 text-right font-mono text-gray-900">
-                          {fmtCurrency(l.unit_price_incl)}
+                          R {fmtPrice(l.unit_price_incl)}
                         </td>
                         <td className="px-3 py-1.5 text-right font-mono text-gray-900">
                           {fmtCurrency(l.line_total_incl)}
@@ -379,6 +383,16 @@ export function OrderSummaryModal({
               >
                 <CalendarDays className="w-3 h-3" />
                 Change delivery date
+              </button>
+            )}
+            {mode === "view" && canUpdatePrices && detail && (
+              <button
+                onClick={() => onEdit!(detail.order_no)}
+                className="inline-flex items-center gap-1 text-xs bg-blue-600 text-white px-3 py-1.5 rounded hover:bg-blue-700"
+                title="Delivers today or earlier: open it to update its prices only"
+              >
+                <Pencil className="w-3 h-3" />
+                Update Prices
               </button>
             )}
             {mode === "view" && canFullyEdit && detail && (

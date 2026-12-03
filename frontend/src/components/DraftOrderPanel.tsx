@@ -11,6 +11,7 @@ import {
   type LineRow,
   type TaxMode,
   BrokenPriceFlag,
+  ScheduledPriceFlag,
   displayPrice,
   lineAmounts,
   orderTotals,
@@ -279,7 +280,7 @@ export function DraftOrderPanel({
       if (!input) return;
       row?.scrollIntoView({ block: "nearest", behavior: "smooth" });
       input.focus();
-      input.setSelectionRange(input.value.length, input.value.length);
+      input.select(); // whole qty highlighted: just type the new one
     });
   }, [focusTarget]);
 
@@ -331,9 +332,8 @@ export function DraftOrderPanel({
                 >
                   Units
                 </th>
-                <th className="text-center py-0.5 px-1 font-medium w-[40px] leading-tight">
-                  <div>Price</div>
-                  <div className="text-[9px] font-normal text-gray-500">(incl)</div>
+                <th className="text-center py-1 px-1 font-medium w-[72px] whitespace-nowrap">
+                  Price <span className="font-normal text-gray-500">(Incl)</span>
                 </th>
                 <th className="text-right py-1 px-1 font-medium w-16">Total</th>
                 <th className="w-6"></th>
@@ -342,7 +342,11 @@ export function DraftOrderPanel({
             <tbody
               ref={tbodyRef}
               onKeyDown={(e) => {
-                if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+                // Enter in Units = ↓ (2026-12-02): next line's Units, and past
+                // the last line the Add Item box.
+                const key =
+                  e.key === "Enter" && (e.target as HTMLElement).closest("td[data-qty]") ? "ArrowDown" : e.key;
+                if (key !== "ArrowUp" && key !== "ArrowDown") return;
                 const target = e.target as HTMLElement;
                 if (!(target instanceof HTMLInputElement)) return;
                 const row = target.closest("tr");
@@ -350,12 +354,12 @@ export function DraftOrderPanel({
                 if (!row || !tbody) return;
                 const rows = Array.from(tbody.children) as HTMLTableRowElement[];
                 const idx = rows.indexOf(row);
-                const nextIdx = e.key === "ArrowDown" ? idx + 1 : idx - 1;
+                const nextIdx = key === "ArrowDown" ? idx + 1 : idx - 1;
                 const next = rows[nextIdx];
 
                 // Past the last row? Jump down into the Add Item picker so the
                 // rep can keep flowing with the keyboard.
-                if (!next && e.key === "ArrowDown") {
+                if (!next && key === "ArrowDown") {
                   const cell = target.closest("td");
                   if (cell?.matches("[data-qty]")) {
                     const addInput = addItemWrapRef.current?.querySelector<HTMLInputElement>(
@@ -376,7 +380,7 @@ export function DraftOrderPanel({
                 );
                 if (!nextQty) return;
                 nextQty.focus();
-                nextQty.setSelectionRange(nextQty.value.length, nextQty.value.length);
+                nextQty.select(); // whole qty highlighted: just type the new one
               }}
             >
               {lines.map((line, i) => {
@@ -406,7 +410,7 @@ export function DraftOrderPanel({
                       );
                       if (!qty) return;
                       qty.focus();
-                      qty.setSelectionRange(qty.value.length, qty.value.length);
+                      qty.select(); // whole qty highlighted: just type the new one
                     }}
                   >
                     <td className="py-1 px-1" title={itemTitle}>
@@ -491,8 +495,13 @@ export function DraftOrderPanel({
                         )}
                     </td>
                     <td className="py-1 px-1">
+                      {/* Blue dot (scheduled price) just left of the box, centred;
+                          the same space is kept on every line so boxes line up. */}
+                      <div className="flex items-center gap-1">
+                      <ScheduledPriceFlag line={line} compact />
                       <NumberCell
                         value={displayPrice(line, taxTypes, taxMode)}
+                        decimals={5}
                         onChange={(v) =>
                           onUpdateLine(i, priceEditFromDisplay(v, line, taxTypes, taxMode))
                         }
@@ -511,6 +520,7 @@ export function DraftOrderPanel({
                         className="w-full text-right border rounded px-1 py-0.5 text-xs bg-gray-100 border-gray-200 text-gray-700 cursor-not-allowed focus:outline-none"
                         placeholder=""
                       />
+                      </div>
                       {line.price_source === "None" && (
                         <div className="text-[9px] text-red-700 font-semibold leading-tight mt-0.5">
                           price not found
@@ -592,7 +602,7 @@ export function DraftOrderPanel({
             if (!lastQty) return;
             e.preventDefault();
             lastQty.focus();
-            lastQty.setSelectionRange(lastQty.value.length, lastQty.value.length);
+            lastQty.select(); // whole qty highlighted: just type the new one
           }}
         >
           <ItemPicker value="" onSelect={onAddItem} />

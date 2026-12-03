@@ -240,8 +240,8 @@ export function TargetsScreen({ onBack }: { onBack?: () => void }) {
                 <th className="text-right px-2 py-2 font-medium">vs fc</th>
                 {showProposed && <th className="text-right px-2 py-2 font-medium bg-blue-50 text-blue-800">Proposed</th>}
                 <th className="text-right px-2 py-2 font-medium">Delivered</th>
-                <th className="text-right px-2 py-2 font-medium">On order</th>
-                <th className="text-left px-2 py-2 font-medium">Committed / target</th>
+                <th className="text-right px-2 py-2 font-medium">On Order</th>
+                <th className="text-left px-2 py-2 font-medium">Committed / Target</th>
                 <th className="text-right px-2 py-2 font-medium" title="Customer-products · with a target · flagged">Items</th>
                 <th className="px-2 py-2" />
               </tr>

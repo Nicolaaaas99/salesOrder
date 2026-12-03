@@ -157,13 +157,13 @@ type TxModalState = {
 };
 
 export function CustomerSalesHistoryScreen({ onBack }: CustomerSalesHistoryProps = {}) {
-  const { role } = useAuth();
-  // Supervisors + Admins can reassign customers (route / telesales /
+  const { can } = useAuth();
+  // The "analytics.csh.edit" right (supervisors by default) can reassign customers (route / telesales /
   // sales rep) and toggle On_Hold via the Edit modal. Agents can
   // explore + filter the pivot but can't maintain it — the pencil
   // icon, bulk-select tooling and the Edit modal all stay hidden,
   // and the backend 403s those PATCHes anyway as a backstop.
-  const canMaintain = role === "SUPERVISOR" || role === "ADMIN";
+  const canMaintain = can("analytics.csh.edit");
   const [path, setPath] = useState<PivotDim[]>(DEFAULT_PATH);
   const [cache, setCache] = useState<Map<string, PivotRow[]>>(new Map());
   const [loadingKeys, setLoadingKeys] = useState<Set<string>>(new Set());
@@ -462,7 +462,7 @@ export function CustomerSalesHistoryScreen({ onBack }: CustomerSalesHistoryProps
                       {path.map((d) => DIM_LABEL[d]).join(" · ")}
                     </th>
                     <th className="text-left px-2 py-1.5 font-semibold whitespace-nowrap">
-                      Last delivery
+                      Last Delivery
                     </th>
                     {showStaleColumn && (
                       <th

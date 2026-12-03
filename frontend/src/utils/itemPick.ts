@@ -20,10 +20,22 @@ export function chooseTypedItem(
   highlighted: number,
   exactOnly = false,
 ): InventoryItem | null {
+  return chooseTyped(typed, items, highlighted, (r) => r.code, exactOnly);
+}
+
+/** The same rule for any picker: `keyOf` is the code that must match exactly
+ *  (stock code, customer account). Used by the customer picker too. */
+export function chooseTyped<T>(
+  typed: string,
+  items: T[],
+  highlighted: number,
+  keyOf: (item: T) => string,
+  exactOnly = false,
+): T | null {
   const t = typed.trim().toLowerCase();
   if (!t) return null;
   if (!exactOnly && highlighted >= 0 && highlighted < items.length) return items[highlighted];
-  const exact = items.find((r) => r.code.trim().toLowerCase() === t);
+  const exact = items.find((r) => (keyOf(r) || "").trim().toLowerCase() === t);
   if (exact) return exact;
   if (!exactOnly && items.length === 1) return items[0];
   return null;

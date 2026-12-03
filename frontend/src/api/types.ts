@@ -59,6 +59,10 @@ export type CustomerPrice = {
   is_fallback_warehouse: boolean;
   /** Price-list row whose stored incl doesn't match excl + VAT — warning only. */
   price_list_broken?: boolean;
+  /** Set when the price is a SCHEDULED price-list change (Pricing tab),
+   *  effective on/before the delivery date but not yet in Evolution. */
+  scheduled_change_id?: number | null;
+  scheduled_from?: string | null;
 };
 
 export type Warehouse = { code: string; description: string };
@@ -75,6 +79,8 @@ export type SalesOrderLineInput = {
   tax_type_id?: number | null;
   discount_percent?: number;
   project_code?: string | null;
+  /** The line charges a scheduled price not yet in Evolution (recorded). */
+  scheduled_change_id?: number | null;
 };
 
 export type SalesOrderCreate = {
@@ -264,6 +270,10 @@ export type CustomerDealItem = {
   source: string; // 'Customer Deal' | 'Group Deal'
   unit_price: number;
   unit_price_incl: number;
+  /** Set when the price is a SCHEDULED price-list change (Pricing tab),
+   *  effective on/before the delivery date but not yet in Evolution. */
+  scheduled_change_id?: number | null;
+  scheduled_from?: string | null;
 };
 
 // ---------- Analytics — Customer History (lazy-loaded pivot) ----------
@@ -375,6 +385,10 @@ export type OrderSuggestion = {
   unit_price: number;            // always excl
   unit_price_incl: number;       // actual incl from Price List / Evolution
   price_list_broken?: boolean;   // see CustomerPrice.price_list_broken
+  /** Set when the price is a SCHEDULED price-list change (Pricing tab),
+   *  effective on/before the delivery date but not yet in Evolution. */
+  scheduled_change_id?: number | null;
+  scheduled_from?: string | null;
   non_zero_weeks: number;
   total_weeks: number;
   on_order_qty: number;              // pending (not-yet-invoiced) qty
@@ -659,6 +673,8 @@ export type ParsedOrderLine = {
 };
 
 export type ParsedOrder = {
+  /** Pack picks stored with a review's document (line_no -> pick). */
+  pack_decisions?: Record<number, ImportPackDecision>;
   format_name: string;
   retailer: string;
   order_no: string;
@@ -685,7 +701,7 @@ export type ImportLineStatus =
   | "ITEM_ISSUE"
   | "NO_PRICE"
   | "PRICE_MISMATCH"
-  | "PACK_MISMATCH"   // case sizes differ and rounding down to our crates leaves 0: a supervisor decides (review)
+  | "PACK_MISMATCH"   // case sizes differ and rounding down to our crates leaves 0: pick our crate or off-pack
   | "VAT_MISMATCH"
   | "PARSE_ERROR"
   | "EXCLUDED";       // crates: not charged, left off the order and the PO total
@@ -745,6 +761,10 @@ export type ImportLineResult = {
   evo_list_incl: number | null;
   /** Price-list row whose stored incl doesn't match excl + VAT — warning only. */
   price_list_broken?: boolean;
+  /** Set when the price is a SCHEDULED price-list change (Pricing tab),
+   *  effective on/before the delivery date but not yet in Evolution. */
+  scheduled_change_id?: number | null;
+  scheduled_from?: string | null;
   /** PO incl differs from evo_unit_incl (stays flagged). */
   price_differs: boolean;
   /** PO more than 5c above ours, or ours above the PO: a supervisor must
@@ -878,6 +898,10 @@ export type BrokenPriceRow = {
   correct_incl: number;
   diff: number;
   customers: number;
+  /** The Evolution row (for the fix). */
+  price_list_id: number;
+  stock_id: number;
+  whse_id: number;
 };
 
 /** PROBLEM: needs fixing. TOLERANCE: PO up to 5c above ours (charged ours
@@ -915,6 +939,11 @@ export type PoDiffLine = {
   deal_for: string;            // customer account (customer deal) / customer group (group deal)
   deal_from: string | null;
   deal_to: string | null;
+  /** A fix on its way: unapplied price batch / open deal load for this item. */
+  pending_batch_id: number | null;
+  pending_load_id: number | null;
+  /** Dismiss only: what happened to the fix that was on its way. */
+  fix_note?: string;
 };
 
 /** One imported PO (= one sales order) with differing lines. */
@@ -957,4 +986,236 @@ export type ItemMapping = {
   item_code: string;
   description: string;
   stock_code: string;
+};
+
+// ---------- Pricing tab (scheduled price-list changes) ----------
+
+export type PriceBatchStatus = "DRAFT" | "SUBMITTED" | "SCHEDULED" | "APPLIED" | "CANCELLED";
+
+export type PriceListOption = {
+  id: number;
+  name: string;
+  description: string;
+  customers: number;
+};
+
+/** One item's current price on one list (01.HOF_MAK; POL when it differs). */
+export type CatalogPrice = {
+  has_row: boolean;
+  incl: number | null;
+  excl: number | null;
+  pol_incl: number | null;
+};
+
+export type CatalogItem = {
+  stock_id: number;
+  code: string;
+  description: string;
+  item_group: string;
+  pack_size: number;
+  tax_rate: number;
+  /** Keyed by price list id (as a string). */
+  prices: Record<string, CatalogPrice>;
+  /** Evolution average cost per unit, excl VAT, in 01.HOF_MAK / 01.HOF_POL (null = none). */
+  cost_mak: number | null;
+  cost_pol: number | null;
+};
+
+export type PriceChange = {
+  id: number;
+  price_list_id: number;
+  stock_id: number;
+  stock_code: string;
+  entered_as: "U" | "P";
+  entered_price: number;
+  pack_size: number;
+  new_incl: number;
+  new_excl: number;
+  tax_rate: number;
+  old_incl: number | null;
+  old_excl: number | null;
+  adjust_pct: number | null;
+  applied_at: string | null;
+  apply_result: "APPLIED" | "NO_ROWS" | "SUPERSEDED" | null;
+  rows_updated: number | null;
+  apply_note: string | null;
+  /** After the batch was sent for approval: the drafter's price (null =
+   *  added by the approver) and whether the approver changed it. */
+  submitted_incl: number | null;
+  changed_at_approval: boolean;
+};
+
+export type PriceBatchSummary = {
+  id: number;
+  description: string;
+  effective_date: string;
+  status: PriceBatchStatus;
+  lists: string;
+  changes: number;
+  no_rows: number;
+  overdue: boolean;
+  adjust_note: string;
+  created_by: string;
+  created_at: string;
+  updated_by: string | null;
+  updated_at: string | null;
+  scheduled_by: string | null;
+  scheduled_at: string | null;
+  applied_by: string | null;
+  applied_at: string | null;
+  cancelled_by: string | null;
+  cancelled_at: string | null;
+  /** Approval: who sent it (latest) and, when sent back, by whom and why. */
+  submitted_by: string | null;
+  submitted_at: string | null;
+  sent_back: boolean;
+  sent_back_by: string | null;
+  sent_back_at: string | null;
+  sent_back_note: string | null;
+  /** Sent back, then changed: it may be sent for approval again. */
+  revised?: boolean;
+};
+
+export type PriceBatchEvent = {
+  event: "SUBMITTED" | "WITHDRAWN" | "RETURNED" | "REVISED" | "EDITED" | "APPROVED" | "UNSCHEDULED" | "CANCELLED";
+  by: string;
+  at: string;
+  note: string | null;
+};
+
+export type PriceBatchDetail = PriceBatchSummary & {
+  price_lists: { id: number; name: string }[];
+  changes: PriceChange[];
+  /** Lines in the batch as sent that the approver took out. */
+  removed_at_approval: { price_list_id: number; stock_id: number; stock_code: string; submitted_incl: number }[];
+  history: PriceBatchEvent[];
+  items: CatalogItem[];
+};
+
+/** Another open batch's new price for a price list + item (clash warning). */
+export type OtherBatchPrice = {
+  price_list_id: number;
+  stock_id: number;
+  stock_code: string;
+  /** Unit price incl VAT. */
+  new_incl: number;
+  batch_id: number;
+  description: string;
+  status: "DRAFT" | "SUBMITTED" | "SCHEDULED";
+  effective_date: string;
+  created_by: string | null;
+};
+
+export type PriceChangeInput = {
+  price_list_id: number;
+  stock_id: number;
+  entered_as: "U" | "P";
+  entered_price: number;
+  adjust_pct?: number | null;
+};
+
+export type PriceBatchSave = {
+  description?: string | null;
+  effective_date: string;
+  price_list_ids: number[];
+  adjust_note?: string | null;
+  changes: PriceChangeInput[];
+};
+
+export type ApplyResult = {
+  changes_applied: number;
+  changes_no_rows: number;
+  changes_superseded: number;
+  rows_updated: number;
+};
+
+export type PricingStatus = {
+  overdue_batches: number;
+  overdue_changes: number;
+  branch_decimals: { branch: string; decimals: number }[];
+  branches_below_5_decimals: string[];
+};
+
+/** Price Alerts: an order line charged a different price than it should
+ *  have (services/price_alerts.py). Open = Unprocessed sales order;
+ *  invoiced = archived sales order with an invoice number. */
+export type PriceAlertLine = {
+  /** "batch": differs from the batch price for its delivery date;
+   *  "cancelled": took a price from a batch later cancelled / back to draft. */
+  source: "batch" | "cancelled";
+  order_id: number;
+  order_num: string;
+  invoice_num: string | null;
+  invoice_date: string | null;
+  delivery_date: string | null;
+  tax_inclusive: boolean;
+  account: string;
+  customer: string;
+  price_list: string;
+  line_id: number;
+  stock_id: number;
+  stock_code: string;
+  description: string;
+  warehouse_id: number;
+  warehouse: string;
+  qty: number;
+  tax_rate: number;
+  /** Unit price incl VAT on the line. */
+  charged: number;
+  charged_excl: number;
+  /** The right unit price incl VAT. */
+  expected: number;
+  expected_excl: number;
+  /** qty x (charged - expected): above 0 = overcharged (credit note). */
+  line_difference: number;
+  change_id: number | null;
+  batch_id: number | null;
+  /** Invoiced lines only, once dealt with. */
+  status: "CREDITED" | "CLOSED" | "CREDIT_PENDING" | null;
+  credit_note_no: string | null;
+  note: string | null;
+  closed_by: string | null;
+  closed_at: string | null;
+};
+
+/** Same price list + item priced differently in 01.HOF_MAK and 01.HOF_POL. */
+export type WarehousePriceDiff = {
+  price_list_id: number;
+  price_list: string;
+  stock_id: number;
+  stock_code: string;
+  description: string;
+  item_group: string;
+  pack_size: number;
+  mak_incl: number;
+  pol_incl: number;
+  /** POL - MAK */
+  difference: number;
+  /** The warehouse has duplicate rows with another price too (Evolution
+   *  sometimes adds rows when a price is edited); null when it has one. */
+  mak_also: number | null;
+  pol_also: number | null;
+  /** A draft / scheduled batch already changes this price. */
+  pending_batch_id: number | null;
+};
+
+export type WarehouseFixChoice = "MAK" | "POL" | "HIGHER" | "LOWER";
+
+export type ScheduledPriceUse = {
+  order_num: string;
+  delivery_date: string | null;
+  account: string;
+  customer: string;
+  price_list: string;
+  stock_code: string;
+  description: string;
+  qty: number;
+  /** Unit price incl VAT charged (the batch's new price). */
+  charged: number;
+  /** Evolution's price incl VAT when the batch was saved. */
+  old_price: number | null;
+  /** qty x (charged - old). */
+  line_difference: number | null;
+  username: string;
+  at: string;
 };

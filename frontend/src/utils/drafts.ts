@@ -78,6 +78,8 @@ export async function repriceLines(
       price_locked: excl > 0,
       is_fallback_warehouse: p?.is_fallback_warehouse ?? false,
       price_list_broken: p?.price_list_broken ?? false,
+      scheduled_change_id: p?.scheduled_change_id ?? null,
+      scheduled_from: p?.scheduled_from ?? null,
     };
   });
 }

@@ -1,3 +1,6 @@
+import logging
+
+import config
 from datetime import date, timedelta
 from typing import Optional
 
@@ -12,32 +15,28 @@ from auth import (
     get_current_token,
     get_current_user,
     get_current_user_role,
+    get_current_rights,
     issue_token,
+    load_rights,
     resolve_role,
     revoke_token,
 )
-from services.dc_warehouse import can_choose_own_warehouse, dc_warehouses
+from services.dc_warehouse import can_choose_own_warehouse, set_user_warehouse, user_warehouse
 from connection import get_sdk
 from database import get_db
+
+logger = logging.getLogger(__name__)
 
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
 def _default_warehouse_for(db: Session, agent_username: str) -> Optional[str]:
-    """Look up the telesales agent's default warehouse code via the agent view.
-    Returns None if the agent isn't in the view (e.g. supervisor without a DC)
-    — pricing then falls through to its generic "lowest across warehouses"
-    behaviour so the rep can still work."""
-    name = (agent_username or "").strip()
-    if not name:
-        return None
-    row = db.execute(
-        text("SELECT WhseCode FROM [SOAssistant].dbo._vw_SOAgentDefaultWhse WHERE cAgentName = :name"),
-        {"name": name},
-    ).mappings().first()
-    code = (row and row["WhseCode"]) or None
-    return code.strip() if isinstance(code, str) else code
+    """The user's warehouse code, from OUR users table (never Evolution's
+    agent record — services/dc_warehouse.py). None when not set yet — pricing
+    then falls through to its generic "lowest across warehouses" behaviour
+    so the rep can still work."""
+    return user_warehouse(db, agent_username)
 
 
 def _force_ext_order_num(db: Session) -> bool:
@@ -64,17 +63,23 @@ def login(payload: schemas.LoginRequest, db: Session = Depends(get_db)):
     if not username or not password:
         raise HTTPException(400, "Username and password are required")
 
-    try:
-        SDK = get_sdk()
-    except Exception as e:
-        # Infra problem — SDK didn't load or DB connection failed. The user
-        # can't do anything about this; we want it loud in the UI.
-        raise HTTPException(500, f"Evolution SDK unavailable: {e}") from e
+    if config.DEV_SKIP_SDK_LOGIN:
+        # DEV ONLY (config.py): no SDK password check. The agent + app-user
+        # checks below still apply.
+        logger.warning("DEV_SKIP_SDK_LOGIN: %s logged in without an SDK password check", username)
+        ok = True
+    else:
+        try:
+            SDK = get_sdk()
+        except Exception as e:
+            # Infra problem — SDK didn't load or DB connection failed. The user
+            # can't do anything about this; we want it loud in the UI.
+            raise HTTPException(500, f"Evolution SDK unavailable: {e}") from e
 
-    try:
-        ok = authenticate_against_evolution(SDK, username, password)
-    except RuntimeError as e:
-        raise HTTPException(500, str(e)) from e
+        try:
+            ok = authenticate_against_evolution(SDK, username, password)
+        except RuntimeError as e:
+            raise HTTPException(500, str(e)) from e
 
     if not ok:
         raise HTTPException(
@@ -124,6 +129,7 @@ def login(payload: schemas.LoginRequest, db: Session = Depends(get_db)):
         username=username,
         agent_id=agent_id,
         role=role,
+        rights=sorted(load_rights(db, username, role)),
         default_warehouse_code=_default_warehouse_for(db, username),
         force_ext_order_num=_force_ext_order_num(db),
     )
@@ -179,9 +185,40 @@ def me(username: str = Depends(get_current_user), db: Session = Depends(get_db))
         username=username,
         agent_id=_agent_id_for(db, username),
         role=role,
+        rights=sorted(load_rights(db, username, role)),
         default_warehouse_code=_default_warehouse_for(db, username),
         force_ext_order_num=_force_ext_order_num(db),
     )
+
+
+@router.get("/me/badges", response_model=schemas.MyBadges)
+def my_badges(
+    username: str = Depends(get_current_user),
+    rights: frozenset = Depends(get_current_rights),
+    db: Session = Depends(get_db),
+):
+    """The Pricing tab's count badges, by the caller's rights: imports
+    awaiting price approval, price batches awaiting approval, and batches
+    sent back to the caller. PERFORMANCE.md: COUNTs on tiny indexed
+    SOAssistant tables (~1 ms); polled every 2 min while the tab is visible
+    (utils/usePendingReviewCount.ts)."""
+    from services import deals as dl
+    from services import price_lists as pl
+    from services.order_import import store
+
+    reviews = store.count_pending_reviews(db) if "pricereview.approve" in rights else 0
+    to_approve = sent_back = 0
+    if "pricing.approve" in rights:
+        to_approve = pl.count_awaiting_approval(db)
+    if "pricing.draft" in rights:
+        sent_back = pl.count_sent_back(db, username)
+    deals_to_approve = deals_sent_back = 0
+    if "deals.approve" in rights:
+        deals_to_approve = dl.count_awaiting_approval(db)
+    if "deals.draft" in rights:
+        deals_sent_back = dl.count_sent_back(db, username)
+    return schemas.MyBadges(reviews=reviews, batches_to_approve=to_approve, batches_sent_back=sent_back,
+                            deals_to_approve=deals_to_approve, deals_sent_back=deals_sent_back)
 
 
 def _start_of_current_week() -> date:
@@ -348,42 +385,31 @@ def my_performance(
 def set_default_warehouse(
     payload: schemas.SetDefaultWarehouseRequest,
     username: str = Depends(get_current_user),
-    role: str = Depends(get_current_user_role),
+    rights: frozenset = Depends(get_current_rights),
     db: Session = Depends(get_db),
 ):
-    """Set the logged-in user's OWN default warehouse (one of the two DCs):
-    writes _rtblAgents.iDefWhseId for the row where cAgentName matches the
-    token's username. SUPERVISOR / ADMIN only (first-login prompt and the
-    warehouse switcher in the top bar) — an AGENT's warehouse is fixed and
-    set by an admin on Users & Roles (services/dc_warehouse.py)."""
-    if not can_choose_own_warehouse(role):
+    """Set the logged-in user's OWN warehouse (one of the two DCs) in our
+    users table — Evolution's agent record is not touched. Needs the
+    "warehouse.switch" right (first-login prompt and the warehouse switcher
+    in the top bar); everyone else's is set on Users & Roles."""
+    if not can_choose_own_warehouse(rights):
         raise HTTPException(
             403, "Your warehouse is set by an admin. Ask an admin to change it on Users & Roles."
         )
-    code = (payload.code or "").strip()
-    if not code:
+    if not (payload.code or "").strip():
         raise HTTPException(400, "Warehouse code is required")
-
-    links = dc_warehouses(db)
-    if code.upper() not in links:
-        raise HTTPException(400, f"Pick one of the DC warehouses: {', '.join(sorted(links))}.")
-    whse = {"WhseLink": links[code.upper()]}
-
-    agent = db.execute(
-        text("SELECT idAgents FROM dbo._rtblAgents WHERE cAgentName = :name AND bAgentActive = 1"),
+    me = db.execute(
+        text(
+            """
+            SELECT TOP 1 U.idAppUser
+            FROM [SOAssistant].dbo._tb_SOAppUsers U
+            JOIN [BA_00_LPD_CON].dbo._rtblAgents G ON G.idAgents = U.iAgentID
+            WHERE LOWER(G.cAgentName) = LOWER(:name) AND U.bActive = 1
+            """
+        ),
         {"name": username},
     ).mappings().first()
-    if not agent:
-        raise HTTPException(
-            404,
-            f"No active agent record found for '{username}'. "
-            "Ask an administrator to register this operator as a telesales agent.",
-        )
-
-    db.execute(
-        text("UPDATE dbo._rtblAgents SET iDefWhseId = :whse_id WHERE idAgents = :agent_id"),
-        {"whse_id": whse["WhseLink"], "agent_id": agent["idAgents"]},
-    )
-    db.commit()
-
+    if not me:
+        raise HTTPException(404, f"No app user found for '{username}'.")
+    code = set_user_warehouse(db, int(me["idAppUser"]), payload.code)
     return schemas.SetDefaultWarehouseResponse(default_warehouse_code=code)

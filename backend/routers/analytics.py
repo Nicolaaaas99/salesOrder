@@ -29,7 +29,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 import schemas
-from auth import get_current_user
+from auth import get_current_user, require_right
 from database import get_db
 
 logger = logging.getLogger(__name__)
@@ -471,7 +471,8 @@ def _fetch_level(
 # Endpoint
 # ---------------------------------------------------------------------------
 
-@router.get("/customer-history", response_model=schemas.PivotLevelResponse)
+@router.get("/customer-history", response_model=schemas.PivotLevelResponse,
+            dependencies=[Depends(require_right("analytics.csh"))])
 def customer_history(
     path: str = Query(
         "route,customer,category,stock",
@@ -518,7 +519,8 @@ def customer_history(
 # from, optionally narrowed to one week.
 # ---------------------------------------------------------------------------
 
-@router.get("/transactions", response_model=schemas.TransactionListResponse)
+@router.get("/transactions", response_model=schemas.TransactionListResponse,
+            dependencies=[Depends(require_right("analytics.csh"))])
 def transactions(
     path: str = Query(..., description="Comma-separated dim codes (same shape as /customer-history)."),
     levels: int = Query(

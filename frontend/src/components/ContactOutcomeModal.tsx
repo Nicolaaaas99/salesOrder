@@ -94,7 +94,7 @@ export function ContactOutcomeModal({
     <div className="fixed inset-0 z-[60] bg-black/40 flex items-center justify-center p-4">
       <div className="bg-white rounded-lg shadow-xl max-w-lg w-full p-5">
         <h3 className="font-semibold text-gray-900 text-base mb-1">
-          What happened with this customer?
+          What Happened with This Customer?
         </h3>
         <p className="text-sm text-gray-600 mb-4 truncate">
           <strong>{customerLabel}</strong>

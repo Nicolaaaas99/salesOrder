@@ -33,3 +33,16 @@ ORDER_IMPORT_TOTAL_TOLERANCE = float(os.getenv("ORDER_IMPORT_TOTAL_TOLERANCE", "
 DLL_PATH     = os.getenv("DLL_PATH")
 LICENSE_KEY  = os.getenv("LICENSE_KEY")
 LICENSE_CODE = os.getenv("LICENSE_CODE")
+
+# DEV ONLY (2026-12-02): skip the Evolution SDK password check at login while
+# the SDK registration is expired. The user must still be an active
+# Evolution agent with an active row on Users & Roles; ONLY the password
+# isn't checked. Works only against a local SQL Server (DB_SERVER localhost /
+# "." / "(local)") so it can never take effect on the production box.
+# Set DEV_SKIP_SDK_LOGIN=1 in backend/.env; remove it once registered again.
+_LOCAL_SERVER = (SERVER or "").lower().startswith(("localhost", ".\\", "(local)", "127.0.0.1"))
+DEV_SKIP_SDK_LOGIN = os.getenv("DEV_SKIP_SDK_LOGIN") == "1" and _LOCAL_SERVER
+if os.getenv("DEV_SKIP_SDK_LOGIN") == "1" and not _LOCAL_SERVER:
+    print("WARNING: DEV_SKIP_SDK_LOGIN ignored: DB_SERVER is not a local server.")
+elif DEV_SKIP_SDK_LOGIN:
+    print("WARNING: DEV_SKIP_SDK_LOGIN is ON: logins are NOT password-checked (dev only).")

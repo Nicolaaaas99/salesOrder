@@ -15,7 +15,7 @@ LineStatus = Literal[
     "ITEM_ISSUE",       # matched, but the item can't go on the order (inactive / not in DC)
     "NO_PRICE",         # no price for this customer in the agent's DC
     "PRICE_MISMATCH",   # PO price too far from ours: needs a supervisor (submit for review)
-    "PACK_MISMATCH",    # the PO's case size differs from ours and rounding down to our crates leaves 0: fix it in Evolution
+    "PACK_MISMATCH",    # the PO's case size differs from ours and rounding down to our crates leaves 0: pick our crate or off-pack
     "VAT_MISMATCH",     # order VAT rate differs from the item's tax type
     "PARSE_ERROR",      # the line couldn't be read reliably from the PDF
     "EXCLUDED",         # crates (999000): not charged — left off the order and the PO total
@@ -65,10 +65,9 @@ class ImportLineResult(BaseModel):
     pack_conflict: bool = False
     qty_before_pack: Optional[float] = None
     # Rounding down leaves nothing (1 x 4 with our crate of 6): blocks create
-    # (PACK_MISMATCH). The agent can submit it for review; a supervisor
-    # sets pack_decision.
+    # (PACK_MISMATCH) until our crate or off-pack is picked (pack_decision).
     pack_blocks: bool = False
-    # The supervisor's decision on a line that rounds to 0 (see PackDecision).
+    # The pick on a line that rounds to 0 (see PackDecision); anyone makes it.
     pack_decision: Optional[PackDecision] = None
     # The units aren't a whole number of our crates (warning only: the
     # order will show "off-pack").
@@ -101,6 +100,10 @@ class ImportLineResult(BaseModel):
     # Price-list row whose stored incl doesn't match excl + the item's VAT.
     # Warning only: the line still charges evo_unit_incl and can be created.
     price_list_broken: bool = False
+    # Ours is a SCHEDULED price-list change not yet in Evolution (Pricing
+    # tab), effective on/before the delivery date — flagged on the line.
+    scheduled_change_id: Optional[int] = None
+    scheduled_from: Optional[date] = None
     # -- PO vs Evolution price (rules agreed 2026-11-10) ----------------------
     #   same price            -> charged, OK
     #   PO up to 5c above ours -> our price charged automatically (price_auto)

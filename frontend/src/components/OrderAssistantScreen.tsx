@@ -127,9 +127,12 @@ function draftFromSuggestion(
     unit_price: s.unit_price,
     unit_price_incl: s.unit_price_incl,
     price_list_broken: s.price_list_broken ?? false,
+    scheduled_change_id: s.scheduled_change_id ?? null,
+    scheduled_from: s.scheduled_from ?? null,
     price_source: resolvedPriceSource(s.stock_code, s.unit_price, s.price_source),
     price_locked: priced,
-    tax_type_id: s.default_tax_type_id ?? defaultTaxTypeId,
+    // Customer's tax type wins (Evolution: a 0% customer like ZBF01D pays no VAT on any item); else the item's.
+    tax_type_id: defaultTaxTypeId ?? s.default_tax_type_id ?? null,
     discount_percent: 0,
     project_code: "",
     // Flag so the rep has to actively confirm the auto-added suggested qty
@@ -163,7 +166,7 @@ function draftFromInventoryItem(
     is_uom_item: item.is_uom_item,
     is_whse_item: item.is_whse_item,
     unit_price: 0, // filled by the caller after resolving customer price
-    tax_type_id: item.default_tax_type_id ?? defaultTaxTypeId,
+    tax_type_id: defaultTaxTypeId ?? item.default_tax_type_id ?? null, // customer's first
     discount_percent: 0,
     project_code: "",
   };
@@ -189,7 +192,7 @@ export function OrderAssistantScreen({
   pendingDraft = null,
   clearPendingDraft,
 }: OrderAssistantProps = {}) {
-  const { defaultWarehouseCode, sessionDate, role } = useAuth();
+  const { defaultWarehouseCode, sessionDate, rights } = useAuth();
   const [routes, setRoutes] = useState<Option[]>([]);
   const [selectedRoute, setSelectedRoute] = useState<Option | null>(null);
   const [selectedCustomer, setSelectedCustomer] = useState<Option | null>(null);
@@ -651,7 +654,7 @@ export function OrderAssistantScreen({
             payload.lines, selectedCustomer.value, sessionDate!, defaultWarehouseCode,
           ).catch(() =>
             payload.lines.map((l) => ({
-              ...l, unit_price: 0, unit_price_incl: 0, price_source: "None", price_locked: false,
+              ...l, unit_price: 0, unit_price_incl: 0, price_source: "None", price_locked: false, scheduled_change_id: null, scheduled_from: null,
               ...(defaultWarehouseCode && l.stock_code ? { warehouse_code: defaultWarehouseCode } : {}),
             })),
           );
@@ -846,6 +849,8 @@ export function OrderAssistantScreen({
                       price_locked: excl > 0,
                       is_fallback_warehouse: p?.is_fallback_warehouse ?? false,
                       price_list_broken: p?.price_list_broken ?? false,
+                      scheduled_change_id: p?.scheduled_change_id ?? null,
+                      scheduled_from: p?.scheduled_from ?? null,
                     }
                   : l
               )
@@ -961,7 +966,7 @@ export function OrderAssistantScreen({
     const filled = draftLines.filter((l) => l.stock_code);
     if (filled.length === 0) return;
     // Same gate as Continue: no draft while the customer's DC doesn't match.
-    const dcBlock = dcMismatchMessage(customerDetail, defaultWarehouseCode, role);
+    const dcBlock = dcMismatchMessage(customerDetail, defaultWarehouseCode, rights);
     if (dcBlock) {
       setContinueBlockMsg(dcBlock.replace("before placing the order", "before saving a draft"));
       return;
@@ -992,7 +997,7 @@ export function OrderAssistantScreen({
     } finally {
       setSavingDraft(false);
     }
-  }, [customerDetail, draftLines, draftId, taxTypes, openedCategories, defaultWarehouseCode, role]);
+  }, [customerDetail, draftLines, draftId, taxTypes, openedCategories, defaultWarehouseCode, rights]);
 
   // Another draft of this agent for the customer that's open (not the one
   // being continued): offer to open it instead of starting over.
@@ -1080,7 +1085,7 @@ export function OrderAssistantScreen({
   const handleContinue = useCallback(() => {
     if (!customerDetail || draftLines.length === 0) return;
     // Gate: the customer's DC (card) must be the warehouse we capture from.
-    const dcBlock = dcMismatchMessage(customerDetail, defaultWarehouseCode, role);
+    const dcBlock = dcMismatchMessage(customerDetail, defaultWarehouseCode, rights);
     if (dcBlock) {
       setContinueBlockMsg(dcBlock);
       return;
@@ -1103,7 +1108,7 @@ export function OrderAssistantScreen({
     }
     setContinueBlockMsg(null);
     setFinalizeOpen(true);
-  }, [customerDetail, draftLines.length, unopenedCategories, defaultWarehouseCode, role]);
+  }, [customerDetail, draftLines.length, unopenedCategories, defaultWarehouseCode, rights]);
 
   const handleFinalizeClose = useCallback(() => setFinalizeOpen(false), []);
 
@@ -1240,7 +1245,7 @@ export function OrderAssistantScreen({
         <div className="fixed inset-0 z-50 bg-black bg-opacity-30 flex items-center justify-center p-4">
           <div className="bg-white rounded shadow-lg max-w-md w-full p-4">
             <h3 className="font-semibold text-gray-900 text-sm mb-2">
-              Customer already has orders today
+              Customer Already Has Orders Today
             </h3>
             <p className="text-sm text-gray-700 mb-4">
               <strong>{pendingCustomerPick.label}</strong> already has{" "}

@@ -7,6 +7,8 @@ import { ItemPicker } from "./ItemPicker";
 import { NumberCell } from "./NumberCell";
 import { SelectCell } from "./SelectCell";
 import { fmtNumber } from "../utils/format";
+import { announceOpen, newPopoverId, onOtherOpen } from "../utils/dotPopover";
+import { floor5, fmtPrice, price5, round2 } from "../utils/price";
 import { resolvedPriceSource } from "../utils/history";
 
 export type TaxMode = "Exclusive" | "Inclusive";
@@ -52,6 +54,14 @@ export type LineRow = {
    *  manual picker adds and bare history-row + clicks are confirmed from the
    *  start. */
   needs_confirm?: boolean;
+  /** The description the line had when it was picked / loaded. An emptied
+   *  Description goes back to this (else the item's own description). */
+  loaded_description?: string;
+  /** The price is a SCHEDULED price-list change (Pricing tab) effective on /
+   *  before the delivery date that Evolution doesn't have yet. Flagged on the
+   *  line; sent with the save so the order is recorded against the change. */
+  scheduled_change_id?: number | null;
+  scheduled_from?: string | null;
 };
 
 export function makeEmptyLine(defaultTaxTypeId: number | null = null): LineRow {
@@ -130,16 +140,24 @@ type Props = {
   /** When set, the whole grid is locked and this message shows instead
    *  (e.g. no customer picked yet — prices depend on the customer). */
   lockedMessage?: string | null;
+  /** The date prices are looked up for: the order's DELIVERY date (a
+   *  scheduled price applies from its effective date). Defaults to the
+   *  session date. */
+  priceDate?: string | null;
+  /** Bump to put the cursor in the first empty line's item box (once the
+   *  grid is unlocked): Sales Order Entry after a customer is picked with
+   *  Tab / Enter. */
+  focusLinesKey?: number;
+  /** Editing an order: lines whose price isn't the right one for the
+   *  delivery date, by line index → the right price as shown (2026-12-02).
+   *  Highlighted amber, with the right price under the box. */
+  priceFlags?: Map<number, number> | null;
 };
 
 function rateFor(line: LineRow, taxTypes: TaxType[]): number {
   return taxTypes.find((t) => t.id === line.tax_type_id)?.rate ?? 0;
 }
 
-function round2(n: number): number {
-  // Half-up to the cent; the epsilon absorbs float noise (1.005 -> 1.01).
-  return Math.round((n + Math.sign(n) * 1e-9) * 100) / 100;
-}
 
 /**
  * Stored incl may differ from excl + VAT by up to this much and still be
@@ -151,13 +169,14 @@ function round2(n: number): number {
  */
 const INCL_TRUST_TOLERANCE = 0.02;
 
-/** The incl unit price an INCLUSIVE save charges for this line. */
+/** The incl unit price an INCLUSIVE save charges for this line — 5 decimals
+ *  (utils/price.ts), never rounded to the cent. */
 export function inclUnitPrice(line: LineRow, taxTypes: TaxType[]): number {
   const rate = rateFor(line, taxTypes);
-  const computed = rate > 0 ? round2(line.unit_price * (1 + rate / 100)) : round2(line.unit_price);
+  const computed = rate > 0 ? floor5(line.unit_price * (1 + rate / 100)) : price5(line.unit_price);
   const stored = line.unit_price_incl;
   if (stored > 0 && Math.abs(stored - computed) <= INCL_TRUST_TOLERANCE + 1e-6) {
-    return round2(stored);
+    return price5(stored);
   }
   return computed;
 }
@@ -214,20 +233,98 @@ export function orderTotals(
  */
 export function BrokenPriceFlag({ line, taxTypes }: { line: LineRow; taxTypes: TaxType[] }) {
   if (!line.price_list_broken) return null;
-  const stored = line.unit_price_incl ? `R${line.unit_price_incl.toFixed(2)}` : "no incl";
-  const charged = inclUnitPrice(line, taxTypes).toFixed(2);
+  const stored = line.unit_price_incl ? `R${fmtPrice(line.unit_price_incl)}` : "no incl";
+  const charged = fmtPrice(inclUnitPrice(line, taxTypes));
   return (
     <div
       className="text-[9px] text-amber-700 font-semibold leading-tight mt-0.5 cursor-help"
       title={
         `Price list error: stored incl ${stored} doesn't match excl ` +
-        `R${line.unit_price.toFixed(2)} + VAT. Evolution would charge the stored ` +
+        `R${fmtPrice(line.unit_price)} + VAT. Evolution would charge the stored ` +
         `incl; this order charges the correct R${charged}. You can carry on — ` +
         `please ask for the price list to be fixed.`
       }
     >
       check price list
     </div>
+  );
+}
+
+/**
+ * A line whose price-list price is a scheduled change Evolution only gets on
+ * that date (information only — the order is charged the agreed price for
+ * its delivery date).
+ *  - default: blue "new from 16 Nov" under the price (Sales Order Entry)
+ *  - compact: a small blue dot (Order Assistant, 2026-12-02); click it for
+ *    the details in a small pop-up (its X / a click elsewhere / Esc closes).
+ */
+export function ScheduledPriceFlag({ line, compact = false }: { line: LineRow; compact?: boolean }) {
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  const [popId] = useState(newPopoverId);
+  useEffect(() => {
+    if (!pos) return;
+    const close = () => setPos(null);
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
+    window.addEventListener("mousedown", close);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("keydown", onKey);
+    const offOther = onOtherOpen(popId, close);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("keydown", onKey);
+      offOther();
+    };
+  }, [pos, popId]);
+  const scheduled = !!line.scheduled_change_id && !!line.scheduled_from && line.price_source === "Price List";
+  // Compact: keep the dot's space on every line, so the price boxes line up.
+  if (!scheduled) return compact ? <span className="inline-block w-1.5 flex-shrink-0" aria-hidden /> : null;
+  const d = new Date(`${line.scheduled_from!}T00:00:00`);
+  const label = `${d.getDate()} ${d.toLocaleDateString("en-ZA", { month: "short" })}`; // "4 Dec"
+  if (!compact) {
+    return (
+      <div
+        className="text-[9px] text-blue-700 font-semibold leading-tight mt-0.5 cursor-help"
+        title={`Scheduled price from ${label}. Evolution gets it on ${label}. Nothing to do.`}
+      >
+        new from {label}
+      </div>
+    );
+  }
+  return (
+    <>
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-label={`New price from ${label}`}
+        className="flex-shrink-0 w-1.5 h-1.5 rounded-full bg-blue-600 hover:ring-2 hover:ring-blue-200 cursor-pointer"
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          // Under the dot, kept inside the window.
+          const r = e.currentTarget.getBoundingClientRect();
+          const width = 170;
+          if (!pos) announceOpen(popId);
+          setPos(pos ? null : { top: r.bottom + 6, left: Math.max(8, Math.min(r.left - 8, window.innerWidth - width - 8)) });
+        }}
+      />
+      {pos && (
+        <div
+          className="fixed z-50 rounded border border-gray-200 bg-white px-2 py-1 text-left text-[11px] leading-snug text-gray-700 shadow-sm"
+          style={{ top: pos.top, left: pos.left }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 font-normal text-gray-700">
+              <span className="inline-block w-1.5 h-1.5 rounded-full bg-blue-500" />
+              New price from {label}
+            </span>
+            <button className="text-gray-400 hover:text-gray-700 leading-none" title="Close" onClick={() => setPos(null)}>
+              ×
+            </button>
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -250,11 +347,11 @@ export function priceEditFromDisplay(
   const rate = rateFor(line, taxTypes);
   if (mode === "Inclusive") {
     const incl = typed;
-    const excl = rate > 0 ? round2(incl / (1 + rate / 100)) : incl;
+    const excl = rate > 0 ? floor5(incl / (1 + rate / 100)) : incl;
     return { unit_price: excl, unit_price_incl: incl };
   }
   const excl = typed;
-  const incl = rate > 0 ? round2(excl * (1 + rate / 100)) : excl;
+  const incl = rate > 0 ? floor5(excl * (1 + rate / 100)) : excl;
   return { unit_price: excl, unit_price_incl: incl };
 }
 
@@ -262,10 +359,11 @@ type FocusTarget = { row: number; col?: number };
 
 export function LineItemsGrid({
   lines, warehouses, taxTypes, defaultTaxTypeId, taxMode, basis = "Inclusive", customerAccount, onChange,
-  lockedMessage,
+  lockedMessage, priceDate, focusLinesKey = 0, priceFlags = null,
 }: Props) {
   const locked = !!lockedMessage;
-  const { defaultWarehouseCode, sessionDate } = useAuth();
+  const { defaultWarehouseCode, sessionDate: authSessionDate } = useAuth();
+  const sessionDate = priceDate || authSessionDate;
   const tbodyRef = useRef<HTMLTableSectionElement>(null);
   const focusTarget = useRef<FocusTarget | null>(null);
   const prevLineCount = useRef(lines.length);
@@ -296,7 +394,7 @@ export function LineItemsGrid({
       const qty = row.querySelector<HTMLInputElement>("td[data-qty] input");
       if (qty) {
         qty.focus();
-        qty.setSelectionRange(qty.value.length, qty.value.length);
+        qty.select();
       }
     });
     setTimeout(() => setFlashRowIdx(null), 2000);
@@ -352,6 +450,22 @@ export function LineItemsGrid({
     focusInCells(neighborCells, start, dir);
   }
 
+  // Cursor to the lines (focusLinesKey bumped), as soon as they unlock.
+  const focusLinesDone = useRef(0);
+  useEffect(() => {
+    if (!focusLinesKey || focusLinesKey === focusLinesDone.current || locked) return;
+    focusLinesDone.current = focusLinesKey;
+    requestAnimationFrame(() => {
+      const rows = Array.from(tbodyRef.current?.children ?? []) as HTMLTableRowElement[];
+      const itemInput = (r: HTMLTableRowElement) => r.cells[2]?.querySelector<HTMLInputElement>("input");
+      const target = rows.map(itemInput).find((el) => el && !el.disabled && !el.value) ?? (rows[0] && itemInput(rows[0]));
+      if (target) {
+        target.focus();
+        target.select();
+      }
+    });
+  }, [focusLinesKey, locked]);
+
   useEffect(() => {
     const target = focusTarget.current;
     if (target !== null && lines.length !== prevLineCount.current) {
@@ -378,12 +492,40 @@ export function LineItemsGrid({
     onChange((prev) => [...prev, makeEmptyLine(defaultTaxTypeId)]);
   }
 
+  // Enter on a line (2026-12-02): on to the NEXT line's stock code box — a
+  // new line when this is the last one and it has an item. After Enter picks
+  // an item that's already on the order, the cursor stays on that line's Qty.
+  const ITEM_COL = 2;
+  const dupFlashed = useRef(false);
+  function goNextLine(rowIdx: number, afterPick = false) {
+    if (afterPick && dupFlashed.current) {
+      dupFlashed.current = false;
+      return;
+    }
+    const cur = linesRef.current;
+    if (rowIdx < cur.length - 1) focusRowCol(rowIdx + 1, ITEM_COL);
+    else if (!locked && cur[rowIdx]?.stock_code) appendLine(ITEM_COL);
+  }
+
   function onGridKeyDown(e: React.KeyboardEvent<HTMLTableSectionElement>) {
     const target = e.target as HTMLElement;
     const cell = target.closest("td");
     const row = target.closest("tr") as HTMLTableRowElement | null;
     const tbody = tbodyRef.current;
     if (!cell || !row || !tbody) return;
+
+    // Enter in any line cell: next line. The stock code box handles its own
+    // Enter when a code is typed (it picks the item first, then moves on);
+    // Enter there without typing just moves on.
+    if (e.key === "Enter" && !e.defaultPrevented && target instanceof HTMLInputElement) {
+      const rowIdx = Array.from(tbody.children).indexOf(row);
+      if (rowIdx >= 0) {
+        e.preventDefault();
+        target.blur();      // commits a cell being edited (e.g. Qty) first
+        goNextLine(rowIdx);
+      }
+      return;
+    }
 
     if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
       if (!(target instanceof HTMLInputElement)) return;
@@ -445,25 +587,30 @@ export function LineItemsGrid({
   const warehouseOptions = warehouses.map((w) => ({
     key: w.code, display: w.code, description: w.description,
   }));
-  const taxOptions = taxTypes.map((t) => ({
-    key: t.id, display: t.code, description: t.description, extra: `${t.rate}%`,
-  }));
 
   const priceLabel = taxMode === "Inclusive" ? "Price (incl)" : "Price (excl)";
   const lineTotalLabel = taxMode === "Inclusive" ? "Line Incl" : "Line Excl";
-  const lastLineHasItem = lines.length > 0 && !!lines[lines.length - 1].stock_code;
+  // No lines at all (every line removed) counts as "ready for a new one",
+  // otherwise Add Line stays disabled until the screen is reopened.
+  const lastLineHasItem = lines.length === 0 || !!lines[lines.length - 1].stock_code;
 
-  // Grow the Qty column so even large quantities stay fully visible as the
-  // rep types. Measurements: .cell-input has 6px horizontal padding; the TD
-  // adds 5px — so 22 px of chrome before any digits. Each monospace digit
-  // at 12 px font is ~8 px, so 11 px/digit + 34 px padding gives slack even
-  // on OS DPI scaling. Floored at the original 70 px so short-digit orders
-  // look identical to before.
-  const maxQtyDigits = Math.max(
-    2,
-    ...lines.map((l) => String(Math.floor(l.quantity || 0)).length),
+  // Qty column: wide enough for the longest quantity on the order, decimals
+  // included (2026-11-13). A <th> width is only a HINT in an auto-layout
+  // table — when the grid is squeezed the browser shrank Qty anyway, and
+  // the inputs (width:100%) asked for no minimum, so quantities were cut
+  // off. The cell's inner box now has a hard min-width (QTY_MIN_PX), which
+  // the table must respect. 9 px per character (12 px tabular digits are
+  // ~7 px, slack for DPI scaling) + input padding/border (14) + the pack
+  // lock button and gap (20). Floor 72 px; grows with longer quantities.
+  const maxQtyChars = Math.max(
+    3,
+    ...lines.map((l) => String(Math.round((l.quantity || 0) * 100) / 100).length),
   );
-  const qtyColumnPx = Math.max(70, maxQtyDigits * 11 + 34);
+  const qtyInnerPx = Math.max(72, maxQtyChars * 9 + 14 + 20);
+  const qtyColumnPx = qtyInnerPx + 10; // + td padding
+  // Disc % isn't captured any more; the column only comes back for an order
+  // that already carries a line discount, so a discount is never hidden.
+  const showDiscount = lines.some((l) => (l.discount_percent || 0) !== 0);
 
   return (
     <section className="panel grid-panel">
@@ -474,23 +621,21 @@ export function LineItemsGrid({
         )}
       </header>
       <div className="grid-scroll">
-        <table className="line-grid">
+        <table className="line-grid line-grid--left">
           <thead>
             <tr>
               <th style={{ width: 30 }}>#</th>
               <th style={{ width: 42 }}>Mod</th>
               <th style={{ width: 130 }}>Item</th>
-              <th style={{ width: 190 }}>Item Description</th>
-              <th style={{ width: 180 }}>Description</th>
+              <th style={{ width: 240 }}>Description</th>
               <th style={{ width: 125 }}>Warehouse</th>
               <th style={{ width: 70 }}>Avail.</th>
               <th style={{ width: 50 }}>Pack</th>
-              <th style={{ width: qtyColumnPx }}>Qty</th>
+              <th style={{ width: qtyColumnPx, minWidth: qtyColumnPx }}>Qty</th>
               <th style={{ width: 50 }}>UOM</th>
               <th style={{ width: 100 }}>{priceLabel}</th>
-              <th style={{ width: 80 }}>Tax</th>
               <th style={{ width: 55 }}>Rate %</th>
-              <th style={{ width: 60 }}>Disc %</th>
+              {showDiscount && <th style={{ width: 60 }}>Disc %</th>}
               <th style={{ width: 100 }}>{lineTotalLabel}</th>
               <th style={{ width: 90 }}>Tax Amt</th>
               <th style={{ width: 28 }}></th>
@@ -508,13 +653,14 @@ export function LineItemsGrid({
               const hasItem = !!line.stock_code;
               const cellsDisabled = !hasItem || locked;
               const isFlashing = flashRowIdx === i;
+              const rightPrice = priceFlags?.get(i);
               return (
                 <tr
                   // Remount the row on each duplicate attempt so the CSS
                   // animation restarts, even when the rep picks the same
                   // dup twice.
                   key={isFlashing ? `flash-${flashRowKey}-${i}` : i}
-                  className={isFlashing ? "row-flash-blue" : undefined}
+                  className={isFlashing ? "row-flash-blue" : rightPrice != null ? "bg-amber-50" : undefined}
                 >
                   <td className="num">{i + 1}</td>
                   <td>ST</td>
@@ -523,8 +669,10 @@ export function LineItemsGrid({
                       value={line.stock_code}
                       disabled={locked}
                       placeholder={locked ? "Pick a customer first" : undefined}
+                      onEnterPick={() => goNextLine(i, true)}
                       onSelect={(item) => {
                         if (locked) return;
+                        dupFlashed.current = false;
                         // Read the CURRENT line (this can run after a
                         // re-render, when the picker waited for a search).
                         const cur = linesRef.current;
@@ -537,6 +685,7 @@ export function LineItemsGrid({
                           (l, idx) => idx !== i && l.stock_code === item.code,
                         );
                         if (dupIdx >= 0) {
+                          dupFlashed.current = true;
                           flashExistingRow(dupIdx);
                           return;
                         }
@@ -556,11 +705,13 @@ export function LineItemsGrid({
                           stock_code: item.code,
                           item_description: item.description,
                           description: item.description,
+                          loaded_description: item.description,
                           uom: item.uom,
                           is_uom_item: item.is_uom_item,
                           is_whse_item: item.is_whse_item,
                           available: item.available,
-                          tax_type_id: item.default_tax_type_id ?? defaultTaxTypeId,
+                          // Customer's tax type wins (Evolution: a 0% customer like ZBF01D pays no VAT on any item); else the item's.
+                          tax_type_id: defaultTaxTypeId ?? item.default_tax_type_id ?? null,
                           warehouse_code: keptWhse,
                           warehouse_codes: linked,
                           pack_size: pack,
@@ -571,6 +722,8 @@ export function LineItemsGrid({
                           price_source: "",
                           price_locked: false,
                           price_list_broken: false,
+                          scheduled_change_id: null,
+                          scheduled_from: null,
                         });
 
                         if (customerAccount) {
@@ -599,6 +752,8 @@ export function LineItemsGrid({
                                         price_locked: excl > 0,
                                         is_fallback_warehouse: p?.is_fallback_warehouse ?? false,
                                         price_list_broken: p?.price_list_broken ?? false,
+                                        scheduled_change_id: p?.scheduled_change_id ?? null,
+                                        scheduled_from: p?.scheduled_from ?? null,
                                       }
                                     : l,
                                 ),
@@ -618,7 +773,6 @@ export function LineItemsGrid({
                       }}
                     />
                   </td>
-                  <td className="ellipsis" title={line.item_description}>{line.item_description}</td>
                   <td>
                     <input
                       className="cell-input"
@@ -626,6 +780,13 @@ export function LineItemsGrid({
                       disabled={cellsDisabled}
                       maxLength={100}
                       onChange={(e) => updateLine(i, { description: e.target.value })}
+                      // Never left empty: a blank description goes back to
+                      // the item's own description when the cell is left.
+                      onBlur={(e) => {
+                        if (!e.target.value.trim()) {
+                          updateLine(i, { description: line.loaded_description || line.item_description });
+                        }
+                      }}
                     />
                   </td>
                   <td>
@@ -656,7 +817,15 @@ export function LineItemsGrid({
                     {hasItem && line.pack_size > 1 ? `× ${line.pack_size}` : ""}
                   </td>
                   <td data-qty>
-                    <div className="flex items-center gap-0.5">
+                    <div
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "minmax(0, 1fr) auto",
+                        alignItems: "center",
+                        gap: 2,
+                        minWidth: qtyInnerPx,
+                      }}
+                    >
                       <NumberCell
                         className="cell-input num"
                         value={line.quantity}
@@ -718,9 +887,14 @@ export function LineItemsGrid({
                   </td>
                   <td>{line.is_uom_item ? line.uom : ""}</td>
                   <td>
+                    {/* Blue dot (scheduled price) just left of the box, like
+                        the Order Assistant (2026-12-02). */}
+                    <div className="flex items-center gap-1">
+                    <ScheduledPriceFlag line={line} compact />
                     <NumberCell
-                      className="cell-input num"
+                      className={`cell-input num flex-1 min-w-0${rightPrice != null ? " !border-amber-400 !bg-amber-100" : ""}`}
                       value={displayPrice(line, taxTypes, taxMode)}
+                      decimals={5}
                       // Price is never editable — Price List / Deals resolver
                       // is the single source of truth. Lines with
                       // source=None (price not found at the rep's DC) show
@@ -728,7 +902,9 @@ export function LineItemsGrid({
                       // Continue upstream.
                       disabled
                       title={
-                        line.price_source && line.price_source !== "None"
+                        rightPrice != null
+                          ? `Not the price for this delivery date: should be ${fmtPrice(rightPrice)}`
+                          : line.price_source && line.price_source !== "None"
                           ? `Price from ${line.price_source}`
                           : "No price found for this stock at your DC"
                       }
@@ -736,6 +912,12 @@ export function LineItemsGrid({
                         updateLine(i, priceEditFromDisplay(v, line, taxTypes, taxMode))
                       }
                     />
+                    </div>
+                    {rightPrice != null && (
+                      <div className="text-[9px] text-amber-800 font-semibold leading-tight mt-0.5 text-right">
+                        → {fmtPrice(rightPrice)}
+                      </div>
+                    )}
                     {line.price_source === "None" && (
                       <div className="text-[9px] text-red-700 font-semibold leading-tight mt-0.5">
                         price not found
@@ -743,26 +925,17 @@ export function LineItemsGrid({
                     )}
                     <BrokenPriceFlag line={line} taxTypes={taxTypes} />
                   </td>
-                  <td>
-                    <SelectCell
-                      value={line.tax_type_id}
-                      options={taxOptions}
-                      minDropdownWidth={320}
-                      disabled={cellsDisabled}
-                      readOnly
-                      allowClear={false}
-                      onChange={(v) => updateLine(i, { tax_type_id: v == null ? null : Number(v) })}
-                    />
-                  </td>
                   <td className="num">{hasItem ? fmtNumber(rate) : ""}</td>
-                  <td>
-                    <NumberCell
-                      className="cell-input num"
-                      value={line.discount_percent}
-                      disabled={cellsDisabled}
-                      onChange={(v) => updateLine(i, { discount_percent: v })}
-                    />
-                  </td>
+                  {showDiscount && (
+                    <td>
+                      <NumberCell
+                        className="cell-input num"
+                        value={line.discount_percent}
+                        disabled={cellsDisabled}
+                        onChange={(v) => updateLine(i, { discount_percent: v })}
+                      />
+                    </td>
+                  )}
                   <td className="num">{hasItem ? fmtNumber(lineDisplayed) : ""}</td>
                   <td className="num">{hasItem ? fmtNumber(lineTax) : ""}</td>
                   <td>

@@ -23,7 +23,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 import schemas
-from auth import get_current_user, require_min_role
+from auth import get_current_user, require_right
 from database import get_db
 from services import short_cache
 
@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(
     prefix="/analytics/order-intake",
     tags=["analytics"],
-    dependencies=[Depends(get_current_user), Depends(require_min_role("SUPERVISOR"))],
+    dependencies=[Depends(get_current_user), Depends(require_right("analytics.intake"))],
 )
 
 MAX_RANGE_DAYS = 31

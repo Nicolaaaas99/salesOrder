@@ -178,7 +178,7 @@ export function fmtWeekLabel(weekStart: string): string {
 export function SuccessNotice({
   notice,
   onDone,
-  ms = 5000,
+  ms = 3000,
 }: {
   notice: { text: string } | null;
   onDone: () => void;
@@ -190,8 +190,9 @@ export function SuccessNotice({
     return () => window.clearTimeout(t);
   }, [notice, ms, onDone]);
   if (!notice) return null;
+  // Pops up at the top middle like the app's other notifications (components/Toast).
   return (
-    <div className="flex items-start gap-2 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded p-2">
+    <div role="status" className="fixed top-14 left-1/2 -translate-x-1/2 z-[60] max-w-sm flex items-start gap-2 bg-green-50 border border-green-300 text-green-800 text-xs rounded px-3 py-2 shadow-lg">
       <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
       <span className="flex-1 whitespace-pre-line">{notice.text}</span>
       <button onClick={onDone} className="text-emerald-600 hover:text-emerald-800" aria-label="Dismiss">×</button>

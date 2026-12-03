@@ -75,6 +75,7 @@ def client(monkeypatch):
     role = {"value": "SUPERVISOR"}
     main.app.dependency_overrides[auth.get_current_user] = lambda: "mgr"
     main.app.dependency_overrides[auth.get_current_user_role] = lambda: role["value"]
+    main.app.dependency_overrides[auth.get_current_rights] = lambda: auth.effective_rights(role["value"])
     main.app.dependency_overrides[get_db] = lambda: MagicMock()
     monkeypatch.setattr(router_mod.sc_mod, "ScenarioService", FakeService)
     FakeService.approve_error = None

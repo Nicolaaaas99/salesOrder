@@ -4,9 +4,12 @@ type Props = {
   value: string;
   onChange: (iso: string) => void;
   className?: string;
+  /** data-field on the text box, so a screen can move the cursor between its
+   *  boxes (Sales Order Entry: Enter / Tab through the dates). */
+  field?: string;
 };
 
-export function DateInput({ value, onChange, className = "input" }: Props) {
+export function DateInput({ value, onChange, className = "input", field }: Props) {
   const [text, setText] = useState(isoToDmy(value));
   const pickerRef = useRef<HTMLInputElement>(null);
 
@@ -30,6 +33,7 @@ export function DateInput({ value, onChange, className = "input" }: Props) {
         type="text"
         inputMode="numeric"
         placeholder="dd/mm/yyyy"
+        data-field={field}
         value={text}
         onChange={(e) => commitText(e.target.value)}
         onBlur={() => {
@@ -57,6 +61,9 @@ export function DateInput({ value, onChange, className = "input" }: Props) {
       <button
         type="button"
         className="date-picker-btn"
+        // Not a Tab stop (2026-12-02): Tab goes from date box to date box;
+        // the calendar opens with a click.
+        tabIndex={-1}
         title="Pick a date"
         onClick={() => {
           const inp = pickerRef.current;

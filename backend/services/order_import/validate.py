@@ -33,7 +33,7 @@ from services.order_import.models import (
     StoreMatch,
 )
 from services.order_import.parsers import ParsedLine, ParsedOrder
-from services.pricing import cents as _cents
+from services.pricing import cents as _cents, floor5 as _floor5, price5 as _price5
 from services.pricing import inclusive_unit_price, resolve_customer_prices
 
 logger = logging.getLogger(__name__)
@@ -68,12 +68,13 @@ def _norm(code: Optional[str]) -> str:
 
 
 def _po_unit(po_incl: float) -> float:
-    """The PO's incl unit price, to the cent, rounded DOWN. Boxer prints
-    whole cents (unchanged); Pick n Pay prints only line totals, so its unit
-    price can be a fraction of a cent (142.84 / 12 = 11.9033). Rounding down
-    means "ours matches the PO" can never charge more than the PO line
-    (11.905 -> 11.90, not 11.91, which would be 12 x 11.91 = 6c over)."""
-    return math.floor(round((po_incl or 0) * 100, 6)) / 100
+    """The PO's incl unit price to 5 decimals (the Evolution price default),
+    rounded DOWN. Boxer prints whole cents (unchanged); Pick n Pay prints
+    only line totals, so its unit price can be a fraction of a cent
+    (142.84 / 12 = 11.903333 -> 11.90333; 12 x 11.90333 = R142.84, the PO
+    line — at 2 decimals it was 11.90 = R142.80). Rounding down means "ours
+    matches the PO" can never charge more than the PO line."""
+    return _floor5(po_incl or 0)
 
 
 # ---------------------------------------------------------------------------
@@ -563,7 +564,7 @@ def _resolve_line_price(
     lr.price_differs = abs(diff) > PRICE_TOL_INCL + 1e-6
 
     if override is not None and override > 0:
-        charged = _cents(override)
+        charged = _price5(override)
         # The PO button sends the PO's own (possibly fractional) price:
         # charge it rounded DOWN, never up. Only an exact match snaps —
         # "within 1c" also caught ours / a typed price 1c above the PO
@@ -627,12 +628,12 @@ def validate_import(
     can_override_prices: bool = False,
     pack_decisions: Optional[Dict[int, str]] = None,
 ) -> ImportValidation:
-    """`price_overrides` and `pack_decisions` are only applied when
-    `can_override_prices` (the caller is a SUPERVISOR / ADMIN) — an agent's
-    are ignored."""
+    """`price_overrides` are only applied when `can_override_prices` (the
+    caller is a SUPERVISOR / ADMIN) — an agent's are ignored. Anyone makes
+    the `pack_decisions` (lines that round down to 0 crates)."""
     issues: List[ImportIssue] = []
     overrides = (price_overrides or {}) if can_override_prices else {}
-    pack_choices = (pack_decisions or {}) if can_override_prices else {}
+    pack_choices = {**(doc.pack_decisions or {}), **(pack_decisions or {})}
     tolerance = config.ORDER_IMPORT_TOTAL_TOLERANCE
 
     # -- document-level ------------------------------------------------------
@@ -784,18 +785,17 @@ def validate_import(
         lr.stock_code = info["code"]
         lr.stock_description = info["description"]
 
-        lr.tax_type_id = info["tax_type_id"] or customer.get("def_tax_type_id")
+        # The customer's tax type wins, like Evolution (ZBF01D: 0% on every item).
+        lr.tax_type_id = customer.get("def_tax_type_id") or info["tax_type_id"]
         lr.tax_rate = rates.get(lr.tax_type_id, 0.0) if lr.tax_type_id else 0.0
         f = 1 + (lr.tax_rate or 0) / 100
         po_unit_incl, po_line_incl = pl.unit_incl, pl.line_incl
         if pl.prices_excl:
             # The PO printed EXCL prices only (OK Foods): the excl price IS
-            # the PO price, and its incl is excl + the item's VAT rounded to
-            # the cent, the way Evolution derives incl from excl. NOT rounded
-            # down: 9.313 ex = 10.70995 incl is R10.71, the same as ours at
-            # 9.31 ex; flooring it to 10.70 would flag a 1c "overcharge"
-            # that isn't there (ours excl isn't above the PO's).
-            po_unit_incl = _cents(round(pl.unit_excl * f, 6))
+            # the PO price, and its unit incl is excl + the item's VAT to 5
+            # decimals (9.313 ex = 10.70995 incl). The line total is still
+            # rounded to the cent.
+            po_unit_incl = _price5(pl.unit_excl * f)
             po_line_incl = _cents(round(pl.line_excl * f, 6))
             lr.doc_unit_incl, lr.doc_line_incl = po_unit_incl, po_line_incl
             lr.doc_vat_rate = lr.tax_rate or 0
@@ -848,59 +848,48 @@ def validate_import(
                     lr.qty = qty
                 choice = pack_choices.get(pl.line_no) if qty <= 0 and pl.qty > 0 else None
                 if choice == "ONE_CRATE":
-                    # Supervisor: charge one crate of ours. More than the PO
-                    # ordered; the totals check allows for it (pack_round_incl).
+                    # One crate of ours: more than the PO ordered; the totals
+                    # check allows for it (pack_round_incl).
                     lr.pack_decision = choice
                     lr.qty_before_pack = pl.qty
                     qty = float(our_pack)
                     lr.qty = qty
                     lr.notes = lr.notes + [
-                        f"The PO orders {pl.qty:g} units; our crate is {our_pack}. "
-                        f"A supervisor rounded it UP to one crate ({our_pack:g} units): "
-                        "more than the PO ordered."
+                        f"Rounded up to one crate ({our_pack:g}): more than the PO's {pl.qty:g}."
                     ]
                 elif choice == "OFF_PACK":
-                    # Supervisor: bring in the PO's units as they are.
+                    # The PO's units as they are.
                     lr.pack_decision = choice
                     lr.qty_before_pack = None
                     qty = pl.qty
                     lr.qty = qty
                     lr.off_pack = True
-                    lr.notes = lr.notes + [
-                        f"The PO orders {pl.qty:g} units; our crate is {our_pack}. "
-                        f"A supervisor brought it in off-pack ({pl.qty:g} units)."
-                    ]
+                    lr.notes = lr.notes + [f"Off-pack: the PO's {pl.qty:g} units."]
                 elif qty <= 0:
-                    # Status set after the price checks: the agent can send
-                    # it for review only when its other problems are prices.
+                    # Blocks until someone picks our pack or off-pack.
                     lr.pack_blocks = True
                     line_issues.append(
-                        f"The PO packs {doc_pack:g} per case and orders {pl.qty:g} units; "
-                        f"our crate is {our_pack}, so rounding down leaves nothing. "
-                        f"Submit the order for review: a supervisor brings it in as one pack of "
-                        f"ours ({our_pack}) or off-pack ({pl.qty:g} units)."
+                        f"{pl.qty:g} units is less than our crate of {our_pack}: "
+                        "pick Ours or Off-pack."
                     )
                 elif lr.qty_before_pack is not None:
                     lr.notes = lr.notes + [
-                        f"The PO packs {doc_pack:g} per case; ours is {our_pack}. "
-                        f"{pl.qty:g} units rounded down to {qty:g} "
-                        f"({qty / our_pack:g} crates of {our_pack})."
+                        f"Their case {doc_pack:g}, ours {our_pack}: "
+                        f"{pl.qty:g} rounded down to {qty:g}."
                     ]
                 else:
                     lr.notes = lr.notes + [
-                        f"The PO packs {doc_pack:g} per case; ours is {our_pack}. "
-                        f"{qty:g} units is whole crates of ours: nothing rounded."
+                        f"Their case {doc_pack:g}, ours {our_pack}: "
+                        f"{qty:g} is whole crates, nothing rounded."
                     ]
             else:
                 lr.notes = lr.notes + [
-                    f"The PO packs {doc_pack:g} per case; our pack size isn't set "
-                    "in Evolution, so the units aren't rounded."
+                    f"Their case {doc_pack:g}; our pack size isn't set in Evolution: not rounded."
                 ]
         elif our_pack > 1 and abs(qty / our_pack - round(qty / our_pack)) > 1e-6:
             lr.off_pack = True
             lr.notes = lr.notes + [
-                f"{qty:g} units isn't a whole number of our crates of {our_pack}: "
-                "the order will show off-pack."
+                f"{qty:g} isn't whole crates of {our_pack}: off-pack."
             ]
 
         price = prices_by_norm.get(_norm(info["code"]))
@@ -921,6 +910,8 @@ def validate_import(
             lr.evo_unit_incl = evo_incl
             lr.evo_list_incl = price.incl_price
             lr.price_list_broken = price.price_list_broken
+            lr.scheduled_change_id = price.scheduled_change_id
+            lr.scheduled_from = price.scheduled_from
 
             charged_incl, price_problem = _resolve_line_price(
                 lr, po_unit_incl, evo_incl, overrides.get(pl.line_no)
@@ -944,8 +935,7 @@ def validate_import(
                 )
 
         if lr.pack_blocks and status in ("OK", "PRICE_MISMATCH"):
-            # Rounds to 0 and otherwise fine (or only a price to review):
-            # a supervisor decides it in review.
+            # Rounds to 0: our pack or off-pack must be picked first.
             status = "PACK_MISMATCH"
         lr.status = status
         lr.issues = line_issues
@@ -1097,19 +1087,17 @@ def validate_import(
         and not bad_lines
         and not any(i.blocking for i in issues)
     )
-    # Only lines a supervisor decides stand in the way (a price to set, or
-    # units that round down to 0 crates): the agent may hand it to a
-    # supervisor.
+    # Only prices a supervisor sets stand in the way: the agent may hand it
+    # to a supervisor. (A 0-crate line is picked by the agent first.)
     review_lines = [
         l for l in lines
-        if (l.needs_review and l.price_override is None)
-        or l.status == "PACK_MISMATCH"
+        if l.needs_review and l.price_override is None
     ]
     can_submit_review = (
         not can_create
         and bool(review_lines)
         and all(l.status in ("OK", "EXCLUDED") or l in review_lines for l in lines)
-        and all(l.status in ("PRICE_MISMATCH", "PACK_MISMATCH") for l in review_lines)
+        and all(l.status == "PRICE_MISMATCH" for l in review_lines)
         and totals.agrees
         and not any(i.blocking and i.code != "LINES" for i in issues)
     )

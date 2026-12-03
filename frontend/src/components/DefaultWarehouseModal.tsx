@@ -9,14 +9,14 @@ import { canChooseWarehouse } from "../utils/warehouse";
 type Option = { value: string; label: string };
 
 /**
- * Shown after login when the user has no default warehouse in
- * _rtblAgents.iDefWhseId. Supervisors / admins pick one of the DCs here
- * (POST /auth/default-warehouse). An AGENT can't choose — their warehouse
- * is set by an admin on Users & Roles — so they get a "ask an admin" note.
+ * Shown after login when the user has no warehouse yet (kept in the app's
+ * own users table, not Evolution). Users with the "warehouse.switch" right
+ * pick one of the DCs here (POST /auth/default-warehouse); everyone else's
+ * is set on Users & Roles, so they get an "ask an admin" note.
  */
 export function DefaultWarehouseModal() {
-  const { role } = useAuth();
-  if (!canChooseWarehouse(role)) return <AskAdminForWarehouse />;
+  const { rights } = useAuth();
+  if (!canChooseWarehouse(rights)) return <AskAdminForWarehouse />;
   return <PickWarehouse />;
 }
 
@@ -27,7 +27,7 @@ function AskAdminForWarehouse() {
       <div className="bg-white rounded border shadow-sm p-6 w-full max-w-sm flex flex-col gap-3">
         <div className="flex items-center gap-2">
           <Warehouse className="w-5 h-5 text-blue-600" />
-          <h1 className="text-base font-semibold text-gray-900">Your warehouse isn't set yet</h1>
+          <h1 className="text-base font-semibold text-gray-900">Your Warehouse Isn't Set Yet</h1>
         </div>
         <p className="text-sm text-gray-600">
           Orders are captured from your warehouse (Makhado or Polokwane). Ask an admin to set it for you on the{" "}
@@ -104,7 +104,7 @@ function PickWarehouse() {
         <div className="flex items-center gap-2 mb-2">
           <Warehouse className="w-5 h-5 text-blue-600" />
           <h1 className="text-base font-semibold text-gray-900">
-            Pick your default warehouse
+            Pick Your Default Warehouse
           </h1>
         </div>
         <p className="text-xs text-gray-500 -mt-1 mb-1">

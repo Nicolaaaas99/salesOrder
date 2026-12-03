@@ -12,6 +12,9 @@ type Props = {
   autoFocus?: boolean;
   /** Called on Escape, or when focus leaves without a pick. */
   onCancel?: () => void;
+  /** Called after an item is picked with ENTER: the line grid moves the
+   *  cursor to the next line (2026-12-02). */
+  onEnterPick?: () => void;
   disabled?: boolean;
   placeholder?: string;
 };
@@ -19,7 +22,7 @@ type Props = {
 type Pos = { top: number; left: number; width: number };
 
 /** Move focus to the next focusable field after `from`, like Tab would. */
-function focusNext(from: HTMLElement | null) {
+export function focusNext(from: HTMLElement | null) {
   if (!from) return;
   const all = Array.from(
     document.querySelectorAll<HTMLElement>("input, select, textarea, button, [tabindex]"),
@@ -46,7 +49,7 @@ function focusNext(from: HTMLElement | null) {
  *    (instead of silently going back to the old item); anything else
  *    reverts to the line's current item.
  */
-export function ItemPicker({ value, onSelect, autoFocus, onCancel, disabled, placeholder }: Props) {
+export function ItemPicker({ value, onSelect, autoFocus, onCancel, onEnterPick, disabled, placeholder }: Props) {
   const [query, setQuery] = useState<string | null>(null);
   const [results, setResults] = useState<InventoryItem[]>([]);
   const [open, setOpen] = useState(false);
@@ -188,6 +191,7 @@ export function ItemPicker({ value, onSelect, autoFocus, onCancel, disabled, pla
     }
     commit(pick);
     if (advance) focusNext(inputRef.current);
+    else onEnterPick?.();
   }
 
   function moveHighlight(step: 1 | -1) {
@@ -252,17 +256,26 @@ export function ItemPicker({ value, onSelect, autoFocus, onCancel, disabled, pla
         }}
         onKeyDown={(e) => {
           const typing = queryRef.current !== null && queryRef.current.trim() !== "";
-          if ((e.key === "ArrowDown" || e.key === "ArrowUp") && open && resultsRef.current.length > 0) {
-            // Stay inside the list: the line grid uses arrows to change row.
+          if ((e.key === "ArrowDown" || e.key === "ArrowUp") && typing && open && resultsRef.current.length > 0) {
+            // While a code is being typed, ↑ ↓ move through the search list.
             e.preventDefault();
             e.stopPropagation();
             moveHighlight(e.key === "ArrowDown" ? 1 : -1);
+          } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !typing) {
+            // Not typing (2026-12-02): ↑ ↓ move between the lines — close the
+            // list and let the line grid move the cursor up / down a line.
+            setOpen(false);
+            highlightRef.current = -1;
+            setHighlight(-1);
           } else if (e.key === "Enter" && (typing || highlightRef.current >= 0)) {
             e.preventDefault();
             if (!typing && highlightRef.current >= 0) {
               const item =
                 resultsFor.current === (queryRef.current ?? "") ? resultsRef.current[highlightRef.current] : undefined;
-              if (item) commit(item);
+              if (item) {
+                commit(item);
+                onEnterPick?.();
+              }
               return;
             }
             void commitTyped(false);

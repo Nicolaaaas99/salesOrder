@@ -14,7 +14,7 @@ import hashlib
 import io
 import re
 from datetime import date, datetime
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from pydantic import BaseModel
 
@@ -74,6 +74,10 @@ class ParsedOrder(BaseModel):
     warnings: List[str] = []
     # The uploaded PDF as stored in _tb_SOImportDocument (set by /parse).
     document_id: Optional[int] = None
+    # Pack choices (line_no -> ONE_CRATE / OFF_PACK) made before the order was
+    # submitted for review: kept with the stored document so the supervisor
+    # opens it with them already made.
+    pack_decisions: Dict[int, str] = {}
 
 
 class OrderParseError(Exception):

@@ -58,6 +58,19 @@ import type {
   ImportCreateRequest,
   ImportStoreCheck,
   ItemMapping,
+  ApplyResult,
+  CatalogItem,
+  PriceBatchDetail,
+  OtherBatchPrice,
+  PriceBatchSave,
+  PriceBatchStatus,
+  PriceBatchSummary,
+  PriceListOption,
+  PricingStatus,
+  ScheduledPriceUse,
+  PriceAlertLine,
+  WarehousePriceDiff,
+  WarehouseFixChoice,
 } from "./types";
 
 // Serialize array params as repeated keys (`states=1&states=3`) rather than
@@ -125,8 +138,20 @@ export type LoginResponse = {
   /** Resolved on login against `_tb_SOAppUsers`. Login is gated on
    *  membership so this is always present on a successful response. */
   role: AppUserRole;
+  /** Access rights (utils/permissions.ts). */
+  rights: string[];
   default_warehouse_code: string | null;
   force_ext_order_num: boolean;
+};
+
+/** Pricing tab badges (by the user's rights). */
+export type MyBadges = {
+  reviews: number;
+  batches_to_approve: number;
+  batches_sent_back: number;
+  /** Volume discount deal loads awaiting approval / sent back to the caller. */
+  deals_to_approve: number;
+  deals_sent_back: number;
 };
 
 export const auth = {
@@ -144,6 +169,7 @@ export const auth = {
         username: string;
         agent_id: number | null;
         role: AppUserRole;
+        rights: string[];
         default_warehouse_code: string | null;
         force_ext_order_num: boolean;
       }>("/auth/me")
@@ -154,6 +180,7 @@ export const auth = {
       .then((r) => r.data),
   getMyPerformance: () =>
     http.get<AgentPerformance>("/auth/me/performance").then((r) => r.data),
+  getMyBadges: () => http.get<MyBadges>("/auth/me/badges").then((r) => r.data),
 };
 
 export const api = {
@@ -355,16 +382,19 @@ export const api = {
     http
       .post<ImportReviewSummary>(`/order-import/reviews/${id}/reject`, { note })
       .then((r) => r.data),
-  /** Open the original PO PDF in a new tab. Fetched as a blob so the auth
-   *  header is sent; the tab is opened first so popup blockers allow it. */
+  /** Open the original PO PDF in a new tab. The backend hands out a
+   *  short-lived link ending in the document's name ("ACC001 - PO 123 -
+   *  SO0001.pdf"), so the tab title and "Save as" use it — a blob: URL
+   *  would name it after a random id. The tab is opened first so popup
+   *  blockers allow it. */
   openImportDocument: async (id: number) => {
     const tab = window.open("", "_blank");
     try {
-      const resp = await http.get(`/order-import/documents/${id}`, { responseType: "blob" });
-      const url = URL.createObjectURL(resp.data);
+      const { url } = (
+        await http.post<{ url: string }>(`/order-import/documents/${id}/link`)
+      ).data;
       if (tab) tab.location.href = url;
       else window.open(url, "_blank");
-      setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch (e) {
       tab?.close();
       throw e;
@@ -377,6 +407,19 @@ export const api = {
     http
       .get<PoDiffReport>("/price-review/po-differences", { params: { all_pos: allPos } })
       .then((r) => r.data),
+  /** "Our price is wrong": draft price batch (price list lines) / deal loads (deal lines) at the PO price. */
+  fixPoDiffLines: (lineIds: number[]) =>
+    http
+      .post<{ batch_ids: number[]; load_ids: number[]; skipped: { stock_code: string; reason: string }[] }>(
+        "/price-review/po-differences/fix",
+        { line_ids: lineIds },
+      )
+      .then((r) => r.data),
+  /** Correct broken price-list rows straight in Evolution (logged). */
+  fixBrokenPriceRows: (rows: { price_list_id: number; stock_id: number; whse_id: number }[], keep: "EXCL" | "INCL") =>
+    http
+      .post<{ fixed: number; skipped: number }>("/price-review/broken-rows/fix", { rows, keep })
+      .then((r) => r.data),
   /** A supervisor chooses not to fix a difference; a reason is required. */
   dismissPoDiffLine: (id: number, reason: string) =>
     http
@@ -387,6 +430,80 @@ export const api = {
       .get<PoDiffLine[]>("/price-review/po-differences/lines", {
         params: { account, po, order_num: orderNum },
       })
+      .then((r) => r.data),
+
+  // -- Pricing tab (scheduled price-list changes) ---------------------------
+  listPriceLists: () => http.get<PriceListOption[]>("/pricing/price-lists").then((r) => r.data),
+  getPricingStatus: () => http.get<PricingStatus>("/pricing/status").then((r) => r.data),
+  getPricingCatalog: (priceListIds: number[]) =>
+    http
+      .get<{ item_groups: string[]; items: CatalogItem[] }>("/pricing/catalog", {
+        params: { price_list_ids: priceListIds },
+      })
+      .then((r) => r.data),
+  listPriceBatches: (status?: PriceBatchStatus) =>
+    http.get<PriceBatchSummary[]>("/pricing/batches", { params: { status } }).then((r) => r.data),
+  createPriceBatch: (body: { description?: string | null; effective_date: string; price_list_ids: number[] }) =>
+    http.post<PriceBatchDetail>("/pricing/batches", body).then((r) => r.data),
+  getPriceBatch: (id: number) => http.get<PriceBatchDetail>(`/pricing/batches/${id}`).then((r) => r.data),
+  /** Other open batches' new prices on these price lists. */
+  getOtherBatchPrices: (id: number, priceListIds: number[]) =>
+    http
+      .get<OtherBatchPrice[]>(`/pricing/batches/${id}/other-prices`, {
+        params: { price_list_ids: priceListIds },
+      })
+      .then((r) => r.data),
+  savePriceBatch: (id: number, body: PriceBatchSave) =>
+    http.put<PriceBatchDetail>(`/pricing/batches/${id}`, body).then((r) => r.data),
+  deletePriceBatch: (id: number) => http.delete(`/pricing/batches/${id}`).then(() => undefined),
+  schedulePriceBatch: (id: number) =>
+    http
+      .post<PriceBatchDetail & { applied_now: ApplyResult | null }>(`/pricing/batches/${id}/schedule`)
+      .then((r) => r.data),
+  unschedulePriceBatch: (id: number) =>
+    http.post<PriceBatchDetail>(`/pricing/batches/${id}/unschedule`).then((r) => r.data),
+  cancelPriceBatch: (id: number) =>
+    http.post<PriceBatchDetail>(`/pricing/batches/${id}/cancel`).then((r) => r.data),
+  /** Send a draft for approval / take it back / (approver) send it back. */
+  submitPriceBatch: (id: number) =>
+    http.post<PriceBatchDetail>(`/pricing/batches/${id}/submit`).then((r) => r.data),
+  withdrawPriceBatch: (id: number) =>
+    http.post<PriceBatchDetail>(`/pricing/batches/${id}/withdraw`).then((r) => r.data),
+  returnPriceBatch: (id: number, note: string) =>
+    http.post<PriceBatchDetail>(`/pricing/batches/${id}/return`, { note }).then((r) => r.data),
+  getBatchScheduledUse: (id: number) =>
+    http.get<ScheduledPriceUse[]>(`/pricing/batches/${id}/scheduled-use`).then((r) => r.data),
+  applyDuePrices: () => http.post<ApplyResult>("/pricing/apply-due").then((r) => r.data),
+
+  // Price Alerts (Pricing tab) — on click only.
+  getAlertOpenOrders: (batchId?: number) =>
+    http
+      .get<PriceAlertLine[]>("/price-alerts/open-orders", { params: batchId ? { batch_id: batchId } : {} })
+      .then((r) => r.data),
+  getAlertInvoiced: (opts: { batchId?: number; days?: number; includeClosed?: boolean } = {}) =>
+    http
+      .get<PriceAlertLine[]>("/price-alerts/invoiced", {
+        params: {
+          ...(opts.batchId ? { batch_id: opts.batchId } : {}),
+          ...(opts.days ? { days: opts.days } : {}),
+          include_closed: !!opts.includeClosed,
+        },
+      })
+      .then((r) => r.data),
+  closeAlertLines: (body: {
+    order_ids: number[];
+    line_ids: number[];
+    status: "CREDITED" | "CLOSED";
+    credit_note_no?: string | null;
+    note?: string | null;
+  }) => http.post<{ closed: number }>("/price-alerts/invoiced/close", body).then((r) => r.data),
+  reopenAlertLines: (lineIds: number[]) =>
+    http.post<{ reopened: number }>("/price-alerts/invoiced/reopen", { line_ids: lineIds }).then((r) => r.data),
+  getWarehousePriceDiffs: () =>
+    http.get<WarehousePriceDiff[]>("/price-alerts/warehouse-differences").then((r) => r.data),
+  fixWarehousePriceDiffs: (pairs: { price_list_id: number; stock_id: number }[], use: WarehouseFixChoice) =>
+    http
+      .post<{ batch_ids: number[] }>("/price-alerts/warehouse-differences/fix", { pairs, use })
       .then((r) => r.data),
 
   placeOrder: (payload: SalesOrderCreate) =>
@@ -423,9 +540,13 @@ export const api = {
       })
       .then((r) => r.data),
 
-  getSalesOrder: (orderNo: string) =>
+  /** `state`: the DocState of the row picked. A split order has an archived
+   *  copy and a partial copy under one number; this loads the one clicked. */
+  getSalesOrder: (orderNo: string, state?: number) =>
     http
-      .get<SalesOrderDetail>(`/sales-orders/${encodeURIComponent(orderNo)}`)
+      .get<SalesOrderDetail>(`/sales-orders/${encodeURIComponent(orderNo)}`, {
+        params: state != null ? { state } : undefined,
+      })
       .then((r) => r.data),
 
   updateOrder: (orderNo: string, payload: SalesOrderCreate) =>
@@ -764,8 +885,20 @@ export type AdminUserRow = {
   is_active: boolean | null;
   registered_at: string | null;
   registered_by: string | null;
-  /** _rtblAgents.iDefWhseId as a code; null = not set. */
+  /** The user's warehouse (kept in the app's own users table); null = not set. */
   default_warehouse_code: string | null;
+  /** Rights the user has (ADMIN = all), and their own changes to the role's defaults. */
+  rights: string[];
+  right_overrides: Record<string, boolean>;
+};
+
+export type RightInfo = { key: string; area: string; label: string };
+
+export type AccessSetup = {
+  rights: RightInfo[];
+  /** AGENT / SUPERVISOR -> the role's current defaults. */
+  role_defaults: Record<string, string[]>;
+  built_in_defaults: Record<string, string[]>;
 };
 
 /** A signed-in user (Users & Roles "who is logged in"). */
@@ -797,4 +930,11 @@ export const adminApi = {
     http
       .patch<AdminUserRow>(`/admin/users/${appUserId}`, payload)
       .then((r) => r.data),
+
+  /** Access rights (ADMIN only). */
+  getAccess: () => http.get<AccessSetup>("/admin/access").then((r) => r.data),
+  setRoleDefaults: (role: "AGENT" | "SUPERVISOR", rights: string[]) =>
+    http.put<AccessSetup>(`/admin/access/roles/${role}`, { rights }).then((r) => r.data),
+  setUserRights: (appUserId: number, overrides: Record<string, boolean>) =>
+    http.put<AdminUserRow>(`/admin/users/${appUserId}/rights`, { overrides }).then((r) => r.data),
 };

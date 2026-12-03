@@ -18,6 +18,94 @@ and "the app is live".
 
 Order matters where noted. Everything else can be done in any order.
 
+### Release — Volume Discount Contracts (deal loads written to Evolution) (same deploy as below)
+- [ ] `create_views.sql` (re-run below) also: rebuilds `_vw_SOActiveDeals` (contracts
+      ON HOLD give no deals; a customer without a customer group still gets its own
+      deals; a fixed tie-break when two deal lines of one contract overlap — latest
+      start, then newest line, also in `_fn_SOCustomerPriceAsOf`); adds section 5b
+      `_tb_SODealBatch`, `_tb_SODealBatchTarget`, `_tb_SODealChange`,
+      `_tb_SODealBatchEvent`, `_tb_SODealBatchSubmitted`, `_tb_SODealWriteLog`.
+      Measured on dev: the price lookup is as fast as before (~40 ms / 100 items).
+- [ ] Grants (template): on `[SOAssistant]` INSERT/UPDATE/DELETE on `_tb_SODealBatch`,
+      `_tb_SODealBatchTarget`, `_tb_SODealChange`; INSERT/DELETE on
+      `_tb_SODealBatchEvent`, `_tb_SODealBatchSubmitted`; INSERT on `_tb_SODealWriteLog`.
+      On `[BA_00_LPD_CON]` **INSERT, UPDATE, DELETE, ALTER** on `_etblVDAR`,
+      `_etblVDLnAR`, `_etblVDLnLvlAR` (ALTER = `SET IDENTITY_INSERT`: the app numbers
+      head-office rows below the branch ID ranges, as Evolution does — see
+      `services/deals.py`). Check the production login first:
+      `SELECT HAS_PERMS_BY_NAME('dbo._etblVDLnAR','OBJECT','ALTER')` in BA_00_LPD_CON.
+- [ ] **Approving a deal load writes Evolution's volume discount contracts at once**
+      (a missing customer / group contract is created; overlapping deals of the same
+      item are ended / moved / split / removed; every row written is in
+      `_tb_SODealWriteLog`). Contract name / on hold / description edits are written
+      at once too (approvers only).
+- [ ] **After deploy, as an admin, Users & Roles → Access:** nobody has deals by
+      default — tick "Volume discount contracts: draft" / "approve" for the people
+      who load deals.
+
+### Release — Access rights, warehouse kept in the app, price batch approval (same deploy as below)
+- [ ] `create_views.sql` (re-run below) also adds: `_tb_SOAppUsers.iDefWhseID` + a
+      one-time copy of every user's warehouse FROM Evolution's `_rtblAgents.iDefWhseId`
+      (read only); `_tb_SORoleRight`, `_tb_SOAppUserRight` (access rights);
+      batch status `SUBMITTED`, `_tb_SOPriceBatchEvent`, `_tb_SOPriceBatchSubmitted`
+      (approval). Check after: `SELECT iAgentID, cRole, iDefWhseID FROM
+      [SOAssistant].dbo._tb_SOAppUsers` — everyone who works from a DC has 48 / 49.
+- [ ] Grants (template): INSERT/UPDATE/DELETE on `_tb_SORoleRight`,
+      `_tb_SOAppUserRight`; INSERT/DELETE on `_tb_SOPriceBatchEvent`,
+      `_tb_SOPriceBatchSubmitted`.
+- [ ] **The app no longer writes Evolution's agent record** (`_rtblAgents.iDefWhseId`):
+      warehouses are set on Users & Roles / the top-bar switcher and kept in
+      `_tb_SOAppUsers`. A change made in Evolution is NOT picked up any more.
+- [ ] **After deploy, as an admin, Users & Roles → Access:** supervisors no longer
+      get Price batches / Price alerts by default — tick "Price batches: draft" and/or
+      "approve" for the people who do pricing. Everything else matches today
+      (Role defaults button to change what all agents / supervisors get).
+
+### Release — Pricing module (scheduled price-list changes) + 5-decimal prices
+**Evolution setting first, then SQL, then the app, then the job switch-over.**
+- [ ] **Branch selling-price decimals = 5 in `StDfTbl` (confirmed on dev 2026-11-15).**
+      Evolution's Inventory Defaults screen shows the branches inheriting 5 from
+      All Branches, but each branch's own row in `StDfTbl` stays at 2 (changing All
+      Branches in Evolution only updates row 0). The SDK saves orders using the
+      BRANCH row (orders save in 01.HOF), so 18.88525 was saved as 18.89
+      (12 units: R226.68 instead of R226.62). Fixed on dev with (ready to run in `create_views.sql`, block
+      "Pricing module — branch selling-price decimals"):
+      ```sql
+      SELECT StDfTbl_iBranchID, Decimals FROM BA_00_LPD_CON.dbo.StDfTbl;   -- check first
+      UPDATE BA_00_LPD_CON.dbo.StDfTbl SET Decimals = 5 WHERE StDfTbl_iBranchID > 0;
+      ```
+      Then `scripts/test_inclusive_order.py --yes --customer BOX07D --whse 01.HOF_MAK
+      --qty 12 --item 003=18.88525 --item 002=33.33333` gave PASS (R226.62 / R400.00).
+      Do the same on production (Evolution settings table — get your Sage partner's
+      OK), run the test script, cancel its test order. The Pricing tab warns while
+      any branch is below 5 (e.g. a new branch created later).
+- [ ] Check `SELECT * FROM [BA_00_LPD_CON].dbo.zzPriceUpdates` is empty (or let the
+      old 01:00 job apply what's left) — the app no longer writes to it.
+- [ ] Re-run `backend/sql/create_views.sql` (safe to re-run). Adds section 5a:
+      `_tb_SOPriceBatch`, `_tb_SOPriceBatchList`, `_tb_SOPriceChange`,
+      `_tb_SOPriceApplyLog`, `_tb_SOPriceScheduledUse` (+ order warehouse / old price
+      columns), `_tb_SOPriceInvoiceAlert` (Price alerts), `_sp_SOApplyScheduledPrices`;
+      `_fn_SOCustomerPriceAsOf` charges scheduled prices by delivery date;
+      `_vw_SOActiveDeals` derives deal prices to 5 decimals (was the cent).
+- [ ] Grants for the app login (template at the bottom of `create_views.sql`, the
+      Pricing lines only): INSERT/UPDATE/DELETE on the batch / list / change tables,
+      INSERT on `_tb_SOPriceApplyLog`, INSERT+DELETE on `_tb_SOPriceScheduledUse`,
+      INSERT/UPDATE/DELETE on `_tb_SOPriceInvoiceAlert`,
+      EXECUTE on `_sp_SOApplyScheduledPrices`, and in `[BA_00_LPD_CON]`
+      `UPDATE (fInclPrice, fExclPrice)` on `_etblPriceListPrices`.
+- [ ] Deploy the app with `deploy.ps1`. New tab **Pricing** for everyone (cards:
+      Price batches + Price alerts for supervisors / admins; Price review for all —
+      moved out of Sales Order Entry).
+      On start-up the backend applies any due scheduled prices (logged).
+- [ ] Create the SQL Agent job (template "Pricing module — SQL Agent job" near the
+      bottom of `create_views.sql`): daily 00:05,
+      `EXEC dbo._sp_SOApplyScheduledPrices @AppliedBy = 'SQL Agent'`.
+- [ ] **Disable the old 01:00 zzPriceUpdates price-update job** once the new job is
+      live (keep it, disabled, until the first batch has applied correctly).
+- [ ] Verify: `SELECT TOP 1 ScheduledChangeID FROM [SOAssistant].dbo._fn_SOCustomerPriceAsOf(CAST(GETDATE() AS date));` runs;
+      `EXEC [SOAssistant].dbo._sp_SOApplyScheduledPrices @AppliedBy = 'deploy check';`
+      returns one row of zeros.
+
 ### Release — Warehouse rules, Deliveries by route, Order Intake drill page
 **SQL first, then the app** (the "fix card" button writes the new audit columns).
 - [ ] Re-run `backend/sql/create_views.sql` (safe to re-run). `_vw_SOCustomerDetail`

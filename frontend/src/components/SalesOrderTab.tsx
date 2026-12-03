@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { FilePlus, FileUp, FolderOpen, Scale } from "lucide-react";
+import { FilePlus, FileUp, FolderOpen } from "lucide-react";
 import { api } from "../api/client";
 import type {
   CustomerDetail,
@@ -8,12 +8,11 @@ import type {
   SalesOrderSearchResult,
 } from "../api/types";
 import { useAuth } from "../context/AuthContext";
-import { readDraftPayload, repriceLines, type DraftHeader } from "../utils/drafts";
+import { readDraftPayload, repriceLines, restoreDate, type DraftHeader } from "../utils/drafts";
 import type { LineRow } from "./LineItemsGrid";
 import { SalesOrderScreen } from "./SalesOrderScreen";
 import { SalesOrderSearchModal } from "./SalesOrderSearchModal";
 import { OrderImportScreen } from "./OrderImportScreen";
-import { PriceReviewScreen } from "./PriceReviewScreen";
 import { CountBadge } from "./CountBadge";
 
 // Flip to re-enable the "Create a new order" card. Keeping the code in place
@@ -25,8 +24,6 @@ type Mode =
   | { kind: "searching" }
   | { kind: "new" }
   | { kind: "import" }
-  | { kind: "priceReview" }
-  | { kind: "review"; id: number }
   | {
       kind: "loaded";
       detail: SalesOrderDetail;
@@ -49,8 +46,6 @@ type Props = {
    *  from another tab — App.tsx uses this to route the user back to where
    *  they came from instead of leaving them on the Sales Order Entry landing. */
   onEditDone?: () => void;
-  /** Imported orders waiting for a supervisor (0 for agents). */
-  pendingReviews?: number;
   /** A Sales Order Entry draft to reopen (from Drafts / the next-day prompt). */
   pendingDraft?: DraftDetail | null;
   clearPendingDraft?: () => void;
@@ -60,11 +55,14 @@ export function SalesOrderTab({
   pendingOrderNo,
   clearPendingOrder,
   onEditDone,
-  pendingReviews = 0,
   pendingDraft = null,
   clearPendingDraft,
 }: Props = {}) {
-  const { sessionDate, defaultWarehouseCode } = useAuth();
+  const { sessionDate, defaultWarehouseCode, can } = useAuth();
+  // Cards by access right (Users & Roles): new / open orders need
+  // "orders.entry", importing a PO needs "orders.import".
+  const canEntry = can("orders.entry");
+  const canImport = can("orders.import");
   const [mode, setMode] = useState<Mode>({ kind: "landing" });
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -107,7 +105,8 @@ export function SalesOrderTab({
   }, [pendingOrderNo, clearPendingOrder]);
 
   // Reopen a draft: the customer as it is now, the lines re-priced for the
-  // session date (never the prices saved with the draft).
+  // order's delivery date (the draft's, unless it's past; never the prices
+  // saved with the draft).
   useEffect(() => {
     if (!pendingDraft) return;
     const draft = pendingDraft;
@@ -119,7 +118,10 @@ export function SalesOrderTab({
         const payload = readDraftPayload(draft);
         const [customer, lines] = await Promise.all([
           api.getCustomer(draft.customer_account),
-          repriceLines(payload.lines, draft.customer_account, sessionDate!, defaultWarehouseCode),
+          repriceLines(
+            payload.lines, draft.customer_account,
+            restoreDate(payload.header?.deliveryDate, sessionDate!), defaultWarehouseCode,
+          ),
         ]);
         setFormSessionKey((k) => k + 1);
         setExternallyLaunched(false);
@@ -139,7 +141,7 @@ export function SalesOrderTab({
     setErrorMsg(null);
     try {
       const [detail, customer] = await Promise.all([
-        api.getSalesOrder(result.order_no),
+        api.getSalesOrder(result.order_no, result.doc_state),
         api.getCustomer(result.customer_account),
       ]);
       setFormSessionKey((k) => k + 1);
@@ -186,28 +188,6 @@ export function SalesOrderTab({
     return <OrderImportScreen key={`import-${formSessionKey}`} onBack={backToLanding} />;
   }
 
-  if (mode.kind === "priceReview") {
-    return (
-      <PriceReviewScreen
-        onBack={backToLanding}
-        onOpenReview={(id) => {
-          setFormSessionKey((k) => k + 1);
-          setMode({ kind: "review", id });
-        }}
-      />
-    );
-  }
-
-  if (mode.kind === "review") {
-    return (
-      <OrderImportScreen
-        key={`review-${mode.id}-${formSessionKey}`}
-        reviewId={mode.id}
-        onBack={() => setMode({ kind: "priceReview" })}
-      />
-    );
-  }
-
   if (mode.kind === "loaded") {
     const routeBack =
       externallyLaunched && onEditDone ? onEditDone : backToLanding;
@@ -234,11 +214,11 @@ export function SalesOrderTab({
         </header>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          {CREATE_NEW_ORDER_ENABLED && (
+          {CREATE_NEW_ORDER_ENABLED && canEntry && (
             <HubCard
               icon={<FilePlus className="w-6 h-6" />}
               iconClass="bg-blue-100 text-blue-700"
-              title="Create a new order"
+              title="Create a New Order"
               description="Start from a blank sales order."
               onClick={() => {
                 setFormSessionKey((k) => k + 1);
@@ -247,34 +227,30 @@ export function SalesOrderTab({
             />
           )}
 
-          <HubCard
-            icon={<FileUp className="w-6 h-6" />}
-            iconClass="bg-amber-100 text-amber-700"
-            title="Import an emailed order"
-            description="Upload a customer's purchase order (PDF) and check it against Evolution."
-            onClick={() => {
-              setFormSessionKey((k) => k + 1);
-              setMode({ kind: "import" });
-            }}
-          />
+          {canImport && (
+            <HubCard
+              icon={<FileUp className="w-6 h-6" />}
+              iconClass="bg-amber-100 text-amber-700"
+              title="Import an Emailed Order"
+              description="Upload a customer's purchase order (PDF) and check it against Evolution."
+              onClick={() => {
+                setFormSessionKey((k) => k + 1);
+                setMode({ kind: "import" });
+              }}
+            />
+          )}
 
-          <HubCard
-            icon={<Scale className="w-6 h-6" />}
-            iconClass="bg-violet-100 text-violet-700"
-            title="Price review"
-            badge={pendingReviews}
-            description="Imported orders waiting for a supervisor, PO price differences and broken price-list rows."
-            onClick={() => setMode({ kind: "priceReview" })}
-          />
 
+          {canEntry && (
           <HubCard
             icon={<FolderOpen className="w-6 h-6" />}
             iconClass="bg-emerald-100 text-emerald-700"
-            title="Open an existing order"
+            title="Open an Existing Order"
             description="Load a previous order to edit or re-use."
             onClick={() => setMode({ kind: "searching" })}
             disabled={loading}
           />
+          )}
         </div>
 
         {loading && (
@@ -299,9 +275,9 @@ export function SalesOrderTab({
   );
 }
 
-/** Same visual language as AnalyticsScreen.HubCard — kept inline here
- *  rather than extracted so each tab stays self-contained. */
-function HubCard({
+/** Same visual language as AnalyticsScreen.HubCard (also used by the
+ *  Pricing tab's landing page). */
+export function HubCard({
   icon,
   iconClass,
   title,

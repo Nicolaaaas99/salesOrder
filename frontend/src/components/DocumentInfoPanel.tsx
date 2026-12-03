@@ -18,10 +18,10 @@ export function DocumentInfoPanel({
       <header className="panel-header">Document</header>
       <div className="grid-2">
         <label>Invoice Date</label>
-        <DateInput value={invoiceDate} onChange={(v) => onChange({ invoiceDate: v })} />
+        <DateInput field="invoice" value={invoiceDate} onChange={(v) => onChange({ invoiceDate: v })} />
 
         <label>Delivery Date</label>
-        <DateInput value={deliveryDate} onChange={(v) => onChange({ deliveryDate: v })} />
+        <DateInput field="delivery" value={deliveryDate} onChange={(v) => onChange({ deliveryDate: v })} />
       </div>
     </section>
   );

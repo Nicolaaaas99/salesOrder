@@ -388,7 +388,7 @@ export function DeliveriesScreen({ onOpenOrder, onBack }: DeliveriesProps = {}) 
                     <SortHeader label="Route / Account" k="route" sort={sort} onSort={clickSort} align="left" className="w-56" />
                     <th className="text-left px-3 py-1.5 font-semibold">Customer</th>
                     <SortHeader
-                      label="Strike rate"
+                      label="Strike Rate"
                       k="strike"
                       sort={sort}
                       onSort={clickSort}

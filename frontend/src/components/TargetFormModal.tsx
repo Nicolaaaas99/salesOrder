@@ -103,7 +103,7 @@ const selectStyles = {
 };
 
 export function TargetFormModal({ initial, onSaved, onClose }: Props) {
-  const { role } = useAuth();
+  const { can } = useAuth();
   const isEdit = !!initial;
 
   // Pre-loaded options for the small-cardinality dims. The agent list
@@ -585,7 +585,7 @@ export function TargetFormModal({ initial, onSaved, onClose }: Props) {
   // dev tool, future caller), refuse to render the form. Placed after
   // all hooks so the Rules of Hooks hold if the role toggles mid-
   // mount.
-  if (role !== "SUPERVISOR" && role !== "ADMIN") {
+  if (!can("analytics.targets")) {
     return null;
   }
   return (

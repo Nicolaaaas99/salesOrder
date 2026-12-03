@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
 
-from auth import get_current_user, require_min_role
+from auth import get_current_user, require_right
 from database import get_db
 import schemas
 from services.dc_warehouse import WAREHOUSE_DIST_CENTRE, warehouse_for_dist_centre
@@ -116,12 +116,20 @@ def list_customers(
           AND (:sales_rep IS NULL
                OR LTRIM(RTRIM(ISNULL(REP.Code, ''))) = :sales_rep)
           {corp_clause}
-        ORDER BY CL.Name
+        ORDER BY CASE WHEN LTRIM(RTRIM(CL.Account)) = :exact THEN 0
+                      WHEN CL.Account LIKE :prefix THEN 1
+                      ELSE 2 END,
+                 CL.Name
     """
+    # Exact account code first, then accounts starting with what was typed,
+    # then by name (2026-11-13) — the top result of a picker is the customer
+    # whose code was typed, never another one sorted ahead by name.
     q_stripped = (q or "").strip()
     like = f"%{q_stripped}%" if q_stripped else None
     params = {
         "like": like,
+        "exact": q_stripped or None,
+        "prefix": f"{q_stripped}%" if q_stripped else None,
         "limit": limit,
         "route": (route or "").strip() or None,
         "telesale": (telesale or "").strip() or None,
@@ -677,7 +685,7 @@ def get_customer_assignment(account: str, db: Session = Depends(get_db)):
 @router.patch(
     "/customers/{account}/dist-centre",
     response_model=schemas.CustomerDetail,
-    dependencies=[Depends(require_min_role("SUPERVISOR"))],
+    dependencies=[Depends(require_right("analytics.csh.edit"))],
 )
 def update_customer_dist_centre(
     account: str,
@@ -769,7 +777,7 @@ def update_customer_dist_centre(
 @router.patch(
     "/customers/{account}/assignment",
     response_model=schemas.CustomerAssignment,
-    dependencies=[Depends(require_min_role("SUPERVISOR"))],
+    dependencies=[Depends(require_right("analytics.csh.edit"))],
 )
 def update_customer_assignment(
     account: str,
@@ -905,7 +913,7 @@ def update_customer_assignment(
 @router.patch(
     "/customers/bulk-assignment",
     response_model=schemas.CustomerBulkAssignmentResult,
-    dependencies=[Depends(require_min_role("SUPERVISOR"))],
+    dependencies=[Depends(require_right("analytics.csh.edit"))],
 )
 def bulk_update_customer_assignment(
     payload: schemas.CustomerBulkAssignmentUpdate,

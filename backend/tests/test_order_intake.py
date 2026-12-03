@@ -60,6 +60,7 @@ def make_client():
         db = FakeDB(rows)
         main.app.dependency_overrides[auth.get_current_user] = lambda: "rep"
         main.app.dependency_overrides[auth.get_current_user_role] = lambda: role
+        main.app.dependency_overrides[auth.get_current_rights] = lambda: auth.effective_rights(role)
         main.app.dependency_overrides[get_db] = lambda: db
         short_cache.invalidate(mod.CACHE_NS)
         return TestClient(main.app), db

@@ -11,7 +11,7 @@
  The USE + GO batches are required because CREATE/ALTER VIEW must be the
  first statement in its batch.
 
- Object list (21 views + 2 functions + 6 tables):
+ Object list (21 views + 2 functions + 1 procedure + tables):
    Views     — _vw_SOActiveDeals, _vw_SOAgentDefaultWhse, _vw_SOCustomerDetail,
                _vw_SOCustomerInvoiceHistory, _vw_SOCustomerOrdersPerDay,
                _vw_SOCustomers, _vw_SOInventory,
@@ -28,7 +28,17 @@
    Tables    — _tb_SOOrderAssistantAudit, _tb_SOCustomerContactLog,
                _tb_SOCustomerAssignmentAudit, _tb_SOTargets, _tb_SOAppUsers,
                _tb_SOCustomerItemMap, _tb_SOImportPriceDecision,
-               _tb_SOImportDocument, _tb_SOImportReview, _tb_SODraftOrder
+               _tb_SOImportDocument, _tb_SOImportReview, _tb_SODraftOrder,
+               Pricing (section 5a): _tb_SOPriceBatch, _tb_SOPriceBatchList,
+               _tb_SOPriceChange, _tb_SOPriceApplyLog, _tb_SOPriceScheduledUse,
+               _tb_SOPriceInvoiceAlert (Price Alerts: invoiced wrong prices dealt with),
+               _tb_SOPriceBatchEvent, _tb_SOPriceBatchSubmitted (batch approval);
+               Volume discount contracts (section 5b): _tb_SODealBatch,
+               _tb_SODealBatchTarget, _tb_SODealChange, _tb_SODealBatchEvent,
+               _tb_SODealBatchSubmitted, _tb_SODealWriteLog;
+               Access rights: _tb_SORoleRight, _tb_SOAppUserRight
+   Procedure — _sp_SOApplyScheduledPrices (section 5a) — writes due
+               scheduled price changes to Evolution's price lists.
 ******************************************************************************/
 
 USE [SOAssistant];
@@ -45,10 +55,18 @@ GO
 -- Excl price and Incl is grossed up by TaxRate; otherwise fPriceDisc is the
 -- Incl price and Excl is derived by stripping the TaxRate.
 --
--- Rounding: FLOOR(x*100)/100.0 instead of ROUND(x,2) — always truncate to
--- the cent, never round up. Overcharging a corporate customer by a cent
--- triggers a price-claim; undercharging doesn't. Worst case we shave 0.99c
--- off a line, which is the whole point.
+-- Rounding: derived prices are truncated to 5 DECIMALS (the Evolution
+-- inventory price default, 2026-11-15; was FLOOR to the cent), never rounded
+-- up. Overcharging a corporate customer triggers a price-claim; undercharging
+-- doesn't. The + 0.0001 absorbs float noise (1.15 x 10 = 11.4999999...) so
+-- an exact price isn't floored a step down.
+--
+-- 2026-11-17 (Volume Discount Contracts): contracts ON HOLD are left out;
+-- iVDLnID / iVDID exposed (the resolver's tie-break: latest effective, then
+-- newest line); the customer group is a LEFT JOIN (a customer without a
+-- group still gets its own deals). "All Customers" contracts (bARAPAll) are
+-- NOT included: none exist, and the extra branch cost ~25 ms on every price
+-- lookup (measured 2026-11-17); the app doesn't create them.
 --
 -- No date filter here — this view intentionally returns every deal row
 -- (past, current, future). _fn_SOCustomerPriceAsOf applies the
@@ -58,36 +76,29 @@ CREATE OR ALTER VIEW dbo._vw_SOActiveDeals AS
 SELECT 'Customer Deal' AS DealType,
        CL.Account, CL.DCLink, CL.Name,
        GRP.Code AS CustGroup,
-       VD.iStockID,
+       VD.iStockID, VD.IDVDLn AS iVDLnID, VD.IDVD AS iVDID,
        VD.StockCode, VD.Description_1,
        VD.dEffDate, VD.dExpDate,
        VD.fQuantity, VD.fPriceDiscExcl, VD.fPriceDiscIncl
 FROM   [BA_00_LPD_CON].dbo.Client CL
-JOIN   ( SELECT IdCliClass, Code, Description FROM [BA_00_LPD_CON].dbo.Cliclass ) GRP
-       ON GRP.IdCliClass = CL.iClassID
-JOIN   ( SELECT VD.IDVD, VD.iARAPID,
-                VDLN.iStockID,
+LEFT JOIN [BA_00_LPD_CON].dbo.Cliclass GRP ON GRP.IdCliClass = CL.iClassID
+JOIN   ( SELECT VD.IDVD, VD.iARAPID, VD.iGroupID,
+                VDLN.IDVDLn, VDLN.iStockID,
                 STK.Code AS StockCode, STK.Description_1,
                 VDLN.dEffDate, VDLN.dExpDate,
-                VDLN.fQuantity, VDLN.fPriceDisc
-                ,CASE WHEN cEnterInclExcl = 'E' THEN  fPriceDisc
-                 ELSE FLOOR(100.0/(100+TaxRate)*fPriceDisc*100)/100.0 END fPriceDiscExcl
-                ,CASE WHEN cEnterInclExcl = 'E' THEN  FLOOR((100+TaxRate)/100.0*fPriceDisc*100)/100.0
-                 ELSE fPriceDisc  END fPriceDiscIncl
+                VDLVL.fQuantity, VDLVL.fPriceDisc
+                ,CASE WHEN VDLN.cEnterInclExcl = 'E' THEN  VDLVL.fPriceDisc
+                 ELSE FLOOR(100.0/(100+TaxRate)*VDLVL.fPriceDisc*100000 + 0.0001)/100000.0 END fPriceDiscExcl
+                ,CASE WHEN VDLN.cEnterInclExcl = 'E' THEN  FLOOR((100+TaxRate)/100.0*VDLVL.fPriceDisc*100000 + 0.0001)/100000.0
+                 ELSE VDLVL.fPriceDisc  END fPriceDiscIncl
          FROM   [BA_00_LPD_CON].dbo._etblVDAR VD
-         JOIN   ( SELECT VDLN.IDVDLn, VDLN.iVDID,
-                         VDLN.iStockID,
-                         VDLN.dEffDate, VDLN.dExpDate,
-                         VDLVL.fQuantity, VDLVL.fPriceDisc, VDLN.cEnterInclExcl
-                  FROM   [BA_00_LPD_CON].dbo._etblVDLnAR    VDLN
-                  JOIN   [BA_00_LPD_CON].dbo._etblVDLnLvlAR VDLVL
-                         ON VDLVL.iVDLnID = VDLN.IDVDLn ) VDLN
-                ON VDLN.iVDID = VD.IDVD
+         JOIN   [BA_00_LPD_CON].dbo._etblVDLnAR    VDLN  ON VDLN.iVDID = VD.IDVD
+         JOIN   [BA_00_LPD_CON].dbo._etblVDLnLvlAR VDLVL ON VDLVL.iVDLnID = VDLN.IDVDLn
          JOIN   [BA_00_LPD_CON].dbo.StkItem STK  ON STK.StockLink = VDLN.iStockID
-         JOIN   ( SELECT * FROM [BA_00_LPD_CON].dbo._etblStockDetails WHERE WhseID < 1 ) DET
-                ON DET.StockID = STK.StockLink
+         JOIN   [BA_00_LPD_CON].dbo._etblStockDetails DET ON DET.StockID = STK.StockLink AND DET.WhseID < 1
          JOIN   [BA_00_LPD_CON].dbo.TaxRate TAX  ON TAX.idTaxRate = DET.TTInvID
-         -- Date filter moved to _fn_SOCustomerPriceAsOf(@asOf).
+         -- A contract ON HOLD gives no deals (Evolution's "Contract On Hold").
+         WHERE  VD.bOnHold = 0 AND VD.iARAPID > 0
        ) VD ON VD.iARAPID = CL.DCLink
 
 UNION ALL
@@ -95,44 +106,38 @@ UNION ALL
 SELECT 'Group Deal' AS DealType,
        CL.Account, CL.DCLink, CL.Name,
        GRP.Code AS CustGroup,
-       VD.iStockID,
+       VD.iStockID, VD.IDVDLn AS iVDLnID, VD.IDVD AS iVDID,
        VD.StockCode, VD.Description_1,
        VD.dEffDate, VD.dExpDate,
        VD.fQuantity, VD.fPriceDiscExcl, VD.fPriceDiscIncl
 FROM   [BA_00_LPD_CON].dbo.Client CL
-JOIN   ( SELECT IdCliClass, Code, Description FROM [BA_00_LPD_CON].dbo.Cliclass ) GRP
-       ON GRP.IdCliClass = CL.iClassID
-JOIN   ( SELECT VD.IDVD, VD.iGroupID,
-                VDLN.iStockID,
+LEFT JOIN [BA_00_LPD_CON].dbo.Cliclass GRP ON GRP.IdCliClass = CL.iClassID
+JOIN   ( SELECT VD.IDVD, VD.iARAPID, VD.iGroupID,
+                VDLN.IDVDLn, VDLN.iStockID,
                 STK.Code AS StockCode, STK.Description_1,
                 VDLN.dEffDate, VDLN.dExpDate,
-                VDLN.fQuantity, VDLN.fPriceDisc
-                ,CASE WHEN cEnterInclExcl = 'E' THEN  fPriceDisc
-                 ELSE FLOOR(100.0/(100+TaxRate)*fPriceDisc*100)/100.0 END fPriceDiscExcl
-                ,CASE WHEN cEnterInclExcl = 'E' THEN  FLOOR((100+TaxRate)/100.0*fPriceDisc*100)/100.0
-                 ELSE fPriceDisc  END fPriceDiscIncl
+                VDLVL.fQuantity, VDLVL.fPriceDisc
+                ,CASE WHEN VDLN.cEnterInclExcl = 'E' THEN  VDLVL.fPriceDisc
+                 ELSE FLOOR(100.0/(100+TaxRate)*VDLVL.fPriceDisc*100000 + 0.0001)/100000.0 END fPriceDiscExcl
+                ,CASE WHEN VDLN.cEnterInclExcl = 'E' THEN  FLOOR((100+TaxRate)/100.0*VDLVL.fPriceDisc*100000 + 0.0001)/100000.0
+                 ELSE VDLVL.fPriceDisc  END fPriceDiscIncl
          FROM   [BA_00_LPD_CON].dbo._etblVDAR VD
-         JOIN   ( SELECT VDLN.IDVDLn, VDLN.iVDID,
-                         VDLN.iStockID,
-                         VDLN.dEffDate, VDLN.dExpDate,
-                         VDLVL.fQuantity, VDLVL.fPriceDisc, VDLN.cEnterInclExcl
-                  FROM   [BA_00_LPD_CON].dbo._etblVDLnAR    VDLN
-                  JOIN   [BA_00_LPD_CON].dbo._etblVDLnLvlAR VDLVL
-                         ON VDLVL.iVDLnID = VDLN.IDVDLn ) VDLN
-                ON VDLN.iVDID = VD.IDVD
+         JOIN   [BA_00_LPD_CON].dbo._etblVDLnAR    VDLN  ON VDLN.iVDID = VD.IDVD
+         JOIN   [BA_00_LPD_CON].dbo._etblVDLnLvlAR VDLVL ON VDLVL.iVDLnID = VDLN.IDVDLn
          JOIN   [BA_00_LPD_CON].dbo.StkItem STK  ON STK.StockLink = VDLN.iStockID
-         JOIN   ( SELECT * FROM [BA_00_LPD_CON].dbo._etblStockDetails WHERE WhseID < 1 ) DET
-                ON DET.StockID = STK.StockLink
+         JOIN   [BA_00_LPD_CON].dbo._etblStockDetails DET ON DET.StockID = STK.StockLink AND DET.WhseID < 1
          JOIN   [BA_00_LPD_CON].dbo.TaxRate TAX  ON TAX.idTaxRate = DET.TTInvID
-         -- Date filter moved to _fn_SOCustomerPriceAsOf(@asOf).
+         -- A contract ON HOLD gives no deals (Evolution's "Contract On Hold").
+         WHERE  VD.bOnHold = 0 AND ISNULL(VD.iARAPID, 0) = 0 AND VD.iGroupID > 0
        ) VD ON VD.iGroupID = CL.iClassID;
 GO
 
 -- =============================================================================
 -- 2. _vw_SOAgentDefaultWhse  (telesales agent -> default DC warehouse)
 --     Filters to the two valid DCs (48 = 01.HOF_POL, 49 = 01.HOF_MAK) and
---     only active agents. Who may change it: services/dc_warehouse.py
---     (AGENT fixed, set by an ADMIN; SUPERVISOR / ADMIN switch themselves).
+--     only active agents. NO LONGER USED by the app (2026-11-17): the user's
+--     warehouse is kept in _tb_SOAppUsers.iDefWhseID and Evolution's agent
+--     record is never written. Kept for ad-hoc queries.
 -- =============================================================================
 CREATE OR ALTER VIEW dbo._vw_SOAgentDefaultWhse AS
 SELECT
@@ -344,8 +349,612 @@ GROUP BY CL.ulARRoute, CL.DCLink, CL.Account, NUM.DeliveryDate;
 GO
 
 -- =============================================================================
+-- 5a. PRICING MODULE — scheduled price-list changes (2026-11-15)
+--
+--   Replaces the Excel template -> zzPriceUpdates -> 01:00 job flow. Price
+--   changes are captured in the app (Pricing tab) as BATCHES: one effective
+--   date, one or more price lists side by side, a unit or pack price per
+--   item. Nothing is deleted when applied — the batch, every change and
+--   every warehouse row it updated stay here as the price history.
+--
+--   _tb_SOPriceBatch         one batch (effective date, status, who / when)
+--   _tb_SOPriceBatchList     the price lists in a batch, in column order
+--   _tb_SOPriceChange        one item x price list: what was typed (unit or
+--                            pack), the unit incl it gives (5 dp, rounded
+--                            down), the price it replaced, how it applied
+--   _tb_SOPriceApplyLog      one row per Evolution warehouse row updated
+--                            (replaces zzPriceUpdatesLog)
+--   _tb_SOPriceScheduledUse  order lines charged a scheduled price before
+--                            Evolution had it
+--
+--   Batch status: DRAFT -> SCHEDULED -> APPLIED, or CANCELLED.
+--   A SCHEDULED change is charged by the app from its effective date (by
+--   DELIVERY date — _fn_SOCustomerPriceAsOf below) even before Evolution
+--   is updated; _sp_SOApplyScheduledPrices then writes it to Evolution.
+-- =============================================================================
+IF OBJECT_ID('[SOAssistant].dbo._tb_SOPriceBatch', 'U') IS NULL
+BEGIN
+    CREATE TABLE [SOAssistant].dbo._tb_SOPriceBatch (
+        idBatch         INT IDENTITY(1,1) NOT NULL,
+        cDescription    NVARCHAR(200)  NULL,
+        dEffectiveDate  DATE           NOT NULL,
+        cStatus         VARCHAR(12)    NOT NULL
+                        CONSTRAINT DF__tb_SOPriceBatch_Status DEFAULT ('DRAFT'),
+        -- How prices were produced when not typed one by one, e.g.
+        -- "+6.5% on all lines (pack price, rounded down to the cent)".
+        cAdjustNote     NVARCHAR(400)  NULL,
+        cCreatedBy      VARCHAR(50)    NOT NULL,
+        dtCreatedAt     DATETIME2(0)   NOT NULL
+                        CONSTRAINT DF__tb_SOPriceBatch_Created DEFAULT (SYSDATETIME()),
+        cUpdatedBy      VARCHAR(50)    NULL,
+        dtUpdatedAt     DATETIME2(0)   NULL,
+        cScheduledBy    VARCHAR(50)    NULL,
+        dtScheduledAt   DATETIME2(0)   NULL,
+        cAppliedBy      VARCHAR(50)    NULL,   -- 'SQL Agent' / 'app start-up' / a username
+        dtAppliedAt     DATETIME2(0)   NULL,
+        cCancelledBy    VARCHAR(50)    NULL,
+        dtCancelledAt   DATETIME2(0)   NULL,
+        CONSTRAINT PK__tb_SOPriceBatch PRIMARY KEY CLUSTERED (idBatch),
+        CONSTRAINT CK__tb_SOPriceBatch_Status
+            CHECK (cStatus IN ('DRAFT', 'SCHEDULED', 'APPLIED', 'CANCELLED'))
+    );
+    CREATE INDEX IX__tb_SOPriceBatch_Status
+        ON [SOAssistant].dbo._tb_SOPriceBatch (cStatus, dEffectiveDate);
+END;
+GO
+
+IF OBJECT_ID('[SOAssistant].dbo._tb_SOPriceBatchList', 'U') IS NULL
+BEGIN
+    CREATE TABLE [SOAssistant].dbo._tb_SOPriceBatchList (
+        idBatch         INT          NOT NULL,
+        iPriceListID    INT          NOT NULL,   -- _etblPriceListName.IDPriceListName
+        cPriceListName  VARCHAR(50)  NOT NULL,   -- name when added (display / log)
+        iSortOrder      INT          NOT NULL,
+        CONSTRAINT PK__tb_SOPriceBatchList PRIMARY KEY CLUSTERED (idBatch, iPriceListID),
+        CONSTRAINT FK__tb_SOPriceBatchList_Batch FOREIGN KEY (idBatch)
+            REFERENCES [SOAssistant].dbo._tb_SOPriceBatch (idBatch) ON DELETE CASCADE
+    );
+END;
+GO
+
+IF OBJECT_ID('[SOAssistant].dbo._tb_SOPriceChange', 'U') IS NULL
+BEGIN
+    CREATE TABLE [SOAssistant].dbo._tb_SOPriceChange (
+        idChange        INT IDENTITY(1,1) NOT NULL,
+        idBatch         INT            NOT NULL,
+        iPriceListID    INT            NOT NULL,
+        iStockID        INT            NOT NULL,   -- StkItem.StockLink
+        cStockCode      VARCHAR(20)    NOT NULL,   -- code when captured (display)
+        -- What the user typed: 'U' = unit price incl, 'P' = pack price incl.
+        cEnteredAs      CHAR(1)        NOT NULL,
+        fEnteredPrice   DECIMAL(19, 5) NOT NULL,
+        fPackSize       DECIMAL(19, 4) NOT NULL,   -- StkItem.ulIIPerCrate used to convert
+        -- The unit price incl written to Evolution: the unit price typed, or
+        -- ROUNDDOWN(pack / pack size, 5) — the Excel template's formula.
+        fNewPriceIncl   DECIMAL(19, 5) NOT NULL,
+        -- Excl at the item's own VAT rate, 5 dp rounded down. Used by the app
+        -- while the change waits for Evolution; the apply procedure works out
+        -- each warehouse row's excl itself (same formula, that row's VAT).
+        fNewPriceExcl   DECIMAL(19, 5) NOT NULL,
+        fTaxRate        DECIMAL(9, 4)  NOT NULL,
+        -- The 01.HOF_MAK price when the change was saved (the screen's
+        -- "current"). The apply log records every warehouse's own.
+        fOldPriceIncl   DECIMAL(19, 5) NULL,
+        fOldPriceExcl   DECIMAL(19, 5) NULL,
+        -- Set when the price came from a % change (on the line or the batch).
+        fAdjustPct      DECIMAL(9, 4)  NULL,
+        -- Apply outcome: APPLIED (iRowsUpdated warehouse rows), NO_ROWS (no
+        -- row on this list in any warehouse the item is stocked in — create
+        -- it in Evolution), SUPERSEDED (a later change for the same item +
+        -- list was due at the same time and won).
+        dtAppliedAt     DATETIME2(0)   NULL,
+        cApplyResult    VARCHAR(12)    NULL,
+        iRowsUpdated    INT            NULL,
+        cApplyNote      NVARCHAR(200)  NULL,
+        CONSTRAINT PK__tb_SOPriceChange PRIMARY KEY CLUSTERED (idChange),
+        CONSTRAINT FK__tb_SOPriceChange_Batch FOREIGN KEY (idBatch)
+            REFERENCES [SOAssistant].dbo._tb_SOPriceBatch (idBatch) ON DELETE CASCADE,
+        CONSTRAINT UQ__tb_SOPriceChange UNIQUE (idBatch, iPriceListID, iStockID),
+        CONSTRAINT CK__tb_SOPriceChange_EnteredAs CHECK (cEnteredAs IN ('U', 'P')),
+        CONSTRAINT CK__tb_SOPriceChange_Price CHECK (fNewPriceIncl > 0)
+    );
+    -- The price resolver's lookup (hot path: every customer / item pick):
+    -- only changes not yet in Evolution, keyed like _etblPriceListPrices.
+    CREATE INDEX IX__tb_SOPriceChange_Pending
+        ON [SOAssistant].dbo._tb_SOPriceChange (iPriceListID, iStockID)
+        INCLUDE (idBatch, fNewPriceExcl, fNewPriceIncl)
+        WHERE dtAppliedAt IS NULL;
+END;
+GO
+
+IF OBJECT_ID('[SOAssistant].dbo._tb_SOPriceApplyLog', 'U') IS NULL
+BEGIN
+    CREATE TABLE [SOAssistant].dbo._tb_SOPriceApplyLog (
+        idLog           BIGINT IDENTITY(1,1) NOT NULL,
+        idChange        INT          NOT NULL,
+        idBatch         INT          NOT NULL,
+        cStockCode      VARCHAR(20)  NOT NULL,
+        cPriceListName  VARCHAR(50)  NOT NULL,
+        cWhseCode       VARCHAR(20)  NOT NULL,     -- 'All' for warehouse 0
+        fOldPriceExcl   FLOAT        NULL,         -- read BEFORE the update
+        fOldPriceIncl   FLOAT        NULL,
+        fNewPriceExcl   FLOAT        NOT NULL,     -- exactly what was written
+        fNewPriceIncl   FLOAT        NOT NULL,
+        dEffectiveDate  DATE         NOT NULL,
+        dtAppliedAt     DATETIME2(0) NOT NULL,
+        cAppliedBy      VARCHAR(50)  NOT NULL,
+        CONSTRAINT PK__tb_SOPriceApplyLog PRIMARY KEY CLUSTERED (idLog)
+    );
+    CREATE INDEX IX__tb_SOPriceApplyLog_Change
+        ON [SOAssistant].dbo._tb_SOPriceApplyLog (idChange);
+END;
+GO
+
+-- Order lines charged a scheduled price before Evolution had it (the
+-- order-line flag). Written by the app when the order saves.
+IF OBJECT_ID('[SOAssistant].dbo._tb_SOPriceScheduledUse', 'U') IS NULL
+BEGIN
+    CREATE TABLE [SOAssistant].dbo._tb_SOPriceScheduledUse (
+        idUse            INT IDENTITY(1,1) NOT NULL,
+        idChange         INT            NOT NULL,
+        idBatch          INT            NOT NULL,
+        cOrderNum        VARCHAR(50)    NOT NULL,
+        cCustomerAccount VARCHAR(50)    NOT NULL,
+        cStockCode       VARCHAR(20)    NOT NULL,
+        fQuantity        FLOAT          NOT NULL,
+        fPriceIncl       DECIMAL(19, 5) NOT NULL,   -- the scheduled price charged
+        dDeliveryDate    DATE           NULL,
+        cUsername        VARCHAR(50)    NOT NULL,
+        dtAt             DATETIME2(0)   NOT NULL
+                         CONSTRAINT DF__tb_SOPriceScheduledUse_At DEFAULT (SYSDATETIME()),
+        cWhseCode        VARCHAR(20)    NULL,       -- the order line's warehouse
+        fOldPriceIncl    DECIMAL(19, 5) NULL,       -- Evolution's price in that warehouse when saved
+        CONSTRAINT PK__tb_SOPriceScheduledUse PRIMARY KEY CLUSTERED (idUse)
+    );
+    CREATE INDEX IX__tb_SOPriceScheduledUse_Batch
+        ON [SOAssistant].dbo._tb_SOPriceScheduledUse (idBatch);
+    CREATE INDEX IX__tb_SOPriceScheduledUse_Order
+        ON [SOAssistant].dbo._tb_SOPriceScheduledUse (cOrderNum);
+END;
+GO
+-- Price Alerts: an invoiced line charged the wrong price, once a supervisor
+-- has dealt with it (credit note raised / closed). Snapshot of the line and
+-- the right price, so a later step can create the credit note from this app:
+-- cStatus 'CREDIT_PENDING' (app to create it) -> 'CREDITED' + iCreditNoteID.
+IF OBJECT_ID('[SOAssistant].dbo._tb_SOPriceInvoiceAlert', 'U') IS NULL
+BEGIN
+    CREATE TABLE [SOAssistant].dbo._tb_SOPriceInvoiceAlert (
+        idAlert          INT IDENTITY(1,1) NOT NULL,
+        iInvoiceLineID   INT            NOT NULL,   -- _btblInvoiceLines.idInvoiceLines
+        iInvoiceID       INT            NOT NULL,   -- InvNum.AutoIndex (the archived sales order)
+        cInvNumber       VARCHAR(50)    NOT NULL,
+        cOrderNum        VARCHAR(50)    NOT NULL,
+        iAccountID       INT            NOT NULL,
+        cAccount         VARCHAR(50)    NOT NULL,
+        iStockID         INT            NOT NULL,
+        cStockCode       VARCHAR(20)    NOT NULL,
+        iWarehouseID     INT            NOT NULL,
+        fQuantity        FLOAT          NOT NULL,   -- invoiced (processed) qty
+        fChargedIncl     DECIMAL(19, 5) NOT NULL,
+        fChargedExcl     DECIMAL(19, 5) NOT NULL,
+        fExpectedIncl    DECIMAL(19, 5) NOT NULL,
+        fExpectedExcl    DECIMAL(19, 5) NOT NULL,
+        fTaxRate         FLOAT          NOT NULL,
+        fDiffIncl        DECIMAL(19, 2) NOT NULL,   -- qty x (charged - expected): > 0 overcharged
+        idChange         INT            NULL,       -- the batch price it should have had
+        idBatch          INT            NULL,
+        cStatus          VARCHAR(20)    NOT NULL,   -- CREDITED / CLOSED / CREDIT_PENDING
+        cCreditNoteNo    VARCHAR(50)    NULL,
+        iCreditNoteID    INT            NULL,       -- set when this app creates the credit note
+        cNote            VARCHAR(400)   NULL,
+        cBy              VARCHAR(50)    NOT NULL,
+        dtAt             DATETIME2(0)   NOT NULL
+                         CONSTRAINT DF__tb_SOPriceInvoiceAlert_At DEFAULT (SYSDATETIME()),
+        CONSTRAINT PK__tb_SOPriceInvoiceAlert PRIMARY KEY CLUSTERED (idAlert),
+        CONSTRAINT UQ__tb_SOPriceInvoiceAlert_Line UNIQUE (iInvoiceLineID),
+        CONSTRAINT CK__tb_SOPriceInvoiceAlert_Status
+            CHECK (cStatus IN ('CREDITED', 'CLOSED', 'CREDIT_PENDING'))
+    );
+END;
+GO
+-- Added after the first build: the old price per order warehouse.
+IF COL_LENGTH('[SOAssistant].dbo._tb_SOPriceScheduledUse', 'cWhseCode') IS NULL
+    ALTER TABLE [SOAssistant].dbo._tb_SOPriceScheduledUse ADD cWhseCode VARCHAR(20) NULL;
+IF COL_LENGTH('[SOAssistant].dbo._tb_SOPriceScheduledUse', 'fOldPriceIncl') IS NULL
+    ALTER TABLE [SOAssistant].dbo._tb_SOPriceScheduledUse ADD fOldPriceIncl DECIMAL(19, 5) NULL;
+GO
+
+-- Approval (2026-11-17): a user with the "draft" right sends a batch for
+-- approval (SUBMITTED); a user with the "approve" right schedules it
+-- (may change prices first) or sends it back with a reason (-> DRAFT).
+IF EXISTS (
+    SELECT 1 FROM sys.check_constraints
+    WHERE name = 'CK__tb_SOPriceBatch_Status'
+      AND parent_object_id = OBJECT_ID('[SOAssistant].dbo._tb_SOPriceBatch')
+      AND OBJECT_DEFINITION(object_id) NOT LIKE '%SUBMITTED%'
+)
+BEGIN
+    ALTER TABLE [SOAssistant].dbo._tb_SOPriceBatch DROP CONSTRAINT CK__tb_SOPriceBatch_Status;
+    ALTER TABLE [SOAssistant].dbo._tb_SOPriceBatch ADD CONSTRAINT CK__tb_SOPriceBatch_Status
+        CHECK (cStatus IN ('DRAFT', 'SUBMITTED', 'SCHEDULED', 'APPLIED', 'CANCELLED'));
+END;
+GO
+
+-- The batch's history: SUBMITTED, WITHDRAWN, RETURNED (cNote = the reason),
+-- EDITED (prices changed while awaiting approval), APPROVED (scheduled),
+-- UNSCHEDULED, CANCELLED.
+IF OBJECT_ID('[SOAssistant].dbo._tb_SOPriceBatchEvent', 'U') IS NULL
+BEGIN
+    CREATE TABLE [SOAssistant].dbo._tb_SOPriceBatchEvent (
+        idEvent      INT IDENTITY(1,1) NOT NULL,
+        idBatch      INT            NOT NULL,
+        cEvent       VARCHAR(12)    NOT NULL,
+        cBy          VARCHAR(50)    NOT NULL,
+        dtAt         DATETIME2(0)   NOT NULL
+                     CONSTRAINT DF__tb_SOPriceBatchEvent_At DEFAULT (SYSDATETIME()),
+        cNote        NVARCHAR(400)  NULL,
+        CONSTRAINT PK__tb_SOPriceBatchEvent PRIMARY KEY CLUSTERED (idEvent),
+        CONSTRAINT FK__tb_SOPriceBatchEvent_Batch FOREIGN KEY (idBatch)
+            REFERENCES [SOAssistant].dbo._tb_SOPriceBatch (idBatch) ON DELETE CASCADE
+    );
+    CREATE INDEX IX__tb_SOPriceBatchEvent_Batch
+        ON [SOAssistant].dbo._tb_SOPriceBatchEvent (idBatch, idEvent);
+END;
+GO
+
+-- The prices as SENT for approval (replaced on every send), so lines the
+-- approver changed / added / removed show as "changed at approval, was X".
+IF OBJECT_ID('[SOAssistant].dbo._tb_SOPriceBatchSubmitted', 'U') IS NULL
+BEGIN
+    CREATE TABLE [SOAssistant].dbo._tb_SOPriceBatchSubmitted (
+        idBatch        INT            NOT NULL,
+        iPriceListID   INT            NOT NULL,
+        iStockID       INT            NOT NULL,
+        cStockCode     VARCHAR(20)    NOT NULL,
+        fNewPriceIncl  DECIMAL(19, 5) NOT NULL,
+        CONSTRAINT PK__tb_SOPriceBatchSubmitted PRIMARY KEY CLUSTERED (idBatch, iPriceListID, iStockID),
+        CONSTRAINT FK__tb_SOPriceBatchSubmitted_Batch FOREIGN KEY (idBatch)
+            REFERENCES [SOAssistant].dbo._tb_SOPriceBatch (idBatch) ON DELETE CASCADE
+    );
+END;
+GO
+
+-- =============================================================================
+-- 5b. VOLUME DISCOUNT CONTRACTS — deal loads (2026-11-17)
+--
+--   Customer / group / all-customer deals are loaded in the app as DEAL
+--   LOADS: one or more contracts (targets) x item lines, each line a unit or
+--   pack price (incl or excl) over an effective..expiry date range, or an
+--   END of an item's deals. Same approval as price batches (draft -> sent
+--   for approval -> approved, or sent back). APPROVING writes the load to
+--   Evolution's contract tables straight away (_etblVDAR / _etblVDLnAR /
+--   _etblVDLnLvlAR; Evolution honours the dates itself): a missing contract
+--   is created, deals of the same item that overlap the new dates are ended,
+--   moved, split or removed so only one deal per item applies on any day.
+--   Every row written is logged in _tb_SODealWriteLog (old + new values).
+--   Code: backend/services/deals.py.
+--
+--   _tb_SODealBatch          the load (default dates, incl/excl, status)
+--   _tb_SODealBatchTarget    the contracts it loads into: CUSTOMER (Client
+--                            DCLink), GROUP (CliClass IdCliClass), ALL (0)
+--   _tb_SODealChange         one item line: SET (price over dEffDate..
+--                            dExpDate) or END (no deal after dEffDate)
+--   _tb_SODealBatchEvent     history (as _tb_SOPriceBatchEvent)
+--   _tb_SODealBatchSubmitted the lines as sent for approval
+--   _tb_SODealWriteLog       every Evolution row added / changed / removed
+-- =============================================================================
+IF OBJECT_ID('[SOAssistant].dbo._tb_SODealBatch', 'U') IS NULL
+BEGIN
+    CREATE TABLE [SOAssistant].dbo._tb_SODealBatch (
+        idBatch        INT IDENTITY(1,1) NOT NULL,
+        cDescription   NVARCHAR(200)  NULL,
+        dEffDate       DATE           NOT NULL,   -- default for new lines
+        dExpDate       DATE           NOT NULL,
+        cInclExcl      CHAR(1)        NOT NULL CONSTRAINT DF__tb_SODealBatch_IE DEFAULT ('I'),
+        cStatus        VARCHAR(12)    NOT NULL CONSTRAINT DF__tb_SODealBatch_Status DEFAULT ('DRAFT'),
+        cAdjustNote    NVARCHAR(400)  NULL,
+        cCreatedBy     VARCHAR(50)    NOT NULL,
+        dtCreatedAt    DATETIME2(0)   NOT NULL CONSTRAINT DF__tb_SODealBatch_Created DEFAULT (SYSDATETIME()),
+        cUpdatedBy     VARCHAR(50)    NULL,
+        dtUpdatedAt    DATETIME2(0)   NULL,
+        cAppliedBy     VARCHAR(50)    NULL,
+        dtAppliedAt    DATETIME2(0)   NULL,
+        cCancelledBy   VARCHAR(50)    NULL,
+        dtCancelledAt  DATETIME2(0)   NULL,
+        CONSTRAINT PK__tb_SODealBatch PRIMARY KEY CLUSTERED (idBatch),
+        CONSTRAINT CK__tb_SODealBatch_Status CHECK (cStatus IN ('DRAFT', 'SUBMITTED', 'APPLIED', 'CANCELLED')),
+        CONSTRAINT CK__tb_SODealBatch_IE CHECK (cInclExcl IN ('I', 'E'))
+    );
+END;
+GO
+
+IF OBJECT_ID('[SOAssistant].dbo._tb_SODealBatchTarget', 'U') IS NULL
+BEGIN
+    CREATE TABLE [SOAssistant].dbo._tb_SODealBatchTarget (
+        idBatch      INT            NOT NULL,
+        cTargetType  VARCHAR(10)    NOT NULL,
+        iTargetID    INT            NOT NULL,   -- DCLink / IdCliClass / 0 (all)
+        cCode        VARCHAR(50)    NULL,
+        cName        NVARCHAR(100)  NULL,
+        iSortOrder   INT            NOT NULL,
+        CONSTRAINT PK__tb_SODealBatchTarget PRIMARY KEY CLUSTERED (idBatch, cTargetType, iTargetID),
+        CONSTRAINT FK__tb_SODealBatchTarget_Batch FOREIGN KEY (idBatch)
+            REFERENCES [SOAssistant].dbo._tb_SODealBatch (idBatch) ON DELETE CASCADE,
+        CONSTRAINT CK__tb_SODealBatchTarget_Type CHECK (cTargetType IN ('CUSTOMER', 'GROUP', 'ALL'))
+    );
+END;
+GO
+
+IF OBJECT_ID('[SOAssistant].dbo._tb_SODealChange', 'U') IS NULL
+BEGIN
+    CREATE TABLE [SOAssistant].dbo._tb_SODealChange (
+        idChange       INT IDENTITY(1,1) NOT NULL,
+        idBatch        INT            NOT NULL,
+        iStockID       INT            NOT NULL,
+        cStockCode     VARCHAR(20)    NOT NULL,
+        cAction        CHAR(3)        NOT NULL,   -- SET / END
+        dEffDate       DATE           NOT NULL,   -- SET: first day; END: last day valid
+        dExpDate       DATE           NULL,       -- SET: last day valid
+        cEnteredAs     CHAR(1)        NULL,       -- U unit / P pack
+        cInclExcl      CHAR(1)        NULL,       -- I / E
+        fEnteredPrice  DECIMAL(19, 5) NULL,
+        fPackSize      DECIMAL(19, 4) NULL,
+        -- The unit price written to Evolution (fPriceDisc), incl or excl as
+        -- cInclExcl: as typed, or ROUNDDOWN(pack / pack size, 5).
+        fUnitPrice     DECIMAL(19, 5) NULL,
+        fTaxRate       DECIMAL(9, 4)  NULL,
+        fAdjustPct     DECIMAL(9, 4)  NULL,       -- set when from "% off list"
+        CONSTRAINT PK__tb_SODealChange PRIMARY KEY CLUSTERED (idChange),
+        CONSTRAINT FK__tb_SODealChange_Batch FOREIGN KEY (idBatch)
+            REFERENCES [SOAssistant].dbo._tb_SODealBatch (idBatch) ON DELETE CASCADE,
+        CONSTRAINT UQ__tb_SODealChange UNIQUE (idBatch, iStockID, dEffDate),
+        CONSTRAINT CK__tb_SODealChange_Action CHECK (cAction IN ('SET', 'END')),
+        CONSTRAINT CK__tb_SODealChange_Set CHECK (cAction = 'END' OR
+            (dExpDate >= dEffDate AND fUnitPrice > 0 AND cEnteredAs IN ('U', 'P') AND cInclExcl IN ('I', 'E')))
+    );
+END;
+GO
+
+IF OBJECT_ID('[SOAssistant].dbo._tb_SODealBatchEvent', 'U') IS NULL
+BEGIN
+    CREATE TABLE [SOAssistant].dbo._tb_SODealBatchEvent (
+        idEvent  INT IDENTITY(1,1) NOT NULL,
+        idBatch  INT            NOT NULL,
+        cEvent   VARCHAR(12)    NOT NULL,   -- SUBMITTED / WITHDRAWN / RETURNED / EDITED / APPROVED / CANCELLED
+        cBy      VARCHAR(50)    NOT NULL,
+        dtAt     DATETIME2(0)   NOT NULL CONSTRAINT DF__tb_SODealBatchEvent_At DEFAULT (SYSDATETIME()),
+        cNote    NVARCHAR(400)  NULL,
+        CONSTRAINT PK__tb_SODealBatchEvent PRIMARY KEY CLUSTERED (idEvent),
+        CONSTRAINT FK__tb_SODealBatchEvent_Batch FOREIGN KEY (idBatch)
+            REFERENCES [SOAssistant].dbo._tb_SODealBatch (idBatch) ON DELETE CASCADE
+    );
+    CREATE INDEX IX__tb_SODealBatchEvent_Batch ON [SOAssistant].dbo._tb_SODealBatchEvent (idBatch, idEvent);
+END;
+GO
+
+IF OBJECT_ID('[SOAssistant].dbo._tb_SODealBatchSubmitted', 'U') IS NULL
+BEGIN
+    CREATE TABLE [SOAssistant].dbo._tb_SODealBatchSubmitted (
+        idBatch     INT            NOT NULL,
+        iStockID    INT            NOT NULL,
+        dEffDate    DATE           NOT NULL,
+        cStockCode  VARCHAR(20)    NOT NULL,
+        cAction     CHAR(3)        NOT NULL,
+        dExpDate    DATE           NULL,
+        fUnitPrice  DECIMAL(19, 5) NULL,
+        cInclExcl   CHAR(1)        NULL,
+        CONSTRAINT PK__tb_SODealBatchSubmitted PRIMARY KEY CLUSTERED (idBatch, iStockID, dEffDate),
+        CONSTRAINT FK__tb_SODealBatchSubmitted_Batch FOREIGN KEY (idBatch)
+            REFERENCES [SOAssistant].dbo._tb_SODealBatch (idBatch) ON DELETE CASCADE
+    );
+END;
+GO
+
+IF OBJECT_ID('[SOAssistant].dbo._tb_SODealWriteLog', 'U') IS NULL
+BEGIN
+    CREATE TABLE [SOAssistant].dbo._tb_SODealWriteLog (
+        idLog        BIGINT IDENTITY(1,1) NOT NULL,
+        idBatch      INT            NULL,       -- NULL: a contract header edit
+        idChange     INT            NULL,
+        cTargetType  VARCHAR(10)    NOT NULL,
+        iTargetID    INT            NOT NULL,
+        cTargetCode  VARCHAR(50)    NULL,
+        iContractID  INT            NOT NULL,   -- _etblVDAR.IDVD
+        -- CONTRACT_NEW / CONTRACT_EDIT / ADD / END / MOVE / SPLIT / DELETE
+        cAction      VARCHAR(14)    NOT NULL,
+        iVDLnID      INT            NULL,       -- _etblVDLnAR.IDVDLn
+        cStockCode   VARCHAR(20)    NULL,
+        dOldEff      DATE           NULL,
+        dOldExp      DATE           NULL,
+        dNewEff      DATE           NULL,
+        dNewExp      DATE           NULL,
+        fOldPrice    FLOAT          NULL,
+        fNewPrice    FLOAT          NULL,
+        cInclExcl    CHAR(1)        NULL,
+        cNote        NVARCHAR(400)  NULL,
+        cBy          VARCHAR(50)    NOT NULL,
+        dtAt         DATETIME2(0)   NOT NULL CONSTRAINT DF__tb_SODealWriteLog_At DEFAULT (SYSDATETIME()),
+        CONSTRAINT PK__tb_SODealWriteLog PRIMARY KEY CLUSTERED (idLog)
+    );
+    CREATE INDEX IX__tb_SODealWriteLog_Batch ON [SOAssistant].dbo._tb_SODealWriteLog (idBatch);
+    CREATE INDEX IX__tb_SODealWriteLog_Contract ON [SOAssistant].dbo._tb_SODealWriteLog (iContractID, idLog);
+END;
+GO
+
+-- Price Alerts -> Broken Price-List Rows -> Fix (2026-11-18): a row whose
+-- stored incl doesn't equal excl + VAT corrected straight in Evolution
+-- (keep the excl and correct the incl, or the reverse). Old + new kept here.
+IF OBJECT_ID('[SOAssistant].dbo._tb_SOPriceRowFixLog', 'U') IS NULL
+BEGIN
+    CREATE TABLE [SOAssistant].dbo._tb_SOPriceRowFixLog (
+        idFix           INT IDENTITY(1,1) NOT NULL,
+        iPriceListID    INT            NOT NULL,
+        iStockID        INT            NOT NULL,
+        iWarehouseID    INT            NOT NULL,
+        cPriceListName  VARCHAR(50)    NOT NULL,
+        cStockCode      VARCHAR(20)    NOT NULL,
+        cWhseCode       VARCHAR(20)    NOT NULL,
+        fOldExcl        FLOAT          NOT NULL,
+        fOldIncl        FLOAT          NOT NULL,
+        fNewExcl        FLOAT          NOT NULL,
+        fNewIncl        FLOAT          NOT NULL,
+        fTaxRate        FLOAT          NOT NULL,
+        cKeep           VARCHAR(4)     NOT NULL,   -- EXCL / INCL: the side kept
+        cBy             VARCHAR(50)    NOT NULL,
+        dtAt            DATETIME2(0)   NOT NULL CONSTRAINT DF__tb_SOPriceRowFixLog_At DEFAULT (SYSDATETIME()),
+        CONSTRAINT PK__tb_SOPriceRowFixLog PRIMARY KEY CLUSTERED (idFix)
+    );
+END;
+GO
+
+-- -----------------------------------------------------------------------------
+-- _sp_SOApplyScheduledPrices — writes every DUE scheduled change to Evolution.
+--
+-- The 01:00 price-update script (zzPriceUpdates), reading our tables. The
+-- UPDATE is the script's: same joins (a price row is updated only in the
+-- warehouses the item is stocked in, every warehouse of the list), same
+-- incl, excl worked out from that warehouse's VAT rate. Changes agreed
+-- 2026-11-15:
+--   1. The log is written BEFORE the update. The old script logged after
+--      it, so its "old price" columns always held the new price.
+--   2. Excl = incl less VAT, 5 decimals ROUNDED DOWN, and the log records
+--      exactly what was written (the old update FLOORed to the cent while
+--      its log ROUNDed: 18.88 written, 18.89 logged).
+--   3. Catch-up: every change effective TODAY OR EARLIER that hasn't been
+--      applied (was "= today", so a missed night was never applied). When
+--      one item + list has several due, only the latest effective (then
+--      latest scheduled) is written; the others are marked SUPERSEDED.
+--   4. Applied changes are marked, not deleted — they are the price history.
+--   Joins are on IDs (iStockID / iPriceListNameID) instead of code / name
+--   text: the same rows, without the cross-database collation problem.
+--
+-- Safe to run any time, as often as you like: what's applied is never
+-- applied again, and an app lock stops two runs overlapping. Run by:
+--   * the SQL Agent job, daily 00:05 (template at the bottom of this file)
+--   * the app on start-up (catches a missed night)
+--   * a supervisor's "Apply now" on the Pricing tab
+-- Returns one row: changes applied / no rows / superseded, rows updated.
+-- -----------------------------------------------------------------------------
+CREATE OR ALTER PROCEDURE dbo._sp_SOApplyScheduledPrices
+    @AppliedBy VARCHAR(50)
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+
+    DECLARE @today DATE = CAST(GETDATE() AS DATE);
+    DECLARE @now DATETIME2(0) = SYSDATETIME();
+
+    BEGIN TRANSACTION;
+
+    DECLARE @lock INT;
+    EXEC @lock = sp_getapplock @Resource = 'SOApplyScheduledPrices',
+                               @LockMode = 'Exclusive', @LockOwner = 'Transaction',
+                               @LockTimeout = 60000;
+    IF @lock < 0
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR('Another price update is running. Try again in a minute.', 16, 1);
+        RETURN;
+    END;
+
+    -- Due: scheduled, effective today or earlier, not yet applied.
+    CREATE TABLE #due (
+        idChange INT PRIMARY KEY, idBatch INT, iPriceListID INT, iStockID INT,
+        fNewPriceIncl DECIMAL(19, 5), dEffectiveDate DATE, rn INT
+    );
+    INSERT INTO #due (idChange, idBatch, iPriceListID, iStockID, fNewPriceIncl, dEffectiveDate, rn)
+    SELECT C.idChange, C.idBatch, C.iPriceListID, C.iStockID, C.fNewPriceIncl, B.dEffectiveDate,
+           ROW_NUMBER() OVER (PARTITION BY C.iPriceListID, C.iStockID
+                              ORDER BY B.dEffectiveDate DESC, B.dtScheduledAt DESC, C.idChange DESC)
+    FROM dbo._tb_SOPriceChange C
+    JOIN dbo._tb_SOPriceBatch B ON B.idBatch = C.idBatch
+    WHERE B.cStatus = 'SCHEDULED'
+      AND B.dEffectiveDate <= @today
+      AND C.dtAppliedAt IS NULL;
+
+    -- Superseded: a later change for the same item + list wins.
+    UPDATE C
+    SET dtAppliedAt = @now, cApplyResult = 'SUPERSEDED', iRowsUpdated = 0,
+        cApplyNote = LEFT(CONCAT('Replaced by batch ', W.idBatch, ' (effective ',
+                                 CONVERT(VARCHAR(10), W.dEffectiveDate, 23), ')'), 200)
+    FROM dbo._tb_SOPriceChange C
+    JOIN #due D ON D.idChange = C.idChange AND D.rn > 1
+    JOIN #due W ON W.iPriceListID = D.iPriceListID AND W.iStockID = D.iStockID AND W.rn = 1;
+    DECLARE @superseded INT = @@ROWCOUNT;
+
+    DELETE FROM #due WHERE rn > 1;
+
+    -- 1. Log FIRST — the old price is still in the table.
+    CREATE TABLE #logged (idChange INT NOT NULL);
+    INSERT INTO dbo._tb_SOPriceApplyLog
+        (idChange, idBatch, cStockCode, cPriceListName, cWhseCode,
+         fOldPriceExcl, fOldPriceIncl, fNewPriceExcl, fNewPriceIncl,
+         dEffectiveDate, dtAppliedAt, cAppliedBy)
+    OUTPUT inserted.idChange INTO #logged (idChange)
+    SELECT D.idChange, D.idBatch, STK.Code, PRNAM.cName, ISNULL(WH.Code, 'All'),
+           PRIC.fExclPrice, PRIC.fInclPrice,
+           FLOOR((100 / (100 + TAX.TaxRate)) * D.fNewPriceIncl * 100000 + 0.0001) / 100000,
+           D.fNewPriceIncl,
+           D.dEffectiveDate, @now, @AppliedBy
+    FROM [BA_00_LPD_CON].dbo._etblPriceListPrices PRIC
+    JOIN [BA_00_LPD_CON].dbo.StkItem STK ON STK.StockLink = PRIC.iStockID
+    JOIN [BA_00_LPD_CON].dbo._etblStockDetails DET
+         ON DET.StockID = PRIC.iStockID AND DET.WhseID = PRIC.iWarehouseID
+    LEFT JOIN [BA_00_LPD_CON].dbo.WhseMst WH ON WH.WhseLink = PRIC.iWarehouseID
+    JOIN [BA_00_LPD_CON].dbo.TaxRate TAX ON TAX.idTaxRate = DET.TTInvID
+    JOIN [BA_00_LPD_CON].dbo._etblPriceListName PRNAM ON PRNAM.IDPriceListName = PRIC.iPriceListNameID
+    JOIN #due D ON D.iStockID = PRIC.iStockID AND D.iPriceListID = PRIC.iPriceListNameID;
+
+    -- 2. The update (the script's UPDATE; excl now 5 dp, rounded down).
+    UPDATE PRIC
+    SET fInclPrice = D.fNewPriceIncl,
+        fExclPrice = FLOOR((100 / (100 + TAX.TaxRate)) * D.fNewPriceIncl * 100000 + 0.0001) / 100000
+    FROM [BA_00_LPD_CON].dbo._etblPriceListPrices PRIC
+    JOIN [BA_00_LPD_CON].dbo.StkItem STK ON STK.StockLink = PRIC.iStockID
+    JOIN [BA_00_LPD_CON].dbo._etblStockDetails DET
+         ON DET.StockID = PRIC.iStockID AND DET.WhseID = PRIC.iWarehouseID
+    LEFT JOIN [BA_00_LPD_CON].dbo.WhseMst WH ON WH.WhseLink = PRIC.iWarehouseID
+    JOIN [BA_00_LPD_CON].dbo.TaxRate TAX ON TAX.idTaxRate = DET.TTInvID
+    JOIN [BA_00_LPD_CON].dbo._etblPriceListName PRNAM ON PRNAM.IDPriceListName = PRIC.iPriceListNameID
+    JOIN #due D ON D.iStockID = PRIC.iStockID AND D.iPriceListID = PRIC.iPriceListNameID;
+    DECLARE @rows INT = @@ROWCOUNT;
+
+    -- 3. Mark the changes (instead of deleting them).
+    UPDATE C
+    SET dtAppliedAt  = @now,
+        iRowsUpdated = ISNULL(L.n, 0),
+        cApplyResult = CASE WHEN ISNULL(L.n, 0) > 0 THEN 'APPLIED' ELSE 'NO_ROWS' END,
+        cApplyNote   = CASE WHEN ISNULL(L.n, 0) > 0 THEN NULL
+                            ELSE N'No row on this price list in any warehouse the item is stocked in. Create it in Evolution.' END
+    FROM dbo._tb_SOPriceChange C
+    JOIN #due D ON D.idChange = C.idChange
+    OUTER APPLY (SELECT COUNT(*) AS n FROM #logged G WHERE G.idChange = C.idChange) L;
+
+    -- 4. A scheduled batch with nothing left to apply is APPLIED.
+    UPDATE B
+    SET cStatus = 'APPLIED', dtAppliedAt = @now, cAppliedBy = @AppliedBy
+    FROM dbo._tb_SOPriceBatch B
+    WHERE B.cStatus = 'SCHEDULED'
+      AND B.dEffectiveDate <= @today
+      AND NOT EXISTS (SELECT 1 FROM dbo._tb_SOPriceChange C
+                      WHERE C.idBatch = B.idBatch AND C.dtAppliedAt IS NULL);
+
+    COMMIT TRANSACTION;
+
+    SELECT ChangesApplied    = (SELECT COUNT(DISTINCT idChange) FROM #logged),
+           ChangesNoRows     = (SELECT COUNT(*) FROM #due D
+                                WHERE NOT EXISTS (SELECT 1 FROM #logged G WHERE G.idChange = D.idChange)),
+           ChangesSuperseded = @superseded,
+           RowsUpdated       = @rows;
+END;
+GO
+
+-- =============================================================================
 -- 6. _fn_SOCustomerPriceAsOf(@asOf date)  (resolved price per customer × stock
---     — deal beats price list; Customer Deal beats Group Deal). The @asOf
+--     — deal beats price list; Customer Deal beats Group Deal; a scheduled
+--     price-list change (section 5a) beats the price list from its
+--     effective date). The @asOf
 --     parameter is the rep's session date — only deals whose effective window
 --     straddles that date count. Replaces the old _vw_SOCustomerPrice view
 --     (which hard-coded GETDATE() and so couldn't honour a future-dated
@@ -365,13 +974,35 @@ AS RETURN (
         PR.iStockID,
         PR.StockCode,
         PR.WhseCode,
-        ExclPrice   = COALESCE(VD.fPriceDiscExcl, PR.fExclPrice),
-        InclPrice   = COALESCE(VD.fPriceDiscIncl, PR.fInclPrice),
+        ExclPrice   = COALESCE(VD.fPriceDiscExcl, SP.fNewPriceExcl, PR.fExclPrice),
+        InclPrice   = COALESCE(VD.fPriceDiscIncl, SP.fNewPriceIncl, PR.fInclPrice),
         PriceSource = CASE WHEN VD.StockCode IS NOT NULL
-                           THEN VD.DealType ELSE 'Price List' END
+                           THEN VD.DealType ELSE 'Price List' END,
+        -- Set when the price list price is a SCHEDULED change (Pricing tab)
+        -- that Evolution doesn't have yet: the order line is flagged and
+        -- the order recorded in _tb_SOPriceScheduledUse. NULL for deals.
+        ScheduledChangeID = CASE WHEN VD.StockCode IS NULL THEN SP.idChange END,
+        ScheduledBatchID  = CASE WHEN VD.StockCode IS NULL THEN SP.idBatch END,
+        ScheduledFrom     = CASE WHEN VD.StockCode IS NULL THEN SP.dEffectiveDate END
     FROM [BA_00_LPD_CON].dbo.Client CL
     JOIN [SOAssistant].dbo._vw_SOPriceListPrices PR
           ON PR.iPriceListNameID = CL.iARPriceListNameID
+    -- A scheduled price-list change effective on or before the DELIVERY
+    -- date (@asOf) but not yet written to Evolution (that happens on the
+    -- effective date): an order captured on the 13th for delivery on the
+    -- 16th gets the price agreed from the 16th. Latest effective wins.
+    -- Tiny table, filtered index on (iPriceListID, iStockID).
+    OUTER APPLY (
+        SELECT TOP 1 C.idChange, C.idBatch, C.fNewPriceExcl, C.fNewPriceIncl, B.dEffectiveDate
+        FROM [SOAssistant].dbo._tb_SOPriceChange C
+        JOIN [SOAssistant].dbo._tb_SOPriceBatch B ON B.idBatch = C.idBatch
+        WHERE C.iPriceListID = PR.iPriceListNameID
+          AND C.iStockID     = PR.iStockID
+          AND C.dtAppliedAt IS NULL
+          AND B.cStatus = 'SCHEDULED'
+          AND B.dEffectiveDate <= @asOf
+        ORDER BY B.dEffectiveDate DESC, B.dtScheduledAt DESC, C.idChange DESC
+    ) SP
     OUTER APPLY (
         SELECT TOP 1 DealType, StockCode, fPriceDiscExcl, fPriceDiscIncl
         FROM [SOAssistant].dbo._vw_SOActiveDeals AD
@@ -383,7 +1014,11 @@ AS RETURN (
           -- convention and the rep's expectation.
           AND AD.dEffDate <= @asOf
           AND AD.dExpDate >= @asOf
-        ORDER BY CASE AD.DealType WHEN 'Customer Deal' THEN 1 ELSE 2 END
+        -- Customer deal before group deal; when two lines of one level
+        -- overlap (Evolution allows it), the one that started last wins,
+        -- then the newest line.
+        ORDER BY CASE AD.DealType WHEN 'Customer Deal' THEN 1 ELSE 2 END,
+                 AD.dEffDate DESC, AD.iVDLnID DESC
     ) VD
 );
 GO
@@ -1122,6 +1757,59 @@ BEGIN
 END;
 GO
 
+-- The user's warehouse (one of the DCs, WhseLink 48 / 49), kept HERE
+-- (2026-11-17). The app used to write it to Evolution's agent record
+-- (_rtblAgents.iDefWhseId); it no longer changes anyone's Evolution
+-- settings. Copied once from Evolution for existing users, then set on
+-- Users & Roles (admins / supervisors) or by a user who may switch their own.
+IF COL_LENGTH('[SOAssistant].dbo._tb_SOAppUsers', 'iDefWhseID') IS NULL
+    ALTER TABLE [SOAssistant].dbo._tb_SOAppUsers ADD iDefWhseID INT NULL;
+GO
+-- One-time copy (only users without one yet; reads Evolution, never writes).
+UPDATE U
+SET iDefWhseID = G.iDefWhseId
+FROM [SOAssistant].dbo._tb_SOAppUsers U
+JOIN [BA_00_LPD_CON].dbo._rtblAgents G ON G.idAgents = U.iAgentID
+WHERE U.iDefWhseID IS NULL
+  AND G.iDefWhseId IN (48, 49);
+GO
+
+-- -----------------------------------------------------------------------------
+-- Access rights (2026-11-17). What each user may see and do, by named RIGHT
+-- (backend auth.RIGHTS, frontend utils/permissions.ts). ADMIN always has
+-- every right. AGENT / SUPERVISOR: the role's defaults (built into the app,
+-- changed by an admin in _tb_SORoleRight), then the user's own changes
+-- (_tb_SOAppUserRight) on top. bAllow 1 = has it, 0 = taken away.
+-- -----------------------------------------------------------------------------
+IF OBJECT_ID('[SOAssistant].dbo._tb_SORoleRight', 'U') IS NULL
+BEGIN
+    CREATE TABLE [SOAssistant].dbo._tb_SORoleRight (
+        cRole        VARCHAR(16)  NOT NULL,
+        cRight       VARCHAR(40)  NOT NULL,
+        bAllow       BIT          NOT NULL,
+        cBy          VARCHAR(50)  NOT NULL,
+        dtAt         DATETIME2(0) NOT NULL
+                     CONSTRAINT DF__tb_SORoleRight_At DEFAULT (SYSDATETIME()),
+        CONSTRAINT PK__tb_SORoleRight PRIMARY KEY CLUSTERED (cRole, cRight),
+        CONSTRAINT CK__tb_SORoleRight_Role CHECK (cRole IN ('AGENT', 'SUPERVISOR'))
+    );
+END;
+GO
+
+IF OBJECT_ID('[SOAssistant].dbo._tb_SOAppUserRight', 'U') IS NULL
+BEGIN
+    CREATE TABLE [SOAssistant].dbo._tb_SOAppUserRight (
+        idAppUser    INT          NOT NULL,   -- _tb_SOAppUsers.idAppUser
+        cRight       VARCHAR(40)  NOT NULL,
+        bAllow       BIT          NOT NULL,
+        cBy          VARCHAR(50)  NOT NULL,
+        dtAt         DATETIME2(0) NOT NULL
+                     CONSTRAINT DF__tb_SOAppUserRight_At DEFAULT (SYSDATETIME()),
+        CONSTRAINT PK__tb_SOAppUserRight PRIMARY KEY CLUSTERED (idAppUser, cRight)
+    );
+END;
+GO
+
 -- -----------------------------------------------------------------------------
 -- _tb_SOCustomerItemMap  (Order Import: customer's item code -> our stock
 -- code). Written when a user manually resolves a line on an imported
@@ -1391,6 +2079,9 @@ BEGIN
         cCustomerAccount  VARCHAR(20)    NULL,
         cPONumber         VARCHAR(50)    NULL,
         cOrderNum         VARCHAR(50)    NULL,   -- last sales order created from it
+        -- The name as uploaded (as emailed). The app opens the PDF as
+        -- "<account> - PO <po> - <order>.pdf", built from the columns above
+        -- (store.document_display_name), falling back to this.
         cFileName         NVARCHAR(260)  NOT NULL,
         iSizeBytes        INT            NOT NULL,
         cSha256           CHAR(64)       NOT NULL,
@@ -1970,6 +2661,49 @@ EXEC sp_executesql @sql;
 -- Draft orders: saved, re-saved and deleted (incl. the 3-day purge).
 SET @sql = N'GRANT INSERT, UPDATE, DELETE ON OBJECT :: dbo._tb_SODraftOrder TO ' + QUOTENAME(@login) + N';';
 EXEC sp_executesql @sql;
+-- Pricing module (section 5a): batches are created, edited and deleted;
+-- the apply procedure is run by the app (start-up + "Apply now").
+SET @sql = N'GRANT INSERT, UPDATE, DELETE ON OBJECT :: dbo._tb_SOPriceBatch TO ' + QUOTENAME(@login) + N';';
+EXEC sp_executesql @sql;
+SET @sql = N'GRANT INSERT, UPDATE, DELETE ON OBJECT :: dbo._tb_SOPriceBatchList TO ' + QUOTENAME(@login) + N';';
+EXEC sp_executesql @sql;
+SET @sql = N'GRANT INSERT, UPDATE, DELETE ON OBJECT :: dbo._tb_SOPriceChange TO ' + QUOTENAME(@login) + N';';
+EXEC sp_executesql @sql;
+SET @sql = N'GRANT INSERT ON OBJECT :: dbo._tb_SOPriceApplyLog TO ' + QUOTENAME(@login) + N';';
+EXEC sp_executesql @sql;
+SET @sql = N'GRANT INSERT, DELETE ON OBJECT :: dbo._tb_SOPriceScheduledUse TO ' + QUOTENAME(@login) + N';';
+EXEC sp_executesql @sql;
+SET @sql = N'GRANT EXECUTE ON OBJECT :: dbo._sp_SOApplyScheduledPrices TO ' + QUOTENAME(@login) + N';';
+EXEC sp_executesql @sql;
+-- Price Alerts: invoiced lines marked credited / closed (and re-opened).
+SET @sql = N'GRANT INSERT, UPDATE, DELETE ON OBJECT :: dbo._tb_SOPriceInvoiceAlert TO ' + QUOTENAME(@login) + N';';
+EXEC sp_executesql @sql;
+-- Price batch approval: history + the prices as sent for approval.
+SET @sql = N'GRANT INSERT, DELETE ON OBJECT :: dbo._tb_SOPriceBatchEvent TO ' + QUOTENAME(@login) + N';';
+EXEC sp_executesql @sql;
+SET @sql = N'GRANT INSERT, DELETE ON OBJECT :: dbo._tb_SOPriceBatchSubmitted TO ' + QUOTENAME(@login) + N';';
+EXEC sp_executesql @sql;
+-- Broken price-list rows fixed from Price Alerts (log).
+SET @sql = N'GRANT INSERT ON OBJECT :: dbo._tb_SOPriceRowFixLog TO ' + QUOTENAME(@login) + N';';
+EXEC sp_executesql @sql;
+-- Volume discount contracts (section 5b): deal loads + the write log.
+SET @sql = N'GRANT INSERT, UPDATE, DELETE ON OBJECT :: dbo._tb_SODealBatch TO ' + QUOTENAME(@login) + N';';
+EXEC sp_executesql @sql;
+SET @sql = N'GRANT INSERT, UPDATE, DELETE ON OBJECT :: dbo._tb_SODealBatchTarget TO ' + QUOTENAME(@login) + N';';
+EXEC sp_executesql @sql;
+SET @sql = N'GRANT INSERT, UPDATE, DELETE ON OBJECT :: dbo._tb_SODealChange TO ' + QUOTENAME(@login) + N';';
+EXEC sp_executesql @sql;
+SET @sql = N'GRANT INSERT, DELETE ON OBJECT :: dbo._tb_SODealBatchEvent TO ' + QUOTENAME(@login) + N';';
+EXEC sp_executesql @sql;
+SET @sql = N'GRANT INSERT, DELETE ON OBJECT :: dbo._tb_SODealBatchSubmitted TO ' + QUOTENAME(@login) + N';';
+EXEC sp_executesql @sql;
+SET @sql = N'GRANT INSERT ON OBJECT :: dbo._tb_SODealWriteLog TO ' + QUOTENAME(@login) + N';';
+EXEC sp_executesql @sql;
+-- Access rights: role defaults + per-user changes (Users & Roles, admins).
+SET @sql = N'GRANT INSERT, UPDATE, DELETE ON OBJECT :: dbo._tb_SORoleRight TO ' + QUOTENAME(@login) + N';';
+EXEC sp_executesql @sql;
+SET @sql = N'GRANT INSERT, UPDATE, DELETE ON OBJECT :: dbo._tb_SOAppUserRight TO ' + QUOTENAME(@login) + N';';
+EXEC sp_executesql @sql;
 
 PRINT 'Granted SELECT + INSERT on [SOAssistant] to login ' + @login + '.';
 
@@ -1985,6 +2719,19 @@ EXEC sp_executesql @sql;
 -- when a PO shows it's wrong. That one column only; every change is
 -- logged in [SOAssistant].dbo._tb_SOPackSizeAudit.
 SET @sql = N'GRANT UPDATE (ulIIPerCrate) ON OBJECT :: dbo.StkItem TO ' + QUOTENAME(@login) + N';';
+EXEC sp_executesql @sql;
+-- Pricing module: _sp_SOApplyScheduledPrices (run by the app) writes the
+-- price list prices — fInclPrice / fExclPrice only.
+SET @sql = N'GRANT UPDATE (fInclPrice, fExclPrice) ON OBJECT :: dbo._etblPriceListPrices TO ' + QUOTENAME(@login) + N';';
+EXEC sp_executesql @sql;
+-- Volume discount contracts: approving a deal load writes Evolution's
+-- contract tables. ALTER is needed for SET IDENTITY_INSERT: head-office rows
+-- are numbered below the branch ID ranges (services/deals.py, next_id).
+SET @sql = N'GRANT INSERT, UPDATE, DELETE, ALTER ON OBJECT :: dbo._etblVDAR TO ' + QUOTENAME(@login) + N';';
+EXEC sp_executesql @sql;
+SET @sql = N'GRANT INSERT, UPDATE, DELETE, ALTER ON OBJECT :: dbo._etblVDLnAR TO ' + QUOTENAME(@login) + N';';
+EXEC sp_executesql @sql;
+SET @sql = N'GRANT INSERT, UPDATE, DELETE, ALTER ON OBJECT :: dbo._etblVDLnLvlAR TO ' + QUOTENAME(@login) + N';';
 EXEC sp_executesql @sql;
 USE [SOAssistant];
 PRINT 'Granted UPDATE on Client in [BA_00_LPD_CON] to login ' + @login + '.';
@@ -2157,6 +2904,56 @@ INSERT INTO [SOAssistant].dbo._tb_SOAppUsers
     (iAgentID, cRole, bActive, cCreatedBy)
 VALUES
     (445, 'ADMIN', 1, 'bootstrap');   -- <-- edit the id
+*/
+
+
+-- =============================================================================
+-- Pricing module — branch selling-price decimals = 5 (one-time, at go-live).
+--
+-- Evolution's Inventory Defaults screen shows each branch inheriting 5 from
+-- All Branches, but every branch keeps its OWN row in StDfTbl (still 2), and
+-- changing All Branches only updates row 0. The SDK saves an order using the
+-- BRANCH row (orders save in 01.HOF), so a 5-decimal price was rounded to the
+-- cent: 18.88525 -> 18.89, 12 units R226.68 instead of R226.62. Confirmed on
+-- the dev copy 2026-11-15: after this UPDATE, scripts/test_inclusive_order.py
+-- gave PASS. It's an Evolution settings table: get your Sage partner's OK.
+-- Highlight the block (without the /* */) and run it; safe to run again.
+-- =============================================================================
+/*
+SELECT StDfTbl_iBranchID, Decimals FROM [BA_00_LPD_CON].dbo.StDfTbl ORDER BY StDfTbl_iBranchID;  -- before
+
+UPDATE [BA_00_LPD_CON].dbo.StDfTbl
+SET Decimals = 5
+WHERE StDfTbl_iBranchID > 0
+  AND Decimals <> 5;
+
+SELECT StDfTbl_iBranchID, Decimals FROM [BA_00_LPD_CON].dbo.StDfTbl ORDER BY StDfTbl_iBranchID;  -- after: all 5
+*/
+
+
+-- =============================================================================
+-- Pricing module — SQL Agent job (one-time setup, replaces the 01:00
+-- zzPriceUpdates job). Runs _sp_SOApplyScheduledPrices daily at 00:05 so a
+-- price effective today is in Evolution before anyone works. The app also
+-- runs it on start-up and from "Apply now", so a missed night is caught up.
+-- After this job is live: DISABLE the old 01:00 price-update job (it reads
+-- zzPriceUpdates, which the app no longer fills).
+-- =============================================================================
+/*
+USE [msdb];
+EXEC dbo.sp_add_job        @job_name = N'SOAssistant - apply scheduled prices',
+                           @description = N'Writes due Pricing-tab price changes to Evolution (SOAssistant.dbo._sp_SOApplyScheduledPrices).';
+EXEC dbo.sp_add_jobstep    @job_name = N'SOAssistant - apply scheduled prices',
+                           @step_name = N'Apply', @subsystem = N'TSQL',
+                           @database_name = N'SOAssistant',
+                           @command = N'EXEC dbo._sp_SOApplyScheduledPrices @AppliedBy = ''SQL Agent'';',
+                           @retry_attempts = 3, @retry_interval = 5;   -- minutes
+EXEC dbo.sp_add_schedule   @schedule_name = N'Daily 00:05 (SOAssistant prices)',
+                           @freq_type = 4, @freq_interval = 1, @active_start_time = 000500;
+EXEC dbo.sp_attach_schedule @job_name = N'SOAssistant - apply scheduled prices',
+                            @schedule_name = N'Daily 00:05 (SOAssistant prices)';
+EXEC dbo.sp_add_jobserver  @job_name = N'SOAssistant - apply scheduled prices';
+USE [SOAssistant];
 */
 
 

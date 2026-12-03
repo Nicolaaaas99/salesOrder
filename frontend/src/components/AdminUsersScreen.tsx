@@ -1,17 +1,20 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { Warehouse } from "../api/types";
-import { shortWarehouse } from "../utils/warehouse";
-import { ArrowLeft, Loader2, Plus, Shield, UserCheck, UserX, XCircle } from "lucide-react";
-import { adminApi, type AdminUserRow, type UserPresence } from "../api/client";
+import { ArrowLeft, KeyRound, Loader2, Plus, Shield, UserCheck, UserX, XCircle } from "lucide-react";
+import { adminApi, type AccessSetup, type AdminUserRow, type UserPresence } from "../api/client";
+import { RoleDefaultsModal, UserAccessModal } from "./AccessModals";
 import type { AppUserRole } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
 /** Analytics → Users & Roles.
  *  ADMIN: every active Evolution agent with their role (if any); add,
- *  change role / warehouse, deactivate.
- *  SUPERVISOR: registered agents and supervisors only (no admins), and the
- *  only change they can make is an AGENT's warehouse.
+ *  change role / warehouse / access rights, deactivate; role defaults.
+ *  Others with the "users.view" right (supervisors by default): registered
+ *  agents and supervisors only (no admins), and the only change they can
+ *  make is an AGENT's warehouse.
+ *  Warehouses are kept in the app's own users table — Evolution's agent
+ *  record is never changed.
  *  Both see who is signed in right now (Status column, refreshed every
  *  60 s). The backend enforces all of this independently. */
 
@@ -104,6 +107,14 @@ export function AdminUsersScreen({ onBack }: Props = {}) {
     [rows, presence],
   );
 
+  // Access rights (admins): every right + each role's defaults.
+  const [access, setAccess] = useState<AccessSetup | null>(null);
+  const [accessFor, setAccessFor] = useState<AdminUserRow | null>(null);
+  const [roleDefaultsOpen, setRoleDefaultsOpen] = useState(false);
+  useEffect(() => {
+    if (isAdmin) adminApi.getAccess().then(setAccess).catch(() => setAccess(null));
+  }, [isAdmin]);
+
   // The DC warehouses an admin can assign (MAK / POL).
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   useEffect(() => {
@@ -166,8 +177,7 @@ export function AdminUsersScreen({ onBack }: Props = {}) {
     }
   };
 
-  // Default warehouse lives on the Evolution agent record. The only way an
-  // AGENT's warehouse changes (they can't change it themselves).
+  // The user's warehouse, kept in the app's own users table (not Evolution).
   const handleWarehouseChange = async (row: AdminUserRow, code: string) => {
     if (!row.app_user_id || !code || code === row.default_warehouse_code) return;
     markPending(row.agent_id, true);
@@ -221,6 +231,15 @@ export function AdminUsersScreen({ onBack }: Props = {}) {
             {onlineCount} online now
           </span>
           <div className="flex-1" />
+          {isAdmin && access && (
+            <button
+              onClick={() => setRoleDefaultsOpen(true)}
+              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-gray-700 bg-white border border-gray-300 rounded hover:bg-gray-50"
+              title="What every Agent / Supervisor can see and do"
+            >
+              <KeyRound className="w-3.5 h-3.5" /> Role defaults
+            </button>
+          )}
           <div className="inline-flex rounded border border-gray-300 overflow-hidden text-xs">
             {((isAdmin ? ["registered", "all", "unregistered", "inactive"] : ["registered", "inactive"]) as Filter[]).map((k, i) => (
               <button
@@ -273,10 +292,18 @@ export function AdminUsersScreen({ onBack }: Props = {}) {
                     <th className="text-left px-2 py-1.5 font-semibold whitespace-nowrap">Role</th>
                     <th
                       className="text-left px-2 py-1.5 font-semibold whitespace-nowrap"
-                      title="The warehouse their orders are captured from. Agents can't change their own; supervisors and admins can switch theirs in the top bar."
+                      title="The warehouse their orders are captured from (kept in this app, not Evolution). Users with 'Switch own warehouse' can change theirs in the top bar."
                     >
                       Warehouse
                     </th>
+                    {isAdmin && (
+                      <th
+                        className="text-left px-2 py-1.5 font-semibold whitespace-nowrap"
+                        title="What the user can see and do (the role's defaults + their own changes)"
+                      >
+                        Access
+                      </th>
+                    )}
                     <th className="text-left px-2 py-1.5 font-semibold whitespace-nowrap">Active</th>
                     <th className="text-left px-2 py-1.5 font-semibold whitespace-nowrap">Registered</th>
                     <th className="w-56"></th>
@@ -299,6 +326,8 @@ export function AdminUsersScreen({ onBack }: Props = {}) {
                       warehouses={warehouses}
                       onWarehouseChange={(code) => handleWarehouseChange(r, code)}
                       onActiveToggle={(active) => handleActiveToggle(r, active)}
+                      totalRights={access?.rights.length ?? 0}
+                      onAccess={access ? () => setAccessFor(r) : undefined}
                     />
                   ))}
                 </tbody>
@@ -307,6 +336,28 @@ export function AdminUsersScreen({ onBack }: Props = {}) {
           )}
         </div>
       </div>
+      {accessFor && access && (
+        <UserAccessModal
+          user={accessFor}
+          setup={access}
+          onClose={() => setAccessFor(null)}
+          onSaved={(updated) => {
+            setRows((prev) => prev?.map((r) => (r.agent_id === updated.agent_id ? updated : r)) ?? null);
+            setAccessFor(null);
+          }}
+        />
+      )}
+      {roleDefaultsOpen && access && (
+        <RoleDefaultsModal
+          setup={access}
+          onClose={() => setRoleDefaultsOpen(false)}
+          onSaved={(next) => {
+            setAccess(next);
+            setRoleDefaultsOpen(false);
+            refetch(); // everyone's rights follow the new defaults
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -325,6 +376,8 @@ function UserRow({
   warehouses,
   onWarehouseChange,
   onActiveToggle,
+  totalRights,
+  onAccess,
 }: {
   row: AdminUserRow;
   isSelf: boolean;
@@ -340,7 +393,11 @@ function UserRow({
   warehouses: Warehouse[];
   onWarehouseChange: (code: string) => void;
   onActiveToggle: (active: boolean) => void;
+  totalRights: number;
+  /** Admins only: open the user's access. */
+  onAccess?: () => void;
 }) {
+  const custom = Object.keys(row.right_overrides ?? {}).length;
   const registered = row.app_user_id != null;
   const active = row.is_active ?? false;
   const roleCellLocked = (isSelf && registered) || !isAdmin;
@@ -409,14 +466,34 @@ function UserRow({
               )}
             {warehouses.map((w) => (
               <option key={w.code} value={w.code}>
-                {shortWarehouse(w.code)} — {w.description}
+                {w.code}
               </option>
             ))}
           </select>
         ) : (
-          <span className="text-[11px] text-gray-400">{shortWarehouse(row.default_warehouse_code) || "—"}</span>
+          <span className="text-[11px] text-gray-400">{row.default_warehouse_code || "—"}</span>
         )}
       </td>
+      {isAdmin && (
+        <td className="px-2 py-1.5 whitespace-nowrap">
+          {!registered ? (
+            <span className="text-[11px] text-gray-400">—</span>
+          ) : row.role === "ADMIN" ? (
+            <span className="text-[11px] text-purple-700 font-semibold">Everything</span>
+          ) : (
+            <button
+              onClick={onAccess}
+              disabled={!onAccess || isPending}
+              className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded border border-gray-300 bg-white hover:bg-gray-50 disabled:opacity-60"
+              title="Change what this user can see and do"
+            >
+              <KeyRound className="w-3 h-3" />
+              {row.rights.length} of {totalRights || "?"}
+              {custom > 0 && <span className="text-violet-700 font-semibold">· {custom} custom</span>}
+            </button>
+          )}
+        </td>
+      )}
       <td className="px-2 py-1.5">
         {registered ? (
           <button

@@ -1,5 +1,5 @@
 from datetime import date
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal
 from typing import Dict, List, Optional
 
 from sqlalchemy import bindparam, text
@@ -9,7 +9,15 @@ import schemas
 
 # Orders are saved in tax-INCLUSIVE mode: the line's unit price is the incl
 # price and Evolution charges qty x incl exactly (verified on 26k inclusive
-# Evolution lines, 2026-11-09). The incl comes from the price resolver
+# Evolution lines, 2026-11-09).
+#
+# Unit prices carry 5 DECIMALS (the Evolution inventory default since
+# 2026-11-13): a price list loaded from a pack price (R188.85 / 10 =
+# 18.885) must be charged as 18.885, not rounded to 18.89 (10 x 18.89 =
+# R188.90, 5c over the agreed pack). Evolution charges an inclusive line
+# as ROUND(qty x 5-decimal unit incl, 2) — verified 2026-11-15 on 1,487 of
+# 1,515 inclusive lines with a 5-decimal price (the rest were purchase
+# orders). Only LINE totals are rounded to the cent. The incl comes from the price resolver
 # (price list's stored incl, or the deal's incl), which can differ from
 # excl + VAT by a cent — that cent is how Evolution itself charges in
 # inclusive mode, so we keep it.
@@ -24,16 +32,34 @@ INCL_TRUST_TOLERANCE = 0.02
 # Mirrored in frontend/src/components/LineItemsGrid.tsx (inclUnitPrice).
 
 
+PRICE_DECIMALS = 5
+_FIVE_DP = Decimal("0.00001")
+
+
 def cents(x: float) -> float:
-    """Round half-up to the cent (not banker's rounding), absorbing float noise."""
+    """Round half-up to the cent (not banker's rounding), absorbing float noise.
+    For money totals (line / order totals) — NOT unit prices (see price5)."""
     return float(Decimal(str(round(x, 6))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
+def price5(x: float) -> float:
+    """A unit price to 5 decimals, half-up, absorbing float noise. For prices
+    that already are 5-decimal values (stored price list / deal prices)."""
+    return float(Decimal(str(round(x, 8))).quantize(_FIVE_DP, rounding=ROUND_HALF_UP))
+
+
+def floor5(x: float) -> float:
+    """A DERIVED unit price (pack / pack size, excl + VAT, incl - VAT) to 5
+    decimals, rounded DOWN — never charge a fraction more than agreed. Float
+    noise is absorbed first so 28.9855 doesn't floor to 28.98549."""
+    return float(Decimal(str(round(x, 8))).quantize(_FIVE_DP, rounding=ROUND_FLOOR))
+
+
 def inclusive_unit_price(excl: float, incl: Optional[float], tax_rate: float) -> float:
-    """The incl unit price to save on an inclusive order line."""
-    computed = cents(excl * (1 + (tax_rate or 0) / 100))
+    """The incl unit price (5 decimals) to save on an inclusive order line."""
+    computed = floor5(excl * (1 + (tax_rate or 0) / 100))
     if incl is not None and incl > 0 and abs(incl - computed) <= INCL_TRUST_TOLERANCE + 1e-6:
-        return cents(incl)
+        return price5(incl)
     return computed
 
 
@@ -55,7 +81,7 @@ def price_list_row_broken(source: str, excl: float, incl: Optional[float],
     """
     if source != "Price List" or item_tax_rate is None or not excl:
         return False
-    expected = cents(excl * (1 + item_tax_rate / 100))
+    expected = floor5(excl * (1 + item_tax_rate / 100))
     return abs((incl or 0) - expected) > INCL_TRUST_TOLERANCE + 1e-6
 
 
@@ -94,6 +120,7 @@ def resolve_customer_prices(
     sql = text(
         """
         SELECT P.StockCode, P.WhseCode, P.ExclPrice, P.InclPrice, P.PriceSource,
+               P.ScheduledChangeID, P.ScheduledFrom,
                ItemTaxRate = TX.TaxRate
         FROM [SOAssistant].dbo._fn_SOCustomerPriceAsOf(:as_of) P
         -- Item's own VAT rate (master stock-details row, the same source the
@@ -127,6 +154,10 @@ def resolve_customer_prices(
         broken = price_list_row_broken(
             source, excl, incl, float(item_rate) if item_rate is not None else None
         )
+        sched = dict(
+            scheduled_change_id=r["ScheduledChangeID"],
+            scheduled_from=r["ScheduledFrom"],
+        )
 
         if normalized_whse:
             # Warehouse-scoped: take only rows for the preferred warehouse.
@@ -141,6 +172,7 @@ def resolve_customer_prices(
                     source=source,
                     is_fallback_warehouse=False,
                     price_list_broken=broken,
+                    **sched,
                 ),
             )
             continue
@@ -156,6 +188,7 @@ def resolve_customer_prices(
             source=source,
             is_fallback_warehouse=False,
             price_list_broken=broken,
+            **sched,
         )
 
     return preferred if normalized_whse else unscoped

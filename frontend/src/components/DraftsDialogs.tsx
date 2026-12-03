@@ -3,6 +3,7 @@ import { FileClock, Trash2 } from "lucide-react";
 import type { DraftSummary } from "../api/types";
 import { fmtCurrency } from "../utils/format";
 import { confirmDialog } from "./ConfirmDialog";
+import { backdropClose } from "../utils/backdrop";
 
 const SOURCE_LABEL: Record<DraftSummary["source"], string> = {
   ORDER_ASSISTANT: "Order Assistant",
@@ -55,7 +56,7 @@ export function DraftsModal({
 }) {
   const askDelete = async (d: DraftSummary) => {
     const ok = await confirmDialog({
-      title: "Delete this draft?",
+      title: "Delete This Draft?",
       message: (
         <>
           <strong>{d.customer_account}</strong>
@@ -72,14 +73,14 @@ export function DraftsModal({
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" {...backdropClose(onClose)}>
       <div
         className="modal text-left"
         style={{ maxWidth: 520, width: "100%" }}
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => e.key === "Escape" && onClose()}
       >
-        <h2 className="modal-title">My drafts</h2>
+        <h2 className="modal-title">My Drafts</h2>
         {error ? (
           <p className="text-sm text-red-600 mb-3">{error}</p>
         ) : drafts.length === 0 ? (
@@ -155,7 +156,7 @@ export function StaleDraftsPrompt({
         <div className="flex items-center gap-2 mb-1">
           <FileClock className="w-5 h-5 text-amber-600" />
           <h2 className="modal-title" style={{ margin: 0 }}>
-            Unfinished draft{drafts.length === 1 ? "" : "s"}
+            Unfinished Draft{drafts.length === 1 ? "" : "s"}
           </h2>
         </div>
         <p className="text-sm text-gray-700 mb-3">

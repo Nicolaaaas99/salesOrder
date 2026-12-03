@@ -4,7 +4,7 @@ import type { CustomerDetail } from "../api/types";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../api/client";
 import { confirmDialog } from "./ConfirmDialog";
-import { canChooseWarehouse, shortWarehouse } from "../utils/warehouse";
+import { canChooseWarehouse } from "../utils/warehouse";
 import { extractErrorMsg } from "../utils/format";
 
 /** Blocking pop-up shown when the customer's DC (customer card) is not the
@@ -26,7 +26,7 @@ export function WarehouseMismatchBanner({
   /** Clears the customer so another one can be picked. */
   onPickAnother?: () => void;
 }) {
-  const { defaultWarehouseCode, role, setDefaultWarehouseCode } = useAuth();
+  const { defaultWarehouseCode, rights, can, setDefaultWarehouseCode } = useAuth();
   const [switching, setSwitching] = useState(false);
   const [fixing, setFixing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -35,10 +35,13 @@ export function WarehouseMismatchBanner({
   if (!customer || !theirs || !defaultWarehouseCode) return null;
   if (theirs.toUpperCase() === defaultWarehouseCode.toUpperCase()) return null;
 
-  const canFix = canChooseWarehouse(role);
+  // Switch to the customer's DC: "warehouse.switch". Fix the customer's
+  // card: "analytics.csh.edit" (customer maintenance).
+  const canSwitch = canChooseWarehouse(rights);
+  const canFixCard = can("analytics.csh.edit");
   const busy = switching || fixing;
-  const ours = shortWarehouse(defaultWarehouseCode);
-  const custDc = shortWarehouse(theirs);
+  const ours = defaultWarehouseCode ?? "";
+  const custDc = theirs ?? "";
 
   async function switchNow() {
     setSwitching(true);
@@ -85,7 +88,7 @@ export function WarehouseMismatchBanner({
       <div className="bg-white rounded-lg shadow-xl w-full max-w-md overflow-hidden">
         <div className="px-4 py-3 border-b bg-amber-50 flex items-center gap-2">
           <AlertTriangle className="w-5 h-5 text-amber-600 flex-shrink-0" />
-          <h2 className="text-sm font-semibold text-gray-900">Wrong warehouse for this customer</h2>
+          <h2 className="text-sm font-semibold text-gray-900">Wrong Warehouse for This Customer</h2>
         </div>
         <div className="px-4 py-3 text-sm text-gray-700 space-y-2">
           <p>
@@ -93,9 +96,13 @@ export function WarehouseMismatchBanner({
             capturing from <strong>{ours}</strong>.
           </p>
           <p className="text-gray-600">
-            {canFix
+            {canSwitch && canFixCard
               ? `Switch to ${custDc}, or if the customer card is wrong, set the customer to ${ours}.`
-              : "Only a supervisor can fix this. Pick another customer, or ask a supervisor to capture this order."}
+              : canSwitch
+                ? `Switch to ${custDc}.`
+                : canFixCard
+                  ? `If the customer card is wrong, set the customer to ${ours}.`
+                  : "Only a supervisor can fix this. Pick another customer, or ask a supervisor to capture this order."}
           </p>
           {error && <p className="text-red-700 text-xs">{error}</p>}
         </div>
@@ -110,7 +117,7 @@ export function WarehouseMismatchBanner({
               Pick another customer
             </button>
           )}
-          {canFix && onCustomerUpdated && (
+          {canFixCard && onCustomerUpdated && (
             <button
               type="button"
               onClick={fixCard}
@@ -121,7 +128,7 @@ export function WarehouseMismatchBanner({
               {fixing ? "Updating…" : `Set customer to ${ours}`}
             </button>
           )}
-          {canFix && (
+          {canSwitch && (
             <button
               type="button"
               onClick={switchNow}

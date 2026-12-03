@@ -1,12 +1,15 @@
 """Which warehouse an order is captured from — the rules in one place.
 
 Everyone works out of one of the two distribution centres (WhseLink 48
-01.HOF_POL, 49 01.HOF_MAK). The person's default warehouse lives on their
-Evolution agent record (_rtblAgents.iDefWhseId) and every new order line
-uses it (pricing is scoped to it too).
+01.HOF_POL, 49 01.HOF_MAK). The person's warehouse is kept in OUR table
+(_tb_SOAppUsers.iDefWhseID, 2026-11-17) and every new order line uses it
+(pricing is scoped to it too). Evolution's agent record
+(_rtblAgents.iDefWhseId) is never written: the app doesn't change anyone's
+Evolution settings (it was copied from there once, for existing users).
 
-  AGENT              — fixed. Only an ADMIN sets it (Users & Roles).
-  SUPERVISOR / ADMIN — may switch themselves between the DCs at any time.
+  With the "warehouse.switch" right (supervisors by default, admins always):
+      may switch themselves between the DCs at any time.
+  Without it: fixed — set on Users & Roles (admins, or "users.view").
 
 A customer's own DC is the Dist Centre on their customer card
 (Client.ulARDistCentre). When it maps to the other DC than the one the
@@ -33,11 +36,49 @@ CUSTOMER_DC_WAREHOUSE = {
 # (the "fix this customer's DC" action). Same spelling as the cards.
 WAREHOUSE_DIST_CENTRE = {"01.HOF_POL": "Polokwane", "01.HOF_MAK": "Makhado"}
 
-ROLES_THAT_CHOOSE_WAREHOUSE = ("SUPERVISOR", "ADMIN")
+SWITCH_RIGHT = "warehouse.switch"
 
 
-def can_choose_own_warehouse(role: Optional[str]) -> bool:
-    return (role or "").upper() in ROLES_THAT_CHOOSE_WAREHOUSE
+def can_choose_own_warehouse(rights) -> bool:
+    return SWITCH_RIGHT in (rights or ())
+
+
+def user_warehouse(db: Session, username: str) -> Optional[str]:
+    """The user's warehouse code (01.HOF_MAK / 01.HOF_POL) from our users
+    table, or None when not set."""
+    name = (username or "").strip()
+    if not name:
+        return None
+    row = db.execute(
+        text(
+            """
+            SELECT TOP 1 W.Code
+            FROM [SOAssistant].dbo._tb_SOAppUsers U
+            JOIN [BA_00_LPD_CON].dbo._rtblAgents G ON G.idAgents = U.iAgentID
+            JOIN [BA_00_LPD_CON].dbo.WhseMst W ON W.WhseLink = U.iDefWhseID
+            WHERE LOWER(G.cAgentName) = LOWER(:name)
+              AND U.iDefWhseID IN (48, 49)
+            """
+        ),
+        {"name": name},
+    ).mappings().first()
+    code = row["Code"] if row else None
+    return code.strip() if isinstance(code, str) and code.strip() else None
+
+
+def set_user_warehouse(db: Session, app_user_id: int, code: str) -> str:
+    """Set a user's warehouse in OUR table (never Evolution). Returns the
+    code as stored. Raises 400 when it isn't one of the DCs. Commits."""
+    links = dc_warehouses(db)
+    c = (code or "").strip().upper()
+    if c not in links:
+        raise HTTPException(400, f"Pick one of the DC warehouses: {', '.join(sorted(links))}.")
+    db.execute(
+        text("UPDATE [SOAssistant].dbo._tb_SOAppUsers SET iDefWhseID = :w WHERE idAppUser = :id"),
+        {"w": links[c], "id": app_user_id},
+    )
+    db.commit()
+    return c
 
 
 def warehouse_for_dist_centre(dist_centre: Optional[str]) -> Optional[str]:
@@ -63,20 +104,20 @@ def _norm(code: Optional[str]) -> str:
 
 def check_order_line_warehouses(
     db: Session,
-    role: Optional[str],
+    can_switch: bool,
     default_warehouse: Optional[str],
     line_warehouses: Iterable[Optional[str]],
 ) -> None:
     """Server-side guard on a NEW order (the screens already set it right;
     this stops a stale or hand-crafted request). Raises 400.
 
-    AGENT: every line must be on their own default warehouse.
-    SUPERVISOR / ADMIN: every line must be on a DC warehouse.
+    can_switch False: every line must be on their own warehouse.
+    can_switch True ("warehouse.switch"): every line on a DC warehouse.
     Lines without a warehouse are left to Evolution's default."""
     codes: Set[str] = {_norm(w) for w in line_warehouses if _norm(w)}
     if not codes:
         return
-    if can_choose_own_warehouse(role):
+    if can_switch:
         allowed = set(dc_warehouses(db))
         bad = sorted(codes - allowed)
         if bad:

@@ -3,18 +3,15 @@ import { api } from "../api/client";
 import type { LineRow } from "../components/LineItemsGrid";
 import { useAuth } from "../context/AuthContext";
 import { resolvedPriceSource } from "./history";
+import { hasRight } from "./permissions";
 
-/** Who may switch their own warehouse (backend: services/dc_warehouse.py).
- *  An AGENT's warehouse is fixed and set by an admin on Users & Roles. */
-export function canChooseWarehouse(role: string | null | undefined): boolean {
-  return role === "SUPERVISOR" || role === "ADMIN";
+/** Who may switch their own warehouse: the "warehouse.switch" right
+ *  (backend: services/dc_warehouse.py). Everyone else's is set on Users &
+ *  Roles. Kept in the app's own users table — never Evolution. */
+export function canChooseWarehouse(rights: readonly string[] | null | undefined): boolean {
+  return hasRight(rights, "warehouse.switch");
 }
 
-/** "01.HOF_MAK" -> "MAK" for compact labels. */
-export function shortWarehouse(code: string | null | undefined): string {
-  const c = (code ?? "").trim();
-  return c.includes("_") ? c.slice(c.lastIndexOf("_") + 1) : c;
-}
 
 /** When a supervisor switches warehouse mid-order, move the order's lines
  *  that were on the old warehouse to the new one and re-price them there
@@ -25,8 +22,11 @@ export function useMoveLinesOnWarehouseSwitch(
   setLines: (updater: (prev: LineRow[]) => LineRow[]) => void,
   account: string | null | undefined,
   enabled: boolean,
+  /** The order's delivery date (prices follow it); defaults to the session date. */
+  priceDate?: string | null,
 ) {
-  const { defaultWarehouseCode, sessionDate } = useAuth();
+  const { defaultWarehouseCode, sessionDate: authSessionDate } = useAuth();
+  const sessionDate = priceDate || authSessionDate;
   const prev = useRef(defaultWarehouseCode);
   useEffect(() => {
     const from = prev.current;
@@ -58,6 +58,8 @@ export function useMoveLinesOnWarehouseSwitch(
               price_locked: excl > 0,
               is_fallback_warehouse: p?.is_fallback_warehouse ?? false,
               price_list_broken: p?.price_list_broken ?? false,
+              scheduled_change_id: p?.scheduled_change_id ?? null,
+              scheduled_from: p?.scheduled_from ?? null,
             };
           }),
         ),
@@ -68,7 +70,7 @@ export function useMoveLinesOnWarehouseSwitch(
         setLines((cur) =>
           cur.map((l) =>
             l.warehouse_code === from
-              ? { ...l, warehouse_code: to, unit_price: 0, unit_price_incl: 0, price_source: "None", price_locked: false }
+              ? { ...l, warehouse_code: to, unit_price: 0, unit_price_incl: 0, price_source: "None", price_locked: false, scheduled_change_id: null, scheduled_from: null }
               : l,
           ),
         ),
@@ -85,15 +87,15 @@ export function useMoveLinesOnWarehouseSwitch(
 export function dcMismatchMessage(
   customer: { name: string; dist_centre?: string; dc_warehouse_code?: string | null } | null | undefined,
   warehouse: string | null | undefined,
-  role: string | null | undefined,
+  rights: readonly string[] | null | undefined,
 ): string | null {
   const theirs = customer?.dc_warehouse_code;
   if (!customer || !theirs || !warehouse || theirs.toUpperCase() === warehouse.toUpperCase()) return null;
-  const how = canChooseWarehouse(role)
-    ? `Switch to ${shortWarehouse(theirs)}, or fix the customer's DC if their card is wrong`
+  const how = canChooseWarehouse(rights)
+    ? `Switch to ${theirs}, or fix the customer's DC if their card is wrong`
     : "Ask a supervisor to fix the customer's DC (or capture it for you)";
   return (
-    `${customer.name} is on DC ${customer.dist_centre ?? ""} (${shortWarehouse(theirs)}) but you're capturing ` +
-    `from ${shortWarehouse(warehouse)}. ${how} before placing the order.`
+    `${customer.name} is on DC ${customer.dist_centre ?? ""} (${theirs}) but you're capturing ` +
+    `from ${warehouse}. ${how} before placing the order.`
   );
 }

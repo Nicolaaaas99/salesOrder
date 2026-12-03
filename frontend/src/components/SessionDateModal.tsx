@@ -28,7 +28,7 @@ export function SessionDateModal() {
         <div className="flex items-center gap-2 mb-2">
           <CalendarDays className="w-5 h-5 text-blue-600" />
           <h1 className="text-base font-semibold text-gray-900">
-            Transaction session date
+            Transaction Session Date
           </h1>
         </div>
         <p className="text-xs text-gray-500 -mt-1 mb-1">

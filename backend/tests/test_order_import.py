@@ -112,7 +112,7 @@ def test_unknown_layout_rejected():
 
 CUSTOMER = {
     "account": "BOX07D", "name": "Boxer Bochum", "dclink": 123,
-    "store_code": "X105", "corp_group": "Boxer", "def_tax_type_id": 1,
+    "store_code": "X105", "corp_group": "Boxer", "def_tax_type_id": None,
 }
 
 
@@ -467,9 +467,25 @@ def test_inclusive_unit_price_rule():
     assert f(12.26, 14.09, 15) == 14.09      # FLOOR'd deal incl trusted
     assert f(10.08, 11.60, 15) == 11.60      # incl-captured deal
     assert f(10.07, 11.59, 0) == 10.07       # 0% VAT line: never charge the 15% incl
-    assert f(25.90, 25.90, 15) == 29.79      # incl clearly not for 15%: excl + VAT
-    assert f(12.26, None, 15) == 14.10       # no incl: excl + VAT, half-up
-    assert f(12.26, 0, 15) == 14.10
+    assert f(25.90, 25.90, 15) == 29.785     # incl clearly not for 15%: excl + VAT (5 dp)
+    assert f(12.26, None, 15) == 14.099      # no incl: excl + VAT, 5 dp
+    assert f(12.26, 0, 15) == 14.099
+    # 5-decimal list prices are charged as stored, never rounded to the cent
+    # (18.88525 x 10 = R188.85, the agreed pack; 18.89 would be R188.90).
+    assert f(16.42195, 18.88525, 15) == 18.88525
+    assert f(28.98550, 33.33333, 15) == 33.33333
+    # derived prices round DOWN at 5 dp: 9.31373 x 1.15 = 10.7107895
+    assert f(9.31373, None, 15) == 10.71078
+
+
+def test_price5_and_floor5():
+    from services.pricing import floor5, price5
+    assert floor5(188.85 / 10) == 18.885
+    assert floor5(400 / 12) == 33.33333
+    assert floor5(33.33333 / 1.15) == 28.98550     # float noise doesn't floor to 28.98549
+    assert floor5(142.84 / 12) == 11.90333
+    assert price5(18.885250000001) == 18.88525
+    assert price5(11.9) == 11.9
 
 
 def test_price_list_row_broken_rule():
@@ -562,6 +578,7 @@ def client(monkeypatch):
     main.app.dependency_overrides[get_db] = lambda: object()
     main.app.dependency_overrides[auth.get_current_user] = lambda: "tester"
     main.app.dependency_overrides[auth.get_current_user_role] = lambda: ROLE["role"]
+    main.app.dependency_overrides[auth.get_current_rights] = lambda: auth.effective_rights(ROLE["role"])
     monkeypatch.setattr(router_mod, "load_customer", lambda db, a: dict(CUSTOMER))
     monkeypatch.setattr(router_mod, "_default_warehouse_for", lambda db, u: "01.HOF_MAK")
     yield TestClient(main.app)
@@ -771,7 +788,7 @@ def evo_pnp(monkeypatch, pnp):
 
 
 PNP_CUSTOMER = {"account": "PNP046", "name": "PnP Lebo Mall", "dclink": 9,
-                "store_code": "NC46", "corp_group": "Pick n Pay", "def_tax_type_id": 1}
+                "store_code": "NC46", "corp_group": "Pick n Pay", "def_tax_type_id": None}
 
 
 def test_pnp_validates_and_can_create(evo_pnp, pnp):
@@ -798,7 +815,10 @@ def test_supervisor_po_price_is_rounded_down(evo_pnp, pnp):
     no = _line(_run(pnp, customer=PNP_CUSTOMER), "628").line_no
     r = _run(pnp, customer=PNP_CUSTOMER, overrides={no: 11.9033}, supervisor=True)
     choc = _line(r, "628")
-    assert choc.unit_incl == 11.90 and choc.price_choice == "PO"
+    # 5-decimal PO price charged as is: 12 x 11.9033 = 142.8396 -> R142.84,
+    # exactly the PO line (at 2 decimals it was 11.90 -> R142.80).
+    assert choc.unit_incl == 11.9033 and choc.price_choice == "PO"
+    assert choc.line_incl == pytest.approx(142.84)
 
 
 def test_supervisor_can_pick_ours_1c_above_a_fractional_po(evo_pnp, pnp):
@@ -925,7 +945,7 @@ def test_ok_bonus_qty_is_flagged():
 
 
 OK_CUSTOMER = {"account": "OKM005", "name": "OK EXPRESS BAKERS GARAGE - 2545", "dclink": 7505,
-               "store_code": "02545", "corp_group": "OK", "def_tax_type_id": 1}
+               "store_code": "02545", "corp_group": "OK", "def_tax_type_id": None}
 ZERO_RATED = {"019", "013", "005"}
 
 
@@ -996,7 +1016,7 @@ def test_ok_incl_from_the_items_vat(evo_ok, okdoc):
     _map_cases(evo_ok)
     r = _run(okdoc.model_copy(update={"order_no": "X1"}), customer=OK_CUSTOMER)
     banana = _line(r, "624")
-    assert banana.doc_unit_incl == 9.97 and banana.unit_incl == 9.97        # 8.67 ex + 15%
+    assert banana.doc_unit_incl == 9.9705 and banana.unit_incl == 9.97      # 8.67 ex + 15%, 5 dp
     goat = _line(r, "019")                                     # zero-rated
     assert goat.doc_unit_incl == pytest.approx(26.29) and goat.doc_vat_rate == 0
     case = _line(r, "L152")
@@ -1026,7 +1046,7 @@ def test_ok_excl_price_matching_ours_is_not_a_1c_overcharge(evo_ok, okdoc):
     evo_ok["price"]["162"] = 10.71
     _map_cases(evo_ok)
     line = _line(_run(okdoc.model_copy(update={"order_no": "X1"}), customer=OK_CUSTOMER), "162")
-    assert line.doc_unit_incl == 10.71 and line.status == "OK" and not line.needs_review
+    assert line.doc_unit_incl == 10.70995 and line.status == "OK" and not line.needs_review
 
 
 def test_ok_ours_1c_above_in_excl_is_still_caught(evo_ok, okdoc):
@@ -1046,7 +1066,7 @@ from services.order_import.parsers import DESCRIPTION_KEY_PREFIX, description_ke
 SPAR_FIXTURE = Path(__file__).parent / "fixtures" / "spar_144843.txt"
 SPAR_ZERO_RATED = {"001", "002", "003", "005", "007"}       # milk
 SPAR_CUSTOMER = {"account": "SPA279", "name": "DWARSLOOP SUPERSPAR - 60130", "dclink": 9001,
-                 "store_code": "60130", "corp_group": "Spar", "def_tax_type_id": 1}
+                 "store_code": "60130", "corp_group": "Spar", "def_tax_type_id": None}
 
 
 def _spar_pages(text=None):
@@ -1194,7 +1214,7 @@ def test_spar_mapped_order_can_be_created(evo_spar, spar):
     milk = _line(r, "002")
     assert milk.doc_unit_incl == 32.30 and milk.doc_vat_rate == 0           # zero-rated
     yog = _line(r, "628")
-    assert yog.doc_unit_incl == 10.30 and yog.unit_incl == 10.30            # 8.9567 ex + 15%
+    assert yog.doc_unit_incl == 10.30021 and yog.unit_incl == 10.30         # 8.9567 ex + 15%, 5 dp
 
 
 def test_spar_ours_above_po_needs_review(evo_spar, spar):
@@ -1261,28 +1281,41 @@ def test_pack_conflict_rounds_down_to_our_crates(evo_spar, spar, monkeypatch):
     assert (line.qty, line.qty_before_pack) == (6, 10)
     assert line.our_pack_size == 6 and line.doc_pack_size == 10 and not line.off_pack
     assert line.line_incl == round(6 * line.unit_incl, 2)
-    assert any("10 units rounded down to 6" in n for n in line.notes)
+    assert any("10 rounded down to 6" in n for n in line.notes)
     assert r.totals.pack_adjust_qty == -4
     assert r.totals.pack_round_incl == pytest.approx(-round(4 * line.doc_unit_incl, 2), abs=0.011)
     assert r.totals.agrees and r.can_create, (r.totals, [i.message for i in r.issues])
 
 
-def test_pack_rounding_to_nothing_goes_to_review(evo_spar, spar, monkeypatch):
+def test_pack_rounding_to_nothing_needs_a_pick(evo_spar, spar, monkeypatch):
     _map_nocode(evo_spar)
     _our_packs(monkeypatch, {"336": 12})                # 10 units < one crate of 12
     r = _spar_run(spar)
     line = _line(r, "336")
     assert line.status == "PACK_MISMATCH" and line.pack_blocks and line.qty == 0
-    assert "leaves nothing" in line.issues[0]
-    assert not r.can_create and r.can_submit_review
+    assert line.issues[0] == "10 units is less than our crate of 12: pick Ours or Off-pack."
+    # The agent picks it: no supervisor review for a pack.
+    assert not r.can_create and not r.can_submit_review
 
 
-def test_agent_pack_decisions_are_ignored(evo_spar, spar, monkeypatch):
+def test_agent_picks_the_pack(evo_spar, spar, monkeypatch):
     _map_nocode(evo_spar)
     _our_packs(monkeypatch, {"336": 12})
     r = _spar_run(spar, pack_decisions={_line(_spar_run(spar), "336").line_no: "ONE_CRATE"})
     line = _line(r, "336")
-    assert line.pack_blocks and line.pack_decision is None and not r.can_create
+    assert line.pack_decision == "ONE_CRATE" and not line.pack_blocks and line.qty == 12
+    assert r.can_create
+
+
+def test_pack_picks_stored_on_the_document_apply(evo_spar, spar, monkeypatch):
+    """A review stores the agent's picks with the document."""
+    n = _zero_line_no(spar, monkeypatch, evo_spar)
+    spar.pack_decisions = {n: "OFF_PACK"}
+    try:
+        line = _line(_spar_run(spar), "336")
+        assert line.pack_decision == "OFF_PACK" and line.qty == 10
+    finally:
+        spar.pack_decisions = {}
 
 
 def _zero_line_no(spar, monkeypatch, evo_spar):
@@ -1297,7 +1330,7 @@ def test_supervisor_rounds_a_zero_line_up_to_one_crate(evo_spar, spar, monkeypat
     line = _line(r, "336")
     assert line.pack_decision == "ONE_CRATE" and not line.pack_blocks
     assert line.qty == 12 and line.qty_before_pack == 10 and line.status == "OK"
-    assert any("UP to one crate" in x for x in line.notes)
+    assert any("Rounded up to one crate" in x for x in line.notes)
     # Two units more than the PO: the totals check allows for exactly that.
     assert r.totals.pack_round_incl > 0 and r.totals.pack_adjust_qty == 2
     assert r.totals.agrees and r.can_create
@@ -1328,11 +1361,12 @@ def test_zero_line_with_a_price_difference_goes_to_review(evo_spar, spar, monkey
     r = _spar_run(spar)
     line = _line(r, "336")
     assert line.status == "PACK_MISMATCH" and line.needs_review
-    assert r.can_submit_review
-    # Supervisor decides the pack; the price still needs deciding.
-    r = _spar_run(spar, supervisor=True, pack_decisions={line.line_no: "ONE_CRATE"})
+    assert not r.can_submit_review                     # pick the pack first
+    # The agent picks the pack; the price then goes to review.
+    r = _spar_run(spar, pack_decisions={line.line_no: "ONE_CRATE"})
     line = _line(r, "336")
     assert line.status == "PRICE_MISMATCH" and line.qty == 12 and not r.can_create
+    assert r.can_submit_review
 
 
 def test_zero_line_without_a_price_cannot_go_to_review(evo_spar, spar, monkeypatch):
@@ -1370,7 +1404,7 @@ def test_singles_that_dont_fill_our_crates_only_warn(evo_spar, spar, monkeypatch
     r = _spar_run(spar)
     line = _line(r, "001")
     assert line.status == "OK" and line.off_pack and not line.pack_conflict
-    assert any("off-pack" in n for n in line.notes)
+    assert any("off-pack" in n for n in line.notes)  # "5 isn't whole crates of 6: off-pack."
     assert r.can_create
 
 
@@ -1544,3 +1578,50 @@ def test_pack_decisions_are_recorded_on_the_review(evo_spar, spar, monkeypatch):
     note = router_mod._pack_decision_note(r)
     assert note == f"Line {n} 336: rounded up to one crate (12 units, PO 10)"
     assert router_mod._pack_decision_note(_spar_run(spar)) is None
+
+
+# ---------------------------------------------------------------------------
+# Opening the stored PO PDF: its name and the short-lived tab link
+# ---------------------------------------------------------------------------
+
+def test_document_display_name():
+    from services.order_import.store import document_display_name as name
+    assert name({"cCustomerAccount": "BOX07D", "cPONumber": "4500123",
+                 "cOrderNum": "SO0012345", "cFileName": "x.pdf"}) \
+        == "BOX07D - PO 4500123 - SO0012345.pdf"
+    # Before the order exists: account + PO only.
+    assert name({"cCustomerAccount": "BOX07D", "cPONumber": "45/001",
+                 "cOrderNum": None, "cFileName": "x.pdf"}) == "BOX07D - PO 45 001.pdf"
+    # Nothing linked yet: the name it was uploaded with.
+    assert name({"cFileName": "Boxer PO.PDF"}) == "Boxer PO.pdf"
+    assert name({}) == "order.pdf"
+
+
+def test_document_link_opens_without_auth_header(client, monkeypatch):
+    from services.order_import import store
+    doc = {"cFileName": "a.pdf", "cCustomerAccount": "BOX07D",
+           "cPONumber": "4500123", "cOrderNum": "SO0012345", "bData": b"%PDF-1.4"}
+    monkeypatch.setattr(store, "get_document", lambda db, i, with_data=True: dict(doc))
+    url = client.post("/api/order-import/documents/7/link").json()["url"]
+    assert url.endswith("/BOX07D%20-%20PO%204500123%20-%20SO0012345.pdf")
+
+    main.app.dependency_overrides.pop(auth.get_current_user)
+    main.app.dependency_overrides.pop(auth.get_current_rights)
+    r = client.get(url)
+    assert r.status_code == 200 and r.content == b"%PDF-1.4"
+    assert "BOX07D - PO 4500123 - SO0012345.pdf" in r.headers["content-disposition"]
+    # A made-up / expired ticket opens nothing.
+    assert client.get("/api/order-import/files/nope/x.pdf").status_code == 404
+    # The authenticated routes still need a session.
+    assert client.post("/api/order-import/documents/7/link").status_code == 401
+
+
+def test_customer_tax_type_wins_over_the_items(evo, boxer):
+    """Evolution: a customer with its own tax type (ZBF01D, 0%) puts every
+    line on it, even items that are normally 15% (2026-12-02)."""
+    r = _run(boxer, customer={**CUSTOMER, "def_tax_type_id": 2})   # 2 = 0% in the fixture
+    priced = [l for l in r.lines if l.stock_code and not l.excluded]
+    assert priced and all(l.tax_type_id == 2 and l.tax_rate == 0 for l in priced)
+    # No own tax type: the item's decides (15% and 0% items both present).
+    r = _run(boxer)
+    assert {l.tax_type_id for l in r.lines if l.stock_code and not l.excluded} == {1, 2}

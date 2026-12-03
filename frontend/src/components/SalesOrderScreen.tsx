@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { WarehouseMismatchBanner } from "./WarehouseMismatchBanner";
 import { dcMismatchMessage, useMoveLinesOnWarehouseSwitch } from "../utils/warehouse";
 import { FileText } from "lucide-react";
@@ -12,6 +12,7 @@ import type {
   SalesOrderSearchResult,
   OrderSource,
   DraftSummary,
+  CustomerPrice,
 } from "../api/types";
 import { CustomerPicker } from "./CustomerPicker";
 import { AddressPanel } from "./AddressPanel";
@@ -19,6 +20,7 @@ import { OrderInfoPanel } from "./OrderInfoPanel";
 import { DocumentInfoPanel } from "./DocumentInfoPanel";
 import { LineItemsGrid, inclUnitPrice, makeEmptyLine, orderTotals, type LineRow, type TaxMode } from "./LineItemsGrid";
 import { TotalsPanel } from "./TotalsPanel";
+import { Toast } from "./Toast";
 import { NumberCell } from "./NumberCell";
 import { SalesOrderSearchModal } from "./SalesOrderSearchModal";
 import { CreditStatus } from "./CreditStatus";
@@ -27,13 +29,42 @@ import { nextBusinessDay, today } from "../utils/date";
 import { fmtCurrency, extractErrorMsg } from "../utils/format";
 import { resolvedPriceSource } from "../utils/history";
 import { useCustomerAutoRefresh } from "../utils/useCustomerAutoRefresh";
+import { backdropClose } from "../utils/backdrop";
 import {
   notifyDraftsChanged,
+  repriceLines,
   restoreDate,
   saveDraftWithConfirm,
   type DraftHeader,
   type DraftPayload,
 } from "../utils/drafts";
+
+/** What an edited order would save: compared with the order as loaded, so
+ *  "Update order" only works once something has changed (2026-12-02). */
+function orderSig(h: {
+  externalOrder: string; description: string; documentDiscount: number;
+  invoiceDate: string; deliveryDate: string;
+}, lines: LineRow[]): string {
+  return JSON.stringify([
+    h.externalOrder.trim(), h.description.trim(), Number(h.documentDiscount) || 0, h.invoiceDate, h.deliveryDate,
+    lines
+      .filter((l) => l.stock_code)
+      .map((l) => [
+        l.stock_code, Number(l.quantity) || 0, l.unit_price, l.unit_price_incl ?? null, l.warehouse_code ?? "",
+        Number(l.discount_percent) || 0, (l.description ?? "").trim(), l.tax_type_id ?? null, l.project_code ?? "",
+      ]),
+  ]);
+}
+
+/** An order's saved date ("2026-12-04" / "2026-12-04T00:00:00") as a day. */
+function orderDay(v: string | null | undefined): string | null {
+  return v ? v.slice(0, 10) : null;
+}
+
+function fmtDay(iso: string): string {
+  const d = new Date(`${iso.slice(0, 10)}T00:00:00`);
+  return `${d.getDate()} ${d.toLocaleDateString("en-ZA", { month: "short" })}`;
+}
 
 type EditingState = {
   order_no: string;
@@ -95,6 +126,7 @@ function detailToLines(detail: SalesOrderDetail, cust: CustomerDetail): LineRow[
     stock_code: l.stock_code,
     item_description: l.item_description,
     description: l.description || l.item_description,
+    loaded_description: l.description || l.item_description,
     warehouse_code: l.warehouse_code,
     warehouse_codes: l.warehouse_codes ?? [],
     available: 0,
@@ -157,7 +189,7 @@ export function SalesOrderScreen({
   // Order Date and Due Date default to today — those are "when was this placed"
   // fields, not "when does it ship". Falls back to next-business-day for safety
   // if SalesOrderScreen is somehow mounted outside the AuthProvider gate.
-  const { sessionDate, forceExtOrderNum, defaultWarehouseCode, role } = useAuth();
+  const { sessionDate, forceExtOrderNum, defaultWarehouseCode, rights } = useAuth();
   const sessionDateDefault = sessionDate ?? nextBusinessDay();
   const todayDefault = today();
 
@@ -176,16 +208,36 @@ export function SalesOrderScreen({
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const [taxTypes, setTaxTypes] = useState<TaxType[]>([]);
 
-  // Order/Due default to today; Invoice/Delivery default to the session date.
-  // Dates reset on every mount — the rep can still override on the preview if
-  // they want the exact saved values of a loaded order.
-  const [orderDate, setOrderDate] = useState(todayDefault);
-  const [dueDate, setDueDate] = useState(todayDefault);
+  // New orders: Order/Due default to today, Invoice/Delivery to the session
+  // date. An order opened for EDITING keeps its own dates (2026-12-02 — they
+  // used to reset to the session date, so saving could move the delivery).
+  const editSeed = seed && !seed.is_archived ? seed : null;
+  // The delivery date the edited order was loaded with. Delivering today or
+  // earlier (trucks loaded): PRICES-ONLY edit, everything else locked; the
+  // only change is Update Prices (2026-12-02).
+  const [loadedDelivery, setLoadedDelivery] = useState<string | null>(orderDay(editSeed?.delivery_date));
+  // The edited order as loaded (null: not editing an existing order).
+  const [loadedSig, setLoadedSig] = useState<string | null>(() =>
+    editSeed && initialLoadedOrder
+      ? orderSig(
+          {
+            externalOrder: editSeed.external_order ?? "",
+            description: editSeed.description || "Sales Order",
+            documentDiscount: editSeed.discount_percent ?? 0,
+            invoiceDate: orderDay(editSeed.invoice_date) ?? restoreDate(initialHeader?.invoiceDate, sessionDate ?? nextBusinessDay()),
+            deliveryDate: orderDay(editSeed.delivery_date) ?? restoreDate(initialHeader?.deliveryDate, sessionDate ?? nextBusinessDay()),
+          },
+          detailToLines(initialLoadedOrder.detail, initialLoadedOrder.customer),
+        )
+      : null,
+  );
+  const [orderDate, setOrderDate] = useState(orderDay(editSeed?.order_date) ?? todayDefault);
+  const [dueDate, setDueDate] = useState(orderDay(editSeed?.due_date) ?? todayDefault);
   const [invoiceDate, setInvoiceDate] = useState(
-    restoreDate(initialHeader?.invoiceDate, sessionDateDefault),
+    orderDay(editSeed?.invoice_date) ?? restoreDate(initialHeader?.invoiceDate, sessionDateDefault),
   );
   const [deliveryDate, setDeliveryDate] = useState(
-    restoreDate(initialHeader?.deliveryDate, sessionDateDefault),
+    orderDay(editSeed?.delivery_date) ?? restoreDate(initialHeader?.deliveryDate, sessionDateDefault),
   );
   const [externalOrder, setExternalOrder] = useState(
     seed?.external_order ?? initialHeader?.externalOrder ?? "",
@@ -269,7 +321,7 @@ export function SalesOrderScreen({
   // lines to the new warehouse and re-price them. A loaded order keeps its
   // saved lines; inside the Order Assistant's finalize sheet (controlled
   // lines) the Order Assistant does it.
-  useMoveLinesOnWarehouseSwitch(lines, setLines, customer?.account, !isControlled && editing?.mode !== "edit");
+  useMoveLinesOnWarehouseSwitch(lines, setLines, customer?.account, !isControlled && editing?.mode !== "edit", deliveryDate);
   // Set when a loaded order (edit or template) came back with no lines —
   // shown as a warning instead of a silently empty grid.
   const [loadedOrderEmpty, setLoadedOrderEmpty] = useState<string | null>(
@@ -327,6 +379,8 @@ export function SalesOrderScreen({
   // the previous customer — re-price them for the new one (2026-11-13).
   // Place order / Save draft wait until this is done.
   const [repricing, setRepricing] = useState(false);
+  // Picking the customer with Tab / Enter puts the cursor in the lines.
+  const [focusLinesKey, setFocusLinesKey] = useState(0);
 
   async function onSelectCustomer(account: string) {
     try {
@@ -336,14 +390,15 @@ export function SalesOrderScreen({
 
       const newDefault = detail.default_tax_type_id ?? null;
       setLines((prev) =>
-        prev.map((l) => (l.tax_type_id == null ? { ...l, tax_type_id: newDefault } : l))
+        // A customer with its own tax type puts every line on it (Evolution).
+        prev.map((l) => (newDefault != null || l.tax_type_id == null ? { ...l, tax_type_id: newDefault ?? l.tax_type_id } : l))
       );
 
       const codes = [...new Set(linesRef.current.filter((l) => l.stock_code).map((l) => l.stock_code))];
       if (previous !== detail.account && codes.length > 0) {
         setRepricing(true);
         try {
-          const map = await api.getCustomerPrices(detail.account, codes, sessionDate!, defaultWarehouseCode);
+          const map = await api.getCustomerPrices(detail.account, codes, deliveryDate, defaultWarehouseCode);
           // Functional + matched by code: lines edited meanwhile keep their edits.
           setLines((prev) =>
             prev.map((l) => {
@@ -358,6 +413,8 @@ export function SalesOrderScreen({
                 price_locked: excl > 0,
                 is_fallback_warehouse: p?.is_fallback_warehouse ?? false,
                 price_list_broken: p?.price_list_broken ?? false,
+                scheduled_change_id: p?.scheduled_change_id ?? null,
+                scheduled_from: p?.scheduled_from ?? null,
               };
             }),
           );
@@ -367,7 +424,7 @@ export function SalesOrderScreen({
           setLines((prev) =>
             prev.map((l) =>
               l.stock_code && codes.includes(l.stock_code)
-                ? { ...l, unit_price: 0, unit_price_incl: 0, price_source: "None", price_locked: false }
+                ? { ...l, unit_price: 0, unit_price_incl: 0, price_source: "None", price_locked: false, scheduled_change_id: null, scheduled_from: null }
                 : l,
             ),
           );
@@ -379,6 +436,204 @@ export function SalesOrderScreen({
     } catch (e: any) {
       setErrorMsg(e?.message ?? "Failed to load customer");
     }
+  }
+
+  // Prices follow the order's DELIVERY date: a price batch scheduled from
+  // the 20th is charged on an order delivered on/after the 20th, whatever
+  // the session date (2026-11-17). When the delivery date changes on a new
+  // order, every line is re-priced for it. A loaded order being EDITED
+  // keeps its saved prices (new lines picked on it use the delivery date).
+  const pricedFor = useRef(deliveryDate);
+  useEffect(() => {
+    const before = pricedFor.current;
+    pricedFor.current = deliveryDate;
+    if (before === deliveryDate || !deliveryDate || !customer || editing?.mode === "edit") return;
+    const codes = [...new Set(linesRef.current.filter((l) => l.stock_code).map((l) => l.stock_code))];
+    if (codes.length === 0) return;
+    const account = customer.account;
+    let cancelled = false;
+    setRepricing(true);
+    api
+      .getCustomerPrices(account, codes, deliveryDate, defaultWarehouseCode)
+      .then((map) => {
+        if (cancelled) return;
+        setLines((prev) =>
+          prev.map((l) => {
+            if (!l.stock_code || !codes.includes(l.stock_code)) return l;
+            const p = map[l.stock_code];
+            const excl = p?.excl_price ?? 0;
+            return {
+              ...l,
+              unit_price: excl,
+              unit_price_incl: p?.incl_price ?? 0,
+              price_source: resolvedPriceSource(l.stock_code, excl, p?.source ?? null),
+              price_locked: excl > 0,
+              is_fallback_warehouse: p?.is_fallback_warehouse ?? false,
+              price_list_broken: p?.price_list_broken ?? false,
+              scheduled_change_id: p?.scheduled_change_id ?? null,
+              scheduled_from: p?.scheduled_from ?? null,
+            };
+          }),
+        );
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setLines((prev) =>
+          prev.map((l) =>
+            l.stock_code && codes.includes(l.stock_code)
+              ? { ...l, unit_price: 0, unit_price_incl: 0, price_source: "None", price_locked: false, scheduled_change_id: null, scheduled_from: null }
+              : l,
+          ),
+        );
+        setErrorMsg("Couldn't re-price the lines for the new delivery date — re-pick the items or try again.");
+      })
+      .finally(() => {
+        if (!cancelled) setRepricing(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deliveryDate]);
+
+  // An archived order used as a TEMPLATE is a new order: its lines are
+  // re-priced for the new order's delivery date at the capture warehouse
+  // (2026-12-02 — they used to keep the archived order's old prices, so a
+  // copy of last month's order was saved at last month's prices).
+  function repriceTemplate(rows: LineRow[], account: string, asOf: string) {
+    if (!rows.some((l) => l.stock_code)) return;
+    setRepricing(true);
+    repriceLines(rows, account, asOf, defaultWarehouseCode)
+      .then((priced) => setLines(priced))
+      .catch(() => {
+        setLines((prev) =>
+          prev.map((l) =>
+            l.stock_code
+              ? { ...l, unit_price: 0, unit_price_incl: 0, price_source: "None", price_locked: false, scheduled_change_id: null, scheduled_from: null }
+              : l,
+          ),
+        );
+        setErrorMsg("Couldn't price the template's lines for today — re-pick the items or try again.");
+      })
+      .finally(() => setRepricing(false));
+  }
+  // Opened straight on an archived order (from another screen).
+  useEffect(() => {
+    if (initialLoadedOrder && initialLoadedOrder.detail.is_archived) {
+      repriceTemplate(detailToLines(initialLoadedOrder.detail, initialLoadedOrder.customer), initialLoadedOrder.customer.account, deliveryDate);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Header boxes, in order (2026-12-02): Enter goes to the next box, like
+  // Tab; Tab / Enter in Delivery Date goes to the order lines.
+  const HEADER_FIELDS = ["ext", "order", "due", "invoice", "delivery"];
+  function onHeaderKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
+    const el = e.target as HTMLElement;
+    const field = el.getAttribute("data-field");
+    if (!field || !(el instanceof HTMLInputElement)) return;
+    const forward = e.key === "Enter" || (e.key === "Tab" && !e.shiftKey);
+    if (!forward) return;
+    if (field === "delivery") {
+      if (!customer) return; // no lines yet: Tab / Enter as usual
+      e.preventDefault();
+      el.blur(); // commits the typed date first
+      setFocusLinesKey((k) => k + 1);
+      return;
+    }
+    if (e.key !== "Enter") return; // Tab: the browser moves to the next box
+    const next = HEADER_FIELDS[HEADER_FIELDS.indexOf(field) + 1];
+    const box = next ? e.currentTarget.querySelector<HTMLInputElement>(`[data-field="${next}"]`) : null;
+    if (!box) return;
+    e.preventDefault();
+    box.focus();
+    box.select();
+  }
+
+  // EDITING an order (2026-12-02): its prices are never changed by
+  // themselves. The lines are checked against the right price for the
+  // order's delivery date (deal / price list / scheduled change, at each
+  // line's warehouse); lines that differ are listed with an "Update Prices"
+  // button. Re-checked when the delivery date or the lines change.
+  type PriceFix = { idx: number; code: string; now: number; right: number; p: CustomerPrice };
+  const [priceFixes, setPriceFixes] = useState<PriceFix[]>([]);
+  const priceSig = lines.map((l) => `${l.stock_code}|${l.warehouse_code}|${l.unit_price}|${l.unit_price_incl}`).join(";");
+  useEffect(() => {
+    if (editing?.mode !== "edit" || !customer || !deliveryDate) {
+      setPriceFixes([]);
+      return;
+    }
+    const account = customer.account;
+    const incl = saveMode === "Inclusive";
+    const byWhse = new Map<string, string[]>();
+    linesRef.current.forEach((l) => {
+      if (!l.stock_code) return;
+      const w = l.warehouse_code || defaultWarehouseCode || "";
+      byWhse.set(w, [...new Set([...(byWhse.get(w) ?? []), l.stock_code])]);
+    });
+    if (byWhse.size === 0) {
+      setPriceFixes([]);
+      return;
+    }
+    let cancelled = false;
+    Promise.all(
+      [...byWhse.entries()].map(([w, codes]) =>
+        api.getCustomerPrices(account, codes, deliveryDate, w || null).then((m) => [w, m] as const),
+      ),
+    )
+      .then((results) => {
+        if (cancelled) return;
+        const maps = new Map(results);
+        const fixes: PriceFix[] = [];
+        linesRef.current.forEach((l, idx) => {
+          if (!l.stock_code) return;
+          const p = maps.get(l.warehouse_code || defaultWarehouseCode || "")?.[l.stock_code];
+          if (!p || !(p.excl_price > 0)) return; // no price to compare with
+          const now = incl ? l.unit_price_incl ?? 0 : l.unit_price;
+          const right = incl ? p.incl_price : p.excl_price;
+          if (Math.abs(now - right) >= 0.000005) fixes.push({ idx, code: l.stock_code, now, right, p });
+        });
+        setPriceFixes(fixes);
+      })
+      .catch(() => !cancelled && setPriceFixes([]));
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editing?.mode, editing?.order_no, customer?.account, deliveryDate, saveMode, priceSig]);
+
+  // The lines to highlight in the grid, with the right price in the grid's
+  // display basis (the Excl / Incl toggle).
+  const priceFlags = useMemo(
+    () =>
+      priceFixes.length
+        ? new Map(priceFixes.map((f) => [f.idx, taxMode === "Inclusive" ? f.p.incl_price : f.p.excl_price]))
+        : null,
+    [priceFixes, taxMode],
+  );
+
+  const pricesOnly = editing?.mode === "edit" && !!loadedDelivery && loadedDelivery <= today();
+
+  function applyPriceFixes() {
+    const byIdx = new Map(priceFixes.map((f) => [f.idx, f]));
+    setLines((prev) =>
+      prev.map((l, idx) => {
+        const f = byIdx.get(idx);
+        if (!f || l.stock_code !== f.code) return l;
+        const p = f.p;
+        return {
+          ...l,
+          unit_price: p.excl_price,
+          unit_price_incl: p.incl_price,
+          price_source: resolvedPriceSource(l.stock_code, p.excl_price, p.source ?? null),
+          price_locked: true,
+          is_fallback_warehouse: p.is_fallback_warehouse ?? false,
+          price_list_broken: p.price_list_broken ?? false,
+          scheduled_change_id: p.scheduled_change_id ?? null,
+          scheduled_from: p.scheduled_from ?? null,
+        };
+      }),
+    );
   }
 
   function resetForm() {
@@ -406,7 +661,7 @@ export function SalesOrderScreen({
     setErrorMsg(null);
     try {
       const [detail, cust] = await Promise.all([
-        api.getSalesOrder(result.order_no),
+        api.getSalesOrder(result.order_no, result.doc_state),
         api.getCustomer(result.customer_account),
       ]);
       applyLoadedOrder(detail, cust);
@@ -420,12 +675,12 @@ export function SalesOrderScreen({
   function applyLoadedOrder(detail: SalesOrderDetail, cust: CustomerDetail) {
     const mode: "edit" | "template" = detail.is_archived ? "template" : "edit";
     setCustomer(cust);
-    // Load an existing order → dates reset per the normal defaults (not the
-    // saved values). Rep can override per-order on the preview if needed.
-    setOrderDate(todayDefault);
-    setDueDate(todayDefault);
-    setInvoiceDate(sessionDateDefault);
-    setDeliveryDate(sessionDateDefault);
+    // Editing: the order's own dates. Template (a NEW order): the defaults.
+    const own = mode === "edit";
+    setOrderDate((own && orderDay(detail.order_date)) || todayDefault);
+    setDueDate((own && orderDay(detail.due_date)) || todayDefault);
+    setInvoiceDate((own && orderDay(detail.invoice_date)) || sessionDateDefault);
+    setDeliveryDate((own && orderDay(detail.delivery_date)) || sessionDateDefault);
     setExternalOrder(detail.external_order || "");
     setDocumentDiscount(detail.discount_percent || 0);
     setDescription(detail.description || "Sales Order");
@@ -433,6 +688,22 @@ export function SalesOrderScreen({
     setSaveMode(loadedMode);
     setTaxMode(loadedMode);
     setLines(detailToLines(detail, cust));
+    setLoadedDelivery(own ? orderDay(detail.delivery_date) : null);
+    setLoadedSig(
+      own
+        ? orderSig(
+            {
+              externalOrder: detail.external_order || "",
+              description: detail.description || "Sales Order",
+              documentDiscount: detail.discount_percent || 0,
+              invoiceDate: orderDay(detail.invoice_date) || sessionDateDefault,
+              deliveryDate: orderDay(detail.delivery_date) || sessionDateDefault,
+            },
+            detailToLines(detail, cust),
+          )
+        : null,
+    );
+    if (mode === "template") repriceTemplate(detailToLines(detail, cust), cust.account, sessionDateDefault);
     setLoadedOrderEmpty(detail.lines.length === 0 ? detail.order_no : null);
     setCurrentDraftId(null);
     setDraftNotice(null);
@@ -467,7 +738,7 @@ export function SalesOrderScreen({
     // A new order must come from the customer's own DC (customer card).
     // `current` is the just-fetched customer, so a DC fixed a moment ago counts.
     if (!isUpdate) {
-      const dcBlock = dcMismatchMessage(current, defaultWarehouseCode, role);
+      const dcBlock = dcMismatchMessage(current, defaultWarehouseCode, rights);
       if (dcBlock) {
         setErrorMsg(dcBlock);
         return;
@@ -547,13 +818,18 @@ export function SalesOrderScreen({
       description: description || null,
       lines: filledLines.map((l) => ({
         stock_code: l.stock_code,
-        description: l.description || null,
+        // Never blank: an emptied description saves as the item's own.
+        description: (l.description || "").trim() || l.loaded_description || l.item_description || null,
         warehouse_code: l.warehouse_code || null,
         quantity: l.quantity,
         unit_price: saveMode === "Inclusive" ? inclUnitPrice(l, taxTypes) : l.unit_price,
         tax_type_id: l.tax_type_id,
         discount_percent: l.discount_percent || 0,
         project_code: null,
+        // Charged a scheduled price-list price Evolution doesn't have yet:
+        // recorded against the change after the save.
+        scheduled_change_id:
+          l.price_source === "Price List" && l.price_locked ? l.scheduled_change_id ?? null : null,
       })),
       ...(!isUpdate && suggestionIds !== undefined ? { suggestion_ids: suggestionIds } : {}),
       source,
@@ -600,7 +876,7 @@ export function SalesOrderScreen({
       return;
     }
     // Same gate as placing the order: no draft while the DC doesn't match.
-    const dcBlock = dcMismatchMessage(customer, defaultWarehouseCode, role);
+    const dcBlock = dcMismatchMessage(customer, defaultWarehouseCode, rights);
     if (dcBlock) {
       setErrorMsg(dcBlock.replace("before placing the order", "before saving a draft"));
       return;
@@ -664,6 +940,10 @@ export function SalesOrderScreen({
       : `New Sales Order (from template ${editing.order_no})`
     : "New Sales Order";
 
+  const editUnchanged =
+    editing?.mode === "edit" &&
+    loadedSig != null &&
+    orderSig({ externalOrder, description, documentDiscount, invoiceDate, deliveryDate }, lines) === loadedSig;
   const saveLabel = editing?.mode === "edit"
     ? (submitting ? "Updating…" : "Update Order")
     : (submitting ? "Placing order…" : "Place Order");
@@ -731,13 +1011,11 @@ export function SalesOrderScreen({
       {editing?.mode === "template" && (
         <div className="banner banner-info">
           Loaded archived order <strong>{editing.order_no}</strong> as a template.
-          Saving will create a new sales order.
+          Saving will create a new sales order, at the prices for its delivery date (not the old order's).
         </div>
       )}
 
-      {draftNotice && (
-        <div className="banner banner-info">{draftNotice}</div>
-      )}
+      <Toast message={draftNotice} onClose={() => setDraftNotice(null)} />
 
       {loadedOrderEmpty && (
         <div className="banner banner-err">
@@ -747,6 +1025,7 @@ export function SalesOrderScreen({
         </div>
       )}
 
+      <fieldset disabled={pricesOnly} className="contents">
       <div className="two-col">
         <div className="two-col-stack">
           <section className="panel">
@@ -761,6 +1040,7 @@ export function SalesOrderScreen({
                 <CustomerPicker
                   value={customer ? `${customer.account} — ${customer.name}` : ""}
                   onSelect={onSelectCustomer}
+                  onKeyboardPick={() => setFocusLinesKey((k) => k + 1)}
                   corporateOnly={source === "SALES_ORDER_ENTRY"}
                 />
               )}
@@ -776,7 +1056,7 @@ export function SalesOrderScreen({
           )}
           <AddressPanel customer={customer} />
         </div>
-        <div className="two-col-stack">
+        <div className="two-col-stack" onKeyDown={onHeaderKeyDown}>
           <OrderInfoPanel
             externalOrder={externalOrder}
             orderDate={orderDate}
@@ -798,6 +1078,18 @@ export function SalesOrderScreen({
           />
         </div>
       </div>
+      </fieldset>
+
+      {priceFixes.length > 0 && (
+        <div className="self-start inline-flex items-center gap-2 rounded border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs text-amber-900">
+          <b>
+            {priceFixes.length} line{priceFixes.length === 1 ? "" : "s"} not on the {fmtDay(deliveryDate)} price
+          </b>
+          <button className="btn btn-primary py-0.5 px-2 text-xs" onClick={applyPriceFixes}>
+            Update Prices
+          </button>
+        </div>
+      )}
 
       <LineItemsGrid
         lines={lines}
@@ -808,9 +1100,13 @@ export function SalesOrderScreen({
         basis={saveMode}
         customerAccount={customer?.account ?? null}
         onChange={setLines}
+        priceDate={deliveryDate}
+        focusLinesKey={focusLinesKey}
+        priceFlags={priceFlags}
         lockedMessage={
           !customer ? "Pick a customer first — the lines unlock once a customer is selected."
-          : repricing ? "Re-pricing the lines for this customer…"
+          : repricing ? "Re-pricing the lines…"
+          : pricesOnly ? `Delivers ${fmtDay(loadedDelivery!)}: only the prices can be updated.`
           : null
         }
       />
@@ -818,12 +1114,13 @@ export function SalesOrderScreen({
       <section className="panel bottom-bar">
         <div className="bottom-fields">
           <label>Description</label>
-          <input className="input" value={description} onChange={(e) => setDescription(e.target.value)} />
+          <input className="input" value={description} disabled={pricesOnly} onChange={(e) => setDescription(e.target.value)} />
 
           <label>Discount %</label>
           <NumberCell
             className="input"
             value={documentDiscount}
+            disabled={pricesOnly}
             onChange={setDocumentDiscount}
           />
 
@@ -871,7 +1168,8 @@ export function SalesOrderScreen({
         <button
           className="btn btn-primary btn-large"
           onClick={onPlaceOrder}
-          disabled={submitting}
+          disabled={submitting || editUnchanged}
+          title={editUnchanged ? "Nothing has changed on this order yet" : undefined}
         >
           <SaveIcon />
           {saveLabel}
@@ -886,7 +1184,7 @@ export function SalesOrderScreen({
       )}
 
       {successMsg && (
-        <div className="modal-backdrop" onClick={dismissModal}>
+        <div className="modal-backdrop" {...backdropClose(dismissModal)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-icon">
               <svg
@@ -904,7 +1202,7 @@ export function SalesOrderScreen({
       )}
 
       {errorMsg && (
-        <div className="modal-backdrop" onClick={() => setErrorMsg(null)}>
+        <div className="modal-backdrop" {...backdropClose(() => setErrorMsg(null))}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-icon modal-icon--err">
               <svg

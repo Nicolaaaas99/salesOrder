@@ -74,8 +74,8 @@ function scopeChips(t: TargetWithActual): { label: string; value: string }[] {
 }
 
 export function PerformanceScreen({ onBack }: Props = {}) {
-  const { role } = useAuth();
-  const canEdit = role === "SUPERVISOR" || role === "ADMIN";
+  const { can } = useAuth();
+  const canEdit = can("analytics.targets");
   const [targets, setTargets] = useState<TargetWithActual[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);

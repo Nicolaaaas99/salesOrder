@@ -17,12 +17,15 @@ import type {
   ParsedOrder,
 } from "../api/types";
 import { CustomerPicker } from "./CustomerPicker";
+import { ScheduledPriceFlag, type LineRow } from "./LineItemsGrid";
 import { CreditStatus } from "./CreditStatus";
 import { DateInput } from "./DateInput";
 import { ItemPicker } from "./ItemPicker";
 import { useAuth } from "../context/AuthContext";
 import { nextBusinessDay, today } from "../utils/date";
 import { extractErrorMsg, fmtCurrency, fmtNumber } from "../utils/format";
+import { fmtPrice, price5 } from "../utils/price";
+import { backdropClose } from "../utils/backdrop";
 
 /**
  * Order Import — turn an emailed purchase order (PDF) into a sales order.
@@ -122,22 +125,90 @@ function PackBox({
 }
 
 const TONE_PLAIN = "border-gray-200 bg-white text-gray-600";
-const TONE_BAD = "border-red-300 bg-red-50 text-red-700 font-semibold";
 const TONE_WARN = "border-amber-300 bg-amber-50 text-amber-800";
 const TONE_FIXED = "border-blue-300 bg-blue-50 text-blue-700 font-semibold";
 
-/** Units, the PO's packs x pack, and how that compares with OUR pack size
- *  (StkItem.ulIIPerCrate): PO and Ours side by side, like the prices.
- *  Only lines whose pack sizes don't agree can be fixed here. */
-function QtyPackCell({ line: l }: { line: ImportLineResult }) {
+/** The pack choice boxes look and work like the price boxes (ChargeCell). */
+const choiceBox = (selected: boolean) =>
+  `h-7 w-[4.5rem] rounded border text-xs leading-none transition-colors flex items-center justify-center ${
+    selected
+      ? "border-blue-600 bg-blue-600 text-white font-semibold shadow-sm"
+      : "border-gray-300 bg-white text-gray-700 hover:border-blue-400 hover:bg-blue-50"
+  } disabled:opacity-50 disabled:hover:bg-white`;
+
+/** Units, the PO's packs x pack size, and how that compares with OUR pack
+ *  size (StkItem.ulIIPerCrate).
+ *  - Units less than one crate of ours (4 with our crate of 5): pick Ours (one
+ *    crate, 5) or Off-pack (the PO's 4), like picking a price. Click the
+ *    picked box again to clear it.
+ *  - Other pack differences: PO and Ours side by side, for information. */
+function QtyPackCell({
+  line: l,
+  canDecide,
+  disabled,
+  onDecide,
+}: {
+  line: ImportLineResult;
+  canDecide: boolean;
+  disabled: boolean;
+  onDecide: (line: ImportLineResult, choice: ImportPackDecision | null) => void;
+}) {
   const ours = l.our_pack_size;
   const docPack = l.doc_pack_size ?? 1;
+  const choosing = !!l.pack_blocks || !!l.pack_decision;
   const flagged = !!l.pack_conflict || l.pack_fix === "CORRECTED" || !!l.off_pack;
+
+  const packs =
+    l.doc_pack_qty != null && l.doc_pack_size != null ? (
+      <div className="text-[11px] text-gray-500" title="Packs x pack size on the PO">
+        {fmtPack(l.doc_pack_qty)} × {fmtPack(l.doc_pack_size)}
+      </div>
+    ) : null;
+
+  if (choosing) {
+    const poUnits = l.qty_before_pack ?? l.qty;
+    const oursSel = l.pack_decision === "ONE_CRATE";
+    const offSel = l.pack_decision === "OFF_PACK";
+    const pick = (choice: ImportPackDecision, selected: boolean) => onDecide(l, selected ? null : choice);
+    return (
+      <div className="flex flex-col items-end gap-1">
+        <div className="text-right">
+          <div className={l.pack_decision ? "" : "font-semibold text-red-700"}>
+            {l.pack_decision ? fmtNumber(l.qty) : "—"}
+          </div>
+          {packs}
+        </div>
+        <div className="flex gap-1">
+          <div>
+            <div className={PACK_CAPTION}>Ours</div>
+            <button
+              className={choiceBox(oursSel)}
+              disabled={disabled || !canDecide}
+              title={`One crate of ours (${ours}): more than the PO's ${fmtPack(poUnits)}`}
+              onClick={() => pick("ONE_CRATE", oursSel)}
+            >
+              {ours}
+            </button>
+          </div>
+          <div>
+            <div className={PACK_CAPTION}>Off-pack</div>
+            <button
+              className={choiceBox(offSel)}
+              disabled={disabled || !canDecide}
+              title={`The PO's ${fmtPack(poUnits)} units as they are (off-pack)`}
+              onClick={() => pick("OFF_PACK", offSel)}
+            >
+              {fmtPack(poUnits)}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   let poTone = TONE_PLAIN;
   let oursTone = TONE_PLAIN;
-  if (l.pack_blocks) poTone = oursTone = TONE_BAD;
-  else if (l.pack_conflict) poTone = oursTone = TONE_WARN;
+  if (l.pack_conflict) poTone = oursTone = TONE_WARN;
   else if (l.pack_fix === "CORRECTED") poTone = TONE_FIXED;
   if (!l.pack_conflict && l.off_pack) oursTone = TONE_WARN;
 
@@ -147,7 +218,7 @@ function QtyPackCell({ line: l }: { line: ImportLineResult }) {
         {l.qty_before_pack != null ? (
           <div
             className="whitespace-nowrap"
-            title={`The PO orders ${fmtPack(l.qty_before_pack)} units: rounded down to whole crates of ${l.our_pack_size}`}
+            title={`The PO orders ${fmtPack(l.qty_before_pack)}: rounded down to whole crates of ${ours}`}
           >
             <span className="text-gray-400 line-through">{fmtNumber(l.qty_before_pack)}</span>
             <span className="mx-1 text-gray-400">→</span>
@@ -156,16 +227,12 @@ function QtyPackCell({ line: l }: { line: ImportLineResult }) {
         ) : (
           <div>{fmtNumber(l.qty)}</div>
         )}
-        {l.doc_pack_qty != null && l.doc_pack_size != null && (
-          <div className="text-[11px] text-gray-500" title="Packs x pack size on the PO">
-            {fmtPack(l.doc_pack_qty)} × {fmtPack(l.doc_pack_size)}
-          </div>
-        )}
+        {packs}
       </div>
       {flagged && (
         <div className="flex items-end gap-1">
           <PackBox
-            caption={l.pack_fix === "CORRECTED" ? "PO (fixed)" : "PO pack"}
+            caption={l.pack_fix === "CORRECTED" ? "PO (fixed)" : "PO"}
             value={
               l.pack_fix === "CORRECTED"
                 ? <>{fmtPack(printedPack(l))}<span className="mx-0.5">→</span>{fmtPack(docPack)}</>
@@ -175,9 +242,7 @@ function QtyPackCell({ line: l }: { line: ImportLineResult }) {
             title={
               l.pack_fix === "CORRECTED"
                 ? `The PO prints ${fmtPack(printedPack(l))}; a supervisor corrected it to ${fmtPack(docPack)}`
-                : l.pack_conflict
-                  ? `Their case is ${fmtPack(docPack)}, ours is ${ours && ours > 1 ? ours : "not set"}: the units are rounded down to whole crates of ours`
-                  : undefined
+                : `Their case is ${fmtPack(docPack)}`
             }
           />
           <PackBox
@@ -186,72 +251,12 @@ function QtyPackCell({ line: l }: { line: ImportLineResult }) {
             tone={oursTone}
             title={
               l.off_pack && !l.pack_conflict
-                ? `${fmtPack(l.qty)} units isn't whole crates of ${ours}: the order will show off-pack`
-                : "Our pack size in Evolution"
+                ? `${fmtPack(l.qty)} isn't whole crates of ${ours}: off-pack`
+                : "Our crate in Evolution"
             }
           />
         </div>
       )}
-    </div>
-  );
-}
-
-/** Supervisor, on a line whose units round down to 0 crates of ours
- *  (1 pack of 4 with our crate of 6): bring in one crate of ours (6), or
- *  the PO's units off-pack (4). */
-function PackDecisionControls({
-  line: l,
-  disabled,
-  onDecide,
-}: {
-  line: ImportLineResult;
-  disabled: boolean;
-  onDecide: (line: ImportLineResult, choice: ImportPackDecision | null) => void;
-}) {
-  const ours = l.our_pack_size ?? 0;
-  const poUnits = l.qty_before_pack ?? l.qty;
-  const btn = "text-[11px] px-1.5 py-0.5 rounded border whitespace-nowrap disabled:opacity-50";
-
-  if (l.pack_decision) {
-    return (
-      <div className="flex items-center justify-end gap-1 mt-1">
-        <span className={`${btn} border-blue-300 bg-blue-50 text-blue-700 font-semibold`}>
-          {l.pack_decision === "ONE_CRATE"
-            ? `Our pack (${fmtNumber(l.qty)})`
-            : `Off-pack (${fmtNumber(l.qty)})`}
-        </span>
-        <button
-          className={`${btn} border-gray-300 text-gray-600 hover:bg-gray-50`}
-          disabled={disabled}
-          onClick={() => onDecide(l, null)}
-        >
-          Undo
-        </button>
-      </div>
-    );
-  }
-  if (!l.pack_blocks) return null;
-
-  return (
-    <div className="flex flex-wrap items-center justify-end gap-1 mt-1">
-      {ours > 1 && (
-        <button
-          className={`${btn} border-amber-300 text-amber-800 hover:bg-amber-50`}
-          disabled={disabled}
-          title={`Bring in 1 pack of ours (${ours} units): more than the PO's ${fmtNumber(poUnits)}`}
-          onClick={() => onDecide(l, "ONE_CRATE")}
-        >
-          Our pack ({ours})
-        </button>
-      )}
-      <button
-        className={`${btn} border-amber-300 text-amber-800 hover:bg-amber-50`}
-        disabled={disabled}
-        title={`Bring in the PO's ${fmtNumber(poUnits)} units as they are (off-pack)`}
-        onClick={() => onDecide(l, "OFF_PACK")}
-      >
-        Off-pack ({fmtNumber(poUnits)})
-      </button>
     </div>
   );
 }
@@ -294,8 +299,8 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
   // Supervisor prices (incl) per line_no. Kept in a ref so every re-check /
   // create sends the latest set. The server ignores them for agents.
   const overridesRef = useRef<Record<number, number>>({});
-  // Supervisor decisions on lines that round down to 0 crates (same rules
-  // as the prices: sent with every re-check / create, ignored for agents).
+  // Pack picks on lines that round down to 0 crates (anyone; sent with
+  // every re-check / create / review submit).
   const packDecisionsRef = useRef<Record<number, ImportPackDecision>>({});
   function setOverrides(next: Record<number, number>) {
     overridesRef.current = next;
@@ -356,14 +361,18 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
         const r = await api.getImportReview(reviewId);
         const cust = await api.getCustomer(r.customer_account);
         if (!alive) return;
+        // The agent's pack picks come with the document: take them into
+        // the picks (so they can be changed) and off the document.
+        packDecisionsRef.current = { ...(r.document.pack_decisions ?? {}) };
+        const document = { ...r.document, pack_decisions: {} };
         setReview(r);
         setCustomer(cust);
-        setDoc(r.document);
+        setDoc(document);
         setOrderDate(r.order_date ?? today());
         const dd = r.delivery_date ?? nextBusinessDay();
         setDeliveryDate(dd);
         setDescription(r.description || "Sales Order");
-        await validate(cust.account, r.document, dd);
+        await validate(cust.account, document, dd);
       } catch (e) {
         if (alive) {
           setErrorMsg(extractErrorMsg(e, "Could not open the review"));
@@ -487,7 +496,7 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
     const theirs = line.supplier_code
       || (isDescriptionKey(line.item_code) ? `"${line.description}"` : line.item_code);
     const ok = await confirmDialog({
-      title: "Remove this mapping?",
+      title: "Remove This Mapping?",
       message: (
         <>
           <div className="font-mono text-sm my-1">
@@ -524,8 +533,8 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
     validate(customer.account, doc, deliveryDate);
   }
 
-  /** Supervisor brings a 0-crate line in as one pack of ours / off-pack
-   *  (choice = null undoes it). */
+  /** Brings a 0-crate line in as one crate of ours / off-pack
+   *  (choice = null clears it). */
   function setPackDecision(line: ImportLineResult, choice: ImportPackDecision | null) {
     if (!customer || !doc) return;
     const next = { ...packDecisionsRef.current };
@@ -628,7 +637,9 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
       (l) => (l.needs_review && l.price_override == null) || l.status === "PACK_MISMATCH",
     ) ?? [];
   // Supervisor: set prices / decide pack sizes (own import, or an open review).
-  const canDecide = !!result?.can_override_prices && (!reviewMode || reviewOpen);
+  // Anyone picks the pack on a line less than one crate of ours (not in a
+  // closed review).
+  const canDecide = !reviewMode || reviewOpen;
   // Agent: the only problem is price lines -> hand it to a supervisor.
   const canSubmit =
     !reviewMode && !!result?.can_submit_review && datesConfirmed && !busy;
@@ -729,12 +740,19 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
                   setResult(null);
                 }}
               />
-              <button className="btn btn-secondary" onClick={() => fileRef.current?.click()}>
+              {/* The customer comes first (2026-12-02): the PO is read and
+                  checked for that customer. */}
+              <button
+                className="btn btn-secondary"
+                disabled={!customer}
+                title={!customer ? "Choose the customer first" : undefined}
+                onClick={() => fileRef.current?.click()}
+              >
                 <FileUp className="w-4 h-4" />
                 {file ? "Change file" : "Choose file"}
               </button>
-              <span className="text-xs text-gray-700 truncate max-w-xs">
-                {file?.name ?? "No file chosen"}
+              <span className={`text-xs truncate max-w-xs ${customer ? "text-gray-700" : "text-amber-700"}`}>
+                {!customer ? "Choose the customer first" : file?.name ?? "No file chosen"}
               </span>
               <button
                 className="btn btn-primary ml-auto"
@@ -875,15 +893,15 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
                 <thead className="bg-gray-100">
                   <tr className="text-gray-700 border-b border-gray-300">
                     <th className="text-left px-2 py-1.5 font-semibold">#</th>
-                    <th className="text-left px-2 py-1.5 font-semibold">Their code / item</th>
-                    <th className="text-left px-2 py-1.5 font-semibold">Their description</th>
-                    <th className="text-left px-2 py-1.5 font-semibold w-72">Our item</th>
+                    <th className="text-left px-2 py-1.5 font-semibold">Their Code / Item</th>
+                    <th className="text-left px-2 py-1.5 font-semibold">Their Description</th>
+                    <th className="text-left px-2 py-1.5 font-semibold w-72">Our Item</th>
                     <th className="text-right px-2 py-1.5 font-semibold">Qty</th>
-                    <th className="text-right px-2 py-1.5 font-semibold">Order price incl</th>
-                    <th className="text-right px-2 py-1.5 font-semibold">Evolution incl</th>
-                    <th className="text-left px-2 py-1.5 font-semibold">Charge incl</th>
-                    <th className="text-right px-2 py-1.5 font-semibold">Order line incl</th>
-                    <th className="text-right px-2 py-1.5 font-semibold">Our line incl</th>
+                    <th className="text-right px-2 py-1.5 font-semibold">Order Price Incl</th>
+                    <th className="text-right px-2 py-1.5 font-semibold">Evolution Incl</th>
+                    <th className="text-left px-2 py-1.5 font-semibold">Charge Incl</th>
+                    <th className="text-right px-2 py-1.5 font-semibold">Order Line Incl</th>
+                    <th className="text-right px-2 py-1.5 font-semibold">Our Line Incl</th>
                     <th className="text-left px-2 py-1.5 font-semibold">Status</th>
                   </tr>
                 </thead>
@@ -1018,28 +1036,23 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
                           )}
                         </td>
                         <td className="px-2 py-1.5 text-right">
-                          <QtyPackCell line={l} />
-                          {canDecide && (
-                            <PackDecisionControls
-                              line={l}
-                              disabled={!!busy}
-                              onDecide={setPackDecision}
-                            />
-                          )}
+                          <QtyPackCell
+                            line={l}
+                            canDecide={canDecide}
+                            disabled={!!busy}
+                            onDecide={setPackDecision}
+                          />
                         </td>
                         <td className="px-2 py-1.5 text-right">
-                          {/* Line-total layouts (Pick n Pay) can give a fraction of a cent. */}
+                          {/* Unit prices show up to 5 decimals (utils/price.ts): line-total
+                              layouts (Pick n Pay) can give a fraction of a cent. */}
                           {l.doc_unit_incl === 0 && l.doc_unit_excl > 0 ? (
                             <span className="text-gray-500" title="The PO prints excl only: incl is worked out once the item is chosen">—</span>
-                          ) : Math.abs(l.doc_unit_incl * 100 - Math.round(l.doc_unit_incl * 100)) > 1e-6 ? (
-                            <span title="Line total ÷ units on the PO">
-                              {l.doc_unit_incl.toFixed(4).replace(".", ",")}
-                            </span>
                           ) : (
-                            fmtNumber(l.doc_unit_incl)
+                            fmtPrice(l.doc_unit_incl)
                           )}
                           {l.doc_unit_excl > 0 && (
-                            <div className="text-gray-500">{l.doc_unit_excl.toFixed(4)} ex</div>
+                            <div className="text-gray-500">{fmtPrice(l.doc_unit_excl)} ex</div>
                           )}
                         </td>
                         <td
@@ -1047,10 +1060,18 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
                             l.status === "PRICE_MISMATCH" ? "text-red-700 font-semibold" : ""
                           }`}
                         >
-                          {l.evo_unit_incl != null ? fmtNumber(l.evo_unit_incl) : "—"}
+                          <span className="inline-flex items-center justify-end gap-1">
+                            {l.scheduled_change_id && l.scheduled_from && (
+                              <ScheduledPriceFlag
+                                compact
+                                line={{ scheduled_change_id: l.scheduled_change_id, scheduled_from: l.scheduled_from, price_source: "Price List" } as LineRow}
+                              />
+                            )}
+                            {l.evo_unit_incl != null ? fmtPrice(l.evo_unit_incl) : "—"}
+                          </span>
                           {l.evo_unit_excl != null && (
                             <div className="text-gray-500 font-normal">
-                              {l.evo_unit_excl.toFixed(4)} ex
+                              {fmtPrice(l.evo_unit_excl)} ex
                             </div>
                           )}
                           {l.price_source && (
@@ -1059,9 +1080,9 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
                           {l.price_list_broken ? (
                             <div
                               className="text-amber-700 font-semibold cursor-help"
-                              title={`Price list error: stored incl ${fmtNumber(l.evo_list_incl ?? 0)} doesn't match excl + VAT. Evolution would charge the stored incl; this order charges the correct ${fmtNumber(l.evo_unit_incl ?? 0)}. You can still create the order — please ask for the price list to be fixed.`}
+                              title={`Price list error: stored incl ${fmtPrice(l.evo_list_incl ?? 0)} doesn't match excl + VAT. Evolution would charge the stored incl; this order charges the correct ${fmtPrice(l.evo_unit_incl ?? 0)}. You can still create the order — please ask for the price list to be fixed.`}
                             >
-                              check price list (list {fmtNumber(l.evo_list_incl ?? 0)})
+                              check price list (list {fmtPrice(l.evo_list_incl ?? 0)})
                             </div>
                           ) : (
                             l.evo_list_incl != null &&
@@ -1071,7 +1092,7 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
                                 className="text-amber-700 font-normal"
                                 title="The price list's stored incl doesn't match this line's VAT (e.g. a 0% VAT customer), so the order is charged excl + VAT instead."
                               >
-                                list {fmtNumber(l.evo_list_incl)}
+                                list {fmtPrice(l.evo_list_incl)}
                               </div>
                             )
                           )}
@@ -1314,7 +1335,7 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
             <div className="modal-icon modal-icon--err">
               <AlertTriangle className="w-7 h-7" />
             </div>
-            <h2 className="modal-title">Wrong customer for this order</h2>
+            <h2 className="modal-title">Wrong Customer for This Order</h2>
             <p className="modal-body">
               This order is for store <strong>{storePrompt.store_code}</strong>
               {doc.store_name ? ` (${doc.store_name})` : ""}, but{" "}
@@ -1343,9 +1364,9 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
       )}
 
       {submitOpen && (
-        <div className="modal-backdrop" onClick={() => setSubmitOpen(false)}>
+        <div className="modal-backdrop" {...backdropClose(() => setSubmitOpen(false))}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h2 className="modal-title">Submit for review</h2>
+            <h2 className="modal-title">Submit for Review</h2>
             <p className="modal-body">
               A supervisor will check the {reviewLines.length} line
               {reviewLines.length === 1 ? "" : "s"} whose PO price differs from
@@ -1372,9 +1393,9 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
       )}
 
       {rejectOpen && (
-        <div className="modal-backdrop" onClick={() => setRejectOpen(false)}>
+        <div className="modal-backdrop" {...backdropClose(() => setRejectOpen(false))}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h2 className="modal-title">Reject this order</h2>
+            <h2 className="modal-title">Reject This Order</h2>
             <p className="modal-body">The agent will see your reason. No order is created.</p>
             <textarea
               className="input w-full"
@@ -1401,7 +1422,7 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
       )}
 
       {(submittedId != null || rejected) && (
-        <div className="modal-backdrop" onClick={finish}>
+        <div className="modal-backdrop" {...backdropClose(finish)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-icon">
               <CheckCircle2 className="w-7 h-7" />
@@ -1421,7 +1442,7 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
       )}
 
       {createdOrderNo && (
-        <div className="modal-backdrop" onClick={finish}>
+        <div className="modal-backdrop" {...backdropClose(finish)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-icon">
               <CheckCircle2 className="w-7 h-7" />
@@ -1436,12 +1457,12 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
       )}
 
       {errorMsg && (
-        <div className="modal-backdrop" onClick={() => setErrorMsg(null)}>
+        <div className="modal-backdrop" {...backdropClose(() => setErrorMsg(null))}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-icon modal-icon--err">
               <AlertTriangle className="w-7 h-7" />
             </div>
-            <h2 className="modal-title">Import problem</h2>
+            <h2 className="modal-title">Import Problem</h2>
             <p className="modal-body">{errorMsg}</p>
             <button className="btn btn-primary" onClick={() => setErrorMsg(null)}>OK</button>
           </div>
@@ -1524,7 +1545,7 @@ function ChargeCell({
     if (draft.trim() === "") {
       if (typedSel) onSetPrice(line, null);
     } else if (Number.isFinite(v) && v > 0) {
-      onSetPrice(line, Math.round(v * 100) / 100);
+      onSetPrice(line, price5(v));
     }
   };
 
@@ -1545,7 +1566,7 @@ function ChargeCell({
           onClick={() => pick(poSel, line.doc_unit_incl)}
           title={poSel ? "Charging the PO price (click to clear)" : "Charge the PO price"}
         >
-          {fmtNumber(line.doc_unit_incl)}
+          {fmtPrice(line.doc_unit_incl)}
         </button>
       </div>
       <div>
@@ -1556,7 +1577,7 @@ function ChargeCell({
           onClick={() => pick(oursSel, line.evo_unit_incl!)}
           title={oursSel ? "Charging our price" : "Charge our Evolution price"}
         >
-          {fmtNumber(line.evo_unit_incl!)}
+          {fmtPrice(line.evo_unit_incl!)}
         </button>
       </div>
       <div>
@@ -1569,9 +1590,9 @@ function ChargeCell({
           placeholder="—"
           inputMode="decimal"
           disabled={disabled}
-          value={draft ?? (typedSel && charged != null ? charged.toFixed(2) : "")}
+          value={draft ?? (typedSel && charged != null ? String(price5(charged)) : "")}
           onFocus={(e) => {
-            setDraft(typedSel && charged != null ? charged.toFixed(2) : "");
+            setDraft(typedSel && charged != null ? String(price5(charged)) : "");
             e.currentTarget.select();
           }}
           onChange={(e) => setDraft(e.target.value)}

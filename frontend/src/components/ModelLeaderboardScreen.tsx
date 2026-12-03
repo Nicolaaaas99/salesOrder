@@ -25,11 +25,11 @@ export function ModelLeaderboardScreen({ onBack }: { onBack?: () => void }) {
             <tr>
               <th className="text-left px-3 py-2 font-medium">Model</th>
               <th className="text-left px-3 py-2 font-medium">Status</th>
-              <th className="text-right px-3 py-2 font-medium" title="Weeks of customer-product forecasts that have actual sales to compare against">Weeks scored</th>
+              <th className="text-right px-3 py-2 font-medium" title="Weeks of customer-product forecasts that have actual sales to compare against">Weeks Scored</th>
               <th className="text-right px-3 py-2 font-medium" title="Σ|error| ÷ Σ true demand — lower is better">Weighted MAPE</th>
               <th className="text-right px-3 py-2 font-medium" title="Average miss per customer-product per week, in units">MAE</th>
               <th className="text-right px-3 py-2 font-medium" title="Σ error ÷ Σ true demand. + over-forecasts, − under-forecasts">Bias</th>
-              <th className="text-left px-3 py-2 font-medium">Scored weeks</th>
+              <th className="text-left px-3 py-2 font-medium">Scored Weeks</th>
             </tr>
           </thead>
           <tbody>

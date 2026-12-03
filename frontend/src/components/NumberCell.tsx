@@ -20,19 +20,22 @@ type Props = {
    *  backspace / typed digit replaces the lot. Takes precedence over
    *  `cursorToEnd` when both are set. */
   selectOnFocus?: boolean;
+  /** Decimals kept / shown (default 2). Unit PRICES use 5 — the Evolution
+   *  price default (utils/price.ts). */
+  decimals?: number;
 };
 
-const MAX_DECIMALS = 2;
-const inputPattern = new RegExp(`^\\d*\\.?\\d{0,${MAX_DECIMALS}}$`);
+const DEFAULT_DECIMALS = 2;
 
-function round2(n: number): number {
-  return Math.round(n * 100) / 100;
+function roundTo(n: number, decimals: number): number {
+  const f = 10 ** decimals;
+  return Math.round(n * f) / f;
 }
 
-function trimTo2Decimals(raw: string): string {
+function trimDecimals(raw: string, decimals: number): string {
   const dot = raw.indexOf(".");
   if (dot === -1) return raw;
-  return raw.slice(0, dot + 1 + MAX_DECIMALS);
+  return raw.slice(0, dot + 1 + decimals);
 }
 
 function snapToStep(n: number, step: number): number {
@@ -41,7 +44,10 @@ function snapToStep(n: number, step: number): number {
   return packs * step;
 }
 
-export function NumberCell({ value, onChange, className, placeholder = "0", disabled, title, snapStep, cursorToEnd, selectOnFocus }: Props) {
+export function NumberCell({ value, onChange, className, placeholder = "0", disabled, title, snapStep, cursorToEnd, selectOnFocus, decimals = DEFAULT_DECIMALS }: Props) {
+  const round2 = (n: number) => roundTo(n, decimals);
+  const inputPattern = new RegExp(`^\\d*\\.?\\d{0,${decimals}}$`);
+  const trimTo2Decimals = (raw: string) => trimDecimals(raw, decimals);
   // Round `value` before stringifying so float noise like 11.200999999999999
   // doesn't make it into the input text.
   const [text, setText] = useState<string>(() => {

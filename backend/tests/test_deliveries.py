@@ -61,6 +61,7 @@ def client():
     db = FakeDB()
     main.app.dependency_overrides[auth.get_current_user] = lambda: "rep"
     main.app.dependency_overrides[auth.get_current_user_role] = lambda: "SUPERVISOR"
+    main.app.dependency_overrides[auth.get_current_rights] = lambda: auth.effective_rights("SUPERVISOR")
     main.app.dependency_overrides[get_db] = lambda: db
     short_cache.invalidate(mod.ORDERS_TODAY_CACHE)
     yield TestClient(main.app), db

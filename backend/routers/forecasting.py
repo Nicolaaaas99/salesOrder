@@ -25,7 +25,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 import schemas
-from auth import get_current_user, require_min_role
+from auth import get_current_user, require_right
 from database import get_db
 from services.forecasting import scenarios as sc_mod
 from services.forecasting.scenarios import ScenarioError, ScenarioScope
@@ -35,7 +35,7 @@ from services.forecasting import workbench as wb
 router = APIRouter(
     prefix="/forecasting",
     tags=["forecasting"],
-    dependencies=[Depends(require_min_role("SUPERVISOR"))],
+    dependencies=[Depends(require_right("analytics.targets"))],
 )
 
 

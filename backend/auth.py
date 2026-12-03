@@ -16,7 +16,7 @@ import secrets
 import threading
 import time
 from datetime import datetime
-from typing import Optional
+from typing import Dict, Iterable, Optional, Tuple
 
 from fastapi import Depends, Header, HTTPException, status
 from sqlalchemy import text
@@ -178,6 +178,165 @@ def require_min_role(min_role: str):
                 f"Requires {min_role} or higher.",
             )
         return role
+
+    return _dep
+
+
+# ---------------- Access rights -----------------------------------------------
+# What a user may see and do, by named RIGHT (2026-11-17). Screens and
+# endpoints check a RIGHT, never a role:
+#   ADMIN               every right, always (and only admins manage access).
+#   AGENT / SUPERVISOR  the role's defaults (DEFAULTS below, changed by an
+#                       admin in _tb_SORoleRight), then the user's own
+#                       changes on top (_tb_SOAppUserRight).
+# Mirrored in the frontend (frontend/src/utils/permissions.ts — the list
+# is checked by tests/test_rights.py).
+#
+# (key, area, label) in screen order.
+RIGHTS: Tuple[Tuple[str, str, str], ...] = (
+    ("orders.assistant", "Orders", "Order Assistant"),
+    ("orders.entry", "Orders", "Sales Order Entry (create / edit orders)"),
+    ("orders.import", "Orders", "Order Import (PO PDFs)"),
+    ("warehouse.switch", "Orders", "Switch own warehouse (MAK / POL)"),
+    ("pricereview.own", "Pricing", "Price review: own imported orders"),
+    ("pricereview.approve", "Pricing", "Price review: approve all imports"),
+    ("pricing.draft", "Pricing", "Price batches: draft (cost, GP, Price alerts)"),
+    ("pricing.approve", "Pricing", "Price batches: approve & schedule"),
+    ("deals.draft", "Pricing", "Volume discount contracts: draft deal loads"),
+    ("deals.approve", "Pricing", "Volume discount contracts: approve (writes to Evolution), edit contracts"),
+    ("analytics.deliveries", "Analytics", "Deliveries"),
+    ("analytics.intake", "Analytics", "Order Intake"),
+    ("analytics.csh", "Analytics", "Customer Sales History: view"),
+    ("analytics.csh.edit", "Analytics", "Customer Sales History: edit (route, rep, on hold, DC)"),
+    ("analytics.targets", "Analytics", "Targets / forecasting"),
+    ("users.view", "Analytics", "Users & Roles: agents' warehouses, who's online"),
+)
+RIGHT_KEYS = frozenset(k for k, _, _ in RIGHTS)
+
+# Built-in role defaults (until an admin changes them). Same as before
+# rights existed, except pricing: no supervisor prices unless switched on.
+DEFAULTS: Dict[str, frozenset] = {
+    "AGENT": frozenset({
+        "orders.assistant", "orders.entry", "orders.import", "pricereview.own",
+        "analytics.deliveries", "analytics.csh",
+    }),
+    "SUPERVISOR": frozenset({
+        "orders.assistant", "orders.entry", "orders.import", "warehouse.switch",
+        "pricereview.own", "pricereview.approve",
+        "analytics.deliveries", "analytics.intake", "analytics.csh", "analytics.csh.edit",
+        "analytics.targets", "users.view",
+    }),
+}
+
+# Having one right gives another: an approver can also draft / edit
+# batches; editing Customer Sales History needs to see it.
+IMPLIES: Dict[str, Tuple[str, ...]] = {
+    "pricing.approve": ("pricing.draft",),
+    "deals.approve": ("deals.draft",),
+    "analytics.csh.edit": ("analytics.csh",),
+}
+
+
+def effective_rights(role: Optional[str], role_rows: Iterable[Tuple[str, bool]] = (),
+                     user_rows: Iterable[Tuple[str, bool]] = ()) -> frozenset:
+    """Pure: the role's defaults, the admin's changes to the role, then the
+    user's own changes; implied rights added last. ADMIN: everything."""
+    r = (role or "").upper()
+    if r == "ADMIN":
+        return RIGHT_KEYS
+    out = set(DEFAULTS.get(r, frozenset()))
+    for rows in (role_rows, user_rows):
+        for key, allow in rows:
+            if key not in RIGHT_KEYS:
+                continue
+            if allow:
+                out.add(key)
+            else:
+                out.discard(key)
+    for key, extra in IMPLIES.items():
+        if key in out:
+            out.update(extra)
+    return frozenset(out)
+
+
+def role_defaults(db: Session, role: str) -> frozenset:
+    """A role's defaults as an admin has set them (built-ins + changes)."""
+    rows = db.execute(
+        text("SELECT cRight, bAllow FROM [SOAssistant].dbo._tb_SORoleRight WHERE cRole = :r"),
+        {"r": role},
+    ).all()
+    return effective_rights(role, [(k, bool(a)) for k, a in rows])
+
+
+# Rights per username for 30 s: gated endpoints otherwise read two tiny
+# tables on every request. Cleared whenever an admin changes access.
+_RIGHTS_TTL = 30.0
+_rights_cache: Dict[Tuple[str, str], Tuple[float, frozenset]] = {}
+_rights_lock = threading.Lock()
+
+
+def clear_rights_cache() -> None:
+    with _rights_lock:
+        _rights_cache.clear()
+
+
+def load_rights(db: Session, username: str, role: Optional[str]) -> frozenset:
+    r = (role or "").upper()
+    if r == "ADMIN":
+        return RIGHT_KEYS
+    key = ((username or "").strip().lower(), r)
+    now = time.time()
+    with _rights_lock:
+        hit = _rights_cache.get(key)
+        if hit and now - hit[0] < _RIGHTS_TTL:
+            return hit[1]
+    rows = db.execute(
+        text(
+            """
+            SELECT 'R' AS src, cRight, bAllow
+            FROM [SOAssistant].dbo._tb_SORoleRight WHERE cRole = :role
+            UNION ALL
+            SELECT 'U', ur.cRight, ur.bAllow
+            FROM [SOAssistant].dbo._tb_SOAppUserRight ur
+            JOIN [SOAssistant].dbo._tb_SOAppUsers u ON u.idAppUser = ur.idAppUser
+            JOIN [BA_00_LPD_CON].dbo._rtblAgents g ON g.idAgents = u.iAgentID
+            WHERE LOWER(g.cAgentName) = LOWER(:username)
+            """
+        ),
+        {"role": r, "username": (username or "").strip()},
+    ).all()
+    rights = effective_rights(
+        r,
+        [(k, bool(a)) for s, k, a in rows if s == "R"],
+        [(k, bool(a)) for s, k, a in rows if s == "U"],
+    )
+    with _rights_lock:
+        _rights_cache[key] = (now, rights)
+    return rights
+
+
+def get_current_rights(
+    username: str = Depends(get_current_user),
+    role: str = Depends(get_current_user_role),
+    db: Session = Depends(get_db),
+) -> frozenset:
+    """FastAPI dependency — the caller's rights."""
+    return load_rights(db, username, role)
+
+
+def require_right(*keys: str):
+    """FastAPI dependency: 403 unless the caller has ANY of `keys`."""
+    unknown = [k for k in keys if k not in RIGHT_KEYS]
+    if unknown or not keys:
+        raise ValueError(f"Unknown right(s) {unknown!r}")
+
+    def _dep(rights: frozenset = Depends(get_current_rights)) -> frozenset:
+        if not any(k in rights for k in keys):
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "You don't have access to this. Ask an admin to give you access on Users & Roles.",
+            )
+        return rights
 
     return _dep
 

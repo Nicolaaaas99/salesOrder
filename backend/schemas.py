@@ -21,6 +21,8 @@ class LoginResponse(BaseModel):
     # Login is gated on membership so this is always present on a
     # successful LoginResponse.
     role: str
+    # Access rights (auth.RIGHTS) the user holds — every screen checks these.
+    rights: List[str] = []
     default_warehouse_code: Optional[str] = None
     # Mirrors OrdersDf.bForceExtOrderNum — when True, the frontend blocks
     # saving an order without an External Order number and the backend
@@ -32,8 +34,18 @@ class MeResponse(BaseModel):
     username: str
     agent_id: Optional[int] = None
     role: str
+    rights: List[str] = []
     default_warehouse_code: Optional[str] = None
     force_ext_order_num: bool = False
+
+
+class MyBadges(BaseModel):
+    """Pricing tab badges (by the caller's rights)."""
+    reviews: int = 0              # imports awaiting price approval
+    batches_to_approve: int = 0   # price batches awaiting approval
+    batches_sent_back: int = 0    # the caller's batches sent back to them
+    deals_to_approve: int = 0     # deal loads awaiting approval
+    deals_sent_back: int = 0      # the caller's deal loads sent back to them
 
 
 # ---------- Admin: Users & Roles screen ------------------------------
@@ -55,8 +67,35 @@ class AdminUserRow(BaseModel):
     is_active: Optional[bool] = None
     registered_at: Optional[datetime] = None
     registered_by: Optional[str] = None
-    # _rtblAgents.iDefWhseId as a code (e.g. 01.HOF_MAK); None = not set.
+    # _tb_SOAppUsers.iDefWhseID as a code (e.g. 01.HOF_MAK); None = not set.
     default_warehouse_code: Optional[str] = None
+    # Rights the user has (role defaults + own changes; ADMIN = all), and
+    # the user's own changes: {right: True/False}.
+    rights: List[str] = []
+    right_overrides: Dict[str, bool] = {}
+
+
+class RightInfo(BaseModel):
+    key: str
+    area: str
+    label: str
+
+
+class AccessSetup(BaseModel):
+    """Users & Roles → access: every right, and each role's defaults."""
+    rights: List[RightInfo]
+    role_defaults: Dict[str, List[str]]          # AGENT / SUPERVISOR
+    built_in_defaults: Dict[str, List[str]]
+
+
+class RoleDefaultsUpdate(BaseModel):
+    rights: List[str]                            # the role's full default set
+
+
+class UserRightsUpdate(BaseModel):
+    """The user's own changes: {right: True (give) / False (take away)};
+    rights left out follow the role."""
+    overrides: Dict[str, bool]
 
 
 class UserPresence(BaseModel):
@@ -79,7 +118,7 @@ class AdminUserUpdate(BaseModel):
     the role."""
     role: Optional[str] = None
     is_active: Optional[bool] = None
-    # One of the DC warehouse codes. Writes the agent's Evolution record.
+    # One of the DC warehouse codes. Stored in OUR users table only.
     default_warehouse_code: Optional[str] = None
 
 
@@ -174,6 +213,11 @@ class CustomerPrice(BaseModel):
     # (see services.pricing.price_list_row_broken). Warning only — the app
     # charges excl + VAT; the order is never blocked.
     price_list_broken: bool = False
+    # Set when the price is a SCHEDULED price-list change (Pricing tab)
+    # effective on/before the delivery date but not yet in Evolution: the
+    # line is flagged and the order recorded (_tb_SOPriceScheduledUse).
+    scheduled_change_id: Optional[int] = None
+    scheduled_from: Optional[date] = None
 
 
 class CustomerPricesRequest(BaseModel):
@@ -233,6 +277,9 @@ class SalesOrderLineInput(BaseModel):
     tax_type_id: Optional[int] = None
     discount_percent: float = 0.0
     project_code: Optional[str] = None
+    # The line charges a scheduled price-list change not yet in Evolution
+    # (CustomerPrice.scheduled_change_id): recorded after the save.
+    scheduled_change_id: Optional[int] = None
 
 
 class SalesOrderCreate(BaseModel):
@@ -416,6 +463,8 @@ class CustomerDealItem(BaseModel):
     source: str = "Price List"       # 'Customer Deal' | 'Group Deal'
     unit_price: float = 0.0
     unit_price_incl: float = 0.0
+    scheduled_change_id: Optional[int] = None   # see CustomerPrice
+    scheduled_from: Optional[date] = None
 
 
 # ---------- Analytics — Customer History (lazy-loaded pivot) ----------
@@ -685,6 +734,8 @@ class OrderSuggestion(BaseModel):
     unit_price: float
     unit_price_incl: float = 0.0
     price_list_broken: bool = False   # see CustomerPrice.price_list_broken
+    scheduled_change_id: Optional[int] = None   # see CustomerPrice
+    scheduled_from: Optional[date] = None
     non_zero_weeks: int
     total_weeks: int
     # Pending (open-SO) qty for this stock + customer — shown next to the

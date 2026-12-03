@@ -68,6 +68,7 @@ def client_as():
         db = FakeDB()
         main.app.dependency_overrides[auth.get_current_user] = lambda: user
         main.app.dependency_overrides[auth.get_current_user_role] = lambda: role
+        main.app.dependency_overrides[auth.get_current_rights] = lambda: auth.effective_rights(role)
         main.app.dependency_overrides[get_db] = lambda: db
         return TestClient(main.app), db
     yield _make
@@ -95,7 +96,9 @@ def test_supervisor_can_only_change_an_agents_warehouse(client_as):
     c, db = client_as("SUPERVISOR")
     r = c.patch("/api/admin/users/11", json={"default_warehouse_code": "01.HOF_POL"})
     assert r.status_code == 200
-    assert any("SET iDefWhseId" in sql for sql, _ in db.calls)
+    # Our users table only — never Evolution's agent record.
+    assert any("_tb_SOAppUsers SET iDefWhseID" in sql for sql, _ in db.calls)
+    assert not any("_rtblAgents SET" in sql for sql, _ in db.calls)
     # Not another supervisor's, not roles, not activation, not adding.
     assert c.patch("/api/admin/users/12", json={"default_warehouse_code": "01.HOF_POL"}).status_code == 403
     assert c.patch("/api/admin/users/11", json={"role": "SUPERVISOR"}).status_code == 403

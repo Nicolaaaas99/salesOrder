@@ -1,6 +1,8 @@
 import { Fragment, useEffect, useState } from "react";
 import { FileText, RefreshCw } from "lucide-react";
 import { api } from "../api/client";
+import { confirmDialog } from "./ConfirmDialog";
+import { Toast } from "./Toast";
 import type {
   BrokenPriceRow,
   ImportReviewStatus,
@@ -10,87 +12,51 @@ import type {
 } from "../api/types";
 import { useAuth } from "../context/AuthContext";
 import { extractErrorMsg, fmtCurrency, fmtNumber } from "../utils/format";
+import { fmtPrice } from "../utils/price";
 
 /**
- * Price Review (Sales Orders → Price review).
+ * Price Review (Pricing → Price review): orders for review — imported POs
+ * an agent handed to a supervisor because a PO price is too far from ours.
+ * Supervisors see all and open them to set prices / create / reject; agents
+ * see their own.
  *
- *  1. Orders for review — imported POs an agent handed to a supervisor
- *     because a PO price is too far from ours. Supervisors see all and open
- *     them to set prices / create / reject; agents see their own.
- *  2. PO price differences — imported PO lines whose PO price disagreed
- *     with ours, as group → customer → PO (supervisors). Settled lines are
- *     archived so only what still needs fixing loads.
- *  3. Broken price-list rows — stored incl doesn't match excl + VAT
- *     (supervisors).
+ * Also exported for Price Alerts (Pricing → Price alerts, supervisors):
+ *  - PoDifferencesTab — imported PO lines whose PO price disagreed with
+ *    ours, as group → customer → PO. Settled lines are archived.
+ *  - BrokenRowsTab — price-list rows whose incl doesn't match excl + VAT.
  *
  * PERFORMANCE: every list loads only when its tab is opened or Refresh is
  * clicked — no timers.
  */
 
-type Tab = "reviews" | "po" | "broken";
-
 type Props = {
-  onBack: () => void;
+  /** "← Back" to the Pricing tab's landing page. */
+  onBack?: () => void;
   onOpenReview: (id: number) => void;
 };
 
 export function PriceReviewScreen({ onBack, onOpenReview }: Props) {
-  const { role } = useAuth();
-  const isSupervisor = role === "SUPERVISOR" || role === "ADMIN";
-  const [tab, setTab] = useState<Tab>("reviews");
+  const { can } = useAuth();
+  // Every import awaiting review (and act on it): "pricereview.approve".
+  const isSupervisor = can("pricereview.approve");
 
   return (
     <div className="screen">
       <div className="screen-header">
         <div className="screen-header-title">
-          <button className="btn btn-ghost" onClick={onBack} title="Back to Sales Orders">
-            ← Back
-          </button>
-          <h1>Price review</h1>
+          {onBack && (
+            <button className="btn btn-ghost" onClick={onBack} title="Back to Pricing">
+              ← Back
+            </button>
+          )}
+          <h1>Price Review</h1>
         </div>
       </div>
-      <div className="flex gap-1 px-3 border-b border-gray-200">
-        <TabButton active={tab === "reviews"} onClick={() => setTab("reviews")}>
-          Orders for review
-        </TabButton>
-        {isSupervisor && (
-          <>
-            <TabButton active={tab === "po"} onClick={() => setTab("po")}>
-              PO price differences
-            </TabButton>
-            <TabButton active={tab === "broken"} onClick={() => setTab("broken")}>
-              Broken price-list rows
-            </TabButton>
-          </>
-        )}
-      </div>
-      {tab === "reviews" && (
-        <ReviewsTab isSupervisor={isSupervisor} onOpenReview={onOpenReview} />
-      )}
-      {tab === "po" && isSupervisor && <PoDifferencesTab />}
-      {tab === "broken" && isSupervisor && <BrokenRowsTab />}
+      <ReviewsTab isSupervisor={isSupervisor} onOpenReview={onOpenReview} />
     </div>
   );
 }
 
-function TabButton({
-  active, onClick, children,
-}: { active: boolean; onClick: () => void; children: React.ReactNode }) {
-  return (
-    <button
-      onClick={onClick}
-      className={`px-3 py-2 text-sm border-b-2 -mb-px ${
-        active
-          ? "border-blue-600 text-blue-700 font-semibold"
-          : "border-transparent text-gray-600 hover:text-gray-900"
-      }`}
-    >
-      {children}
-    </button>
-  );
-}
-
-/** Loads on mount and on Refresh only. */
 function useOnDemand<T>(load: () => Promise<T>, deps: unknown[] = []) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -111,12 +77,14 @@ function useOnDemand<T>(load: () => Promise<T>, deps: unknown[] = []) {
 }
 
 function Toolbar({
-  loading, refresh, children,
-}: { loading: boolean; refresh: () => void; children?: React.ReactNode }) {
+  loading, refresh, children, right,
+}: { loading: boolean; refresh: () => void; children?: React.ReactNode; right?: React.ReactNode }) {
   return (
-    <div className="flex items-center gap-2 p-3">
+    <div className="flex flex-wrap items-center gap-2 p-3">
       {children}
-      <button className="btn btn-secondary ml-auto" onClick={refresh} disabled={loading}>
+      <span className="flex-1" />
+      {right}
+      <button className="btn btn-secondary" onClick={refresh} disabled={loading}>
         <RefreshCw className="w-4 h-4" /> {loading ? "Loading…" : "Refresh"}
       </button>
     </div>
@@ -170,7 +138,7 @@ function ReviewsTab({
             <th className="px-2 py-1.5">Customer</th>
             <th className="px-2 py-1.5">PO</th>
             <th className="px-2 py-1.5">Delivery</th>
-            <th className="px-2 py-1.5 text-right">PO total</th>
+            <th className="px-2 py-1.5 text-right">PO Total</th>
             <th className="px-2 py-1.5 text-right">Lines</th>
             <th className="px-2 py-1.5">Note</th>
             <th className="px-2 py-1.5">Status</th>
@@ -265,11 +233,20 @@ function matchesFilter(l: PoDiffLine, f: DiffFilter) {
   return l.status === f;
 }
 
-function PoDifferencesTab() {
+export function PoDifferencesTab({
+  onCount,
+  onOpenBatch,
+  onOpenBatches,
+}: { onCount?: (n: number) => void; onOpenBatch?: (id: number) => void; onOpenBatches?: () => void } = {}) {
   const [allPos, setAllPos] = useState(false);
   const { data, error, loading, refresh } = useOnDemand(
     () => api.getPoPriceDifferences(allPos), [allPos],
   );
+  // Lines still to fix (the open lines), for the tab's count.
+  useEffect(() => {
+    if (data) onCount?.(data.lines.length);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
   const [openKey, setOpenKey] = useState<string | null>(null);
   const pos = data?.pos ?? [];
   const lines = data?.lines ?? [];
@@ -282,6 +259,8 @@ function PoDifferencesTab() {
         openLines={lines.filter((l) => poKey(l) === openKey)}
         onBack={() => setOpenKey(null)}
         onChanged={refresh}
+        onOpenBatch={onOpenBatch}
+        onOpenBatches={onOpenBatches}
       />
     );
   }
@@ -291,11 +270,10 @@ function PoDifferencesTab() {
       <Toolbar loading={loading} refresh={refresh}>
         <label className="inline-flex items-center gap-1.5 text-xs">
           <input type="checkbox" checked={allPos} onChange={(e) => setAllPos(e.target.checked)} />
-          Show POs with nothing to fix
+          Show Settled POs
         </label>
         <span className="text-xs text-gray-600">
-          Lines leave "to fix" only when the price is fixed in Evolution (or is within 5c), or a
-          supervisor dismisses them with a reason. Open a PO to see its archived lines.
+          A line stays here until our price is fixed (or within 5c) or it's dismissed with a reason.
         </span>
       </Toolbar>
       {error && <div className="px-3 text-sm text-red-700">{error}</div>}
@@ -454,13 +432,56 @@ function CountChips({ c }: { c: Counts }) {
 }
 
 function PoDetail({
-  po, openLines, onBack, onChanged,
+  po, openLines, onBack, onChanged, onOpenBatch, onOpenBatches,
 }: {
   po: PoDiffPo;
   openLines: PoDiffLine[];
   onBack: () => void;
   onChanged: () => void;
+  onOpenBatch?: (id: number) => void;
+  onOpenBatches?: () => void;
 }) {
+  // "Our price is wrong": ticked lines -> a draft price batch (price-list
+  // prices) / deal load (deal prices) at the PO price, approved as usual.
+  const [picked, setPicked] = useState<Set<number>>(new Set());
+  const [fixing, setFixing] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  // The notice names several price batches: clicking it opens Price Batches.
+  const [noticeToBatches, setNoticeToBatches] = useState(false);
+  const fixable = (l: PoDiffLine) => l.status === "PROBLEM" && l.pending_batch_id == null && l.pending_load_id == null;
+  async function fixPicked() {
+    const lines = openLines.filter((l) => picked.has(l.id) && fixable(l));
+    if (!lines.length) return;
+    const deals = lines.filter((l) => (l.source_now ?? "").includes("Deal")).length;
+    const ok = await confirmDialog({
+      title: "Fix Our Price?",
+      message:
+        `Our price becomes the PO price for ${lines.length} item${lines.length === 1 ? "" : "s"}. ` +
+        (lines.length - deals ? `Price-list prices go into a draft price batch (effective today, for everyone on that price list). ` : "") +
+        (deals ? `Deal prices go into a draft deal load for that customer / group. ` : "") +
+        "Nothing changes until it's approved.",
+      confirmLabel: "Create the draft",
+    });
+    if (!ok) return;
+    setFixing(true);
+    setMsg(null);
+    try {
+      const r = await api.fixPoDiffLines(lines.map((l) => l.id));
+      setPicked(new Set());
+      const parts: string[] = [];
+      if (r.batch_ids.length) parts.push(`price batch ${r.batch_ids.map((b) => "#" + b).join(", ")}`);
+      if (r.load_ids.length) parts.push(`deal load ${r.load_ids.map((b) => "#" + b).join(", ")} (Volume Discount Contracts → Deal Loads)`);
+      const skipped = r.skipped.length ? ` Not fixed: ${r.skipped.map((x) => `${x.stock_code} (${x.reason})`).join(", ")}.` : "";
+      setNoticeToBatches(r.batch_ids.length > 1);
+      setNotice(`Draft ${parts.join(" and ") || "nothing"} created. Approve it to fix our price.${skipped}`);
+      onChanged();
+      if (r.batch_ids.length === 1 && !r.load_ids.length && onOpenBatch) onOpenBatch(r.batch_ids[0]);
+    } catch (e) {
+      setMsg(extractErrorMsg(e, "Could not create the fix"));
+    } finally {
+      setFixing(false);
+    }
+  }
   const [filter, setFilter] = useState<DiffFilter>(po.to_fix > 0 ? "PROBLEM" : "ALL");
   const [archived, setArchived] = useState<PoDiffLine[] | null>(null);
   const [archivedErr, setArchivedErr] = useState<string | null>(null);
@@ -476,8 +497,12 @@ function PoDetail({
     setSaving(true);
     setDismissErr(null);
     try {
-      await api.dismissPoDiffLine(dismissing.line.id, dismissing.reason.trim());
+      const r = await api.dismissPoDiffLine(dismissing.line.id, dismissing.reason.trim());
       setDismissing(null);
+      if (r.fix_note) {
+        setNoticeToBatches(false);
+        setNotice(r.fix_note);
+      }
       onChanged();
     } catch (e) {
       setDismissErr(extractErrorMsg(e, "Could not dismiss the line"));
@@ -560,11 +585,41 @@ function PoDetail({
             </button>
           ))}
         </div>
+        <span className="flex-1" />
+        <span className="text-xs text-gray-600">{picked.size} ticked</span>
+        <button
+          className="btn btn-primary"
+          disabled={fixing || picked.size === 0}
+          onClick={fixPicked}
+          title="Our price is wrong: set it to the PO price (draft price batch / deal load, approved as usual)"
+        >
+          {fixing ? "Creating…" : "Fix Our Price"}
+        </button>
       </div>
+      <Toast
+        message={notice}
+        onClose={() => {
+          setNotice(null);
+          setNoticeToBatches(false);
+        }}
+        onClick={noticeToBatches && onOpenBatches ? onOpenBatches : undefined}
+        action={noticeToBatches && onOpenBatches ? { label: "Open Price Batches", onClick: onOpenBatches } : undefined}
+      />
       {(msg || archivedErr) && <div className="px-3 pb-2 text-sm text-red-700">{msg || archivedErr}</div>}
       <table className="w-full text-xs border-collapse">
         <thead className="bg-gray-100">
           <tr className="text-gray-700 border-b border-gray-300 text-left">
+            <th className="px-2 py-1.5 w-6">
+              {/* Only when a line here can be fixed (settled / dismissed
+                  lines can't be ticked, so the box did nothing). */}
+              {rows.some(fixable) && (
+                <input
+                  type="checkbox"
+                  checked={rows.filter(fixable).every((l) => picked.has(l.id))}
+                  onChange={(e) => setPicked(e.target.checked ? new Set(rows.filter(fixable).map((l) => l.id)) : new Set())}
+                />
+              )}
+            </th>
             <th className="px-2 py-1.5">Status</th>
             <th className="px-2 py-1.5">Item</th>
             <th className="px-2 py-1.5 text-right">Qty</th>
@@ -583,6 +638,21 @@ function PoDetail({
               className={`border-b border-gray-200 align-top ${r.status === "PROBLEM" ? "bg-amber-50" : ""}`}
             >
               <td className="px-2 py-1.5">
+                {fixable(r) && (
+                  <input
+                    type="checkbox"
+                    checked={picked.has(r.id)}
+                    onChange={() =>
+                      setPicked((p) => {
+                        const n = new Set(p);
+                        n.has(r.id) ? n.delete(r.id) : n.add(r.id);
+                        return n;
+                      })
+                    }
+                  />
+                )}
+              </td>
+              <td className="px-2 py-1.5">
                 <DiffStatusChip row={r} />
                 {r.status === "DISMISSED" && (
                   <div className="text-gray-600 mt-0.5 max-w-[14rem]" title={`Dismissed by ${r.archived_by}`}>
@@ -598,17 +668,17 @@ function PoDetail({
               <td className="px-2 py-1.5">
                 <SourceCell row={r} />
               </td>
-              <td className="px-2 py-1.5 text-right">{fmtNumber(r.po_price)}</td>
+              <td className="px-2 py-1.5 text-right">{fmtPrice(r.po_price)}</td>
               <td className="px-2 py-1.5 text-right">
-                {r.our_price_now != null ? fmtNumber(r.our_price_now) : "—"}
+                {r.our_price_now != null ? fmtPrice(r.our_price_now) : "—"}
                 {r.our_price_now != null && Math.abs(r.our_price_now - r.our_price_then) >= 0.005 && (
                   <div className="text-gray-500" title="Ours when the order was imported">
-                    was {fmtNumber(r.our_price_then)}
+                    was {fmtPrice(r.our_price_then)}
                   </div>
                 )}
                 {r.our_price_now == null && (
                   <div className="text-gray-500" title="Ours when the order was imported">
-                    was {fmtNumber(r.our_price_then)}
+                    was {fmtPrice(r.our_price_then)}
                   </div>
                 )}
               </td>
@@ -623,6 +693,20 @@ function PoDetail({
                 <ChargeChip row={r} />
               </td>
               <td className="px-2 py-1.5 text-right whitespace-nowrap">
+                {r.pending_batch_id != null && (
+                  <button
+                    className="mr-2 text-blue-700 underline"
+                    onClick={() => onOpenBatch?.(r.pending_batch_id!)}
+                    title="A price batch changes this price: approve it to fix the line"
+                  >
+                    in batch #{r.pending_batch_id}
+                  </button>
+                )}
+                {r.pending_load_id != null && (
+                  <span className="mr-2 text-blue-700" title="Open it under Volume Discount Contracts → Deal Loads">
+                    in deal load #{r.pending_load_id}
+                  </span>
+                )}
                 {r.status === "PROBLEM" && (
                   <button
                     className="text-gray-600 hover:text-gray-900 hover:underline"
@@ -638,7 +722,7 @@ function PoDetail({
           ))}
           {rows.length === 0 && (
             <tr>
-              <td colSpan={9} className="px-2 py-6 text-center text-gray-500">
+              <td colSpan={10} className="px-2 py-6 text-center text-gray-500">
                 {needArchived && !archived && !archivedErr ? "Loading…" : "Nothing in this list."}
               </td>
             </tr>
@@ -657,9 +741,9 @@ function PoDetail({
                 <span className="font-mono font-semibold">{dismissing.line.stock_code}</span>{" "}
                 {dismissing.line.description}
                 <div className="text-gray-600 mt-0.5">
-                  PO {fmtNumber(dismissing.line.po_price)} · ours{" "}
-                  {dismissing.line.our_price_now != null ? fmtNumber(dismissing.line.our_price_now) : "—"}
-                  {dismissing.line.diff_now != null && <> · diff {fmtNumber(dismissing.line.diff_now)}</>}
+                  PO {fmtPrice(dismissing.line.po_price)} · ours{" "}
+                  {dismissing.line.our_price_now != null ? fmtPrice(dismissing.line.our_price_now) : "—"}
+                  {dismissing.line.diff_now != null && <> · diff {fmtPrice(dismissing.line.diff_now)}</>}
                 </div>
               </div>
               <label className="block">
@@ -678,6 +762,14 @@ function PoDetail({
                   }}
                 />
               </label>
+              {(dismissing.line.pending_batch_id != null || dismissing.line.pending_load_id != null) && (
+                <div className="rounded border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-900">
+                  A fix is on its way
+                  {dismissing.line.pending_batch_id != null && <> (price batch #{dismissing.line.pending_batch_id})</>}
+                  {dismissing.line.pending_load_id != null && <> (deal load #{dismissing.line.pending_load_id})</>}. If it's
+                  still a draft, this price is taken out of it, and an empty draft is deleted.
+                </div>
+              )}
               {dismissErr && <div className="text-xs text-red-700">{dismissErr}</div>}
             </div>
             <div className="px-4 py-3 border-t flex justify-end gap-2">
@@ -779,51 +871,126 @@ function SourceCell({ row }: { row: PoDiffLine }) {
   );
 }
 
-function BrokenRowsTab() {
+const brokenKey = (r: BrokenPriceRow) => `${r.price_list_id}:${r.stock_id}:${r.whse_id}`;
+
+export function BrokenRowsTab({ onCount }: { onCount?: (n: number) => void } = {}) {
   const { data, error, loading, refresh } = useOnDemand(() => api.getBrokenPriceRows());
   const rows: BrokenPriceRow[] = data ?? [];
+  const { can } = useAuth();
+  const canFix = can("pricing.approve");
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [fixErr, setFixErr] = useState<string | null>(null);
+  const allPicked = rows.length > 0 && rows.every((r) => picked.has(brokenKey(r)));
+  async function fix() {
+    const chosen = rows.filter((r) => picked.has(brokenKey(r)));
+    if (!chosen.length) return;
+    // The choice is made in the confirmation itself (2026-12-03).
+    const choice = { keep: "EXCL" as KeepChoice };
+    const ok = await confirmDialog({
+      title: "Fix These Prices in Evolution?",
+      message: <KeepPicker count={chosen.length} onChange={(k) => (choice.keep = k)} />,
+      confirmLabel: "Fix in Evolution",
+    });
+    if (!ok) return;
+    const keep = choice.keep;
+    setBusy(true);
+    setFixErr(null);
+    try {
+      const r = await api.fixBrokenPriceRows(
+        chosen.map((x) => ({ price_list_id: x.price_list_id, stock_id: x.stock_id, whse_id: x.whse_id })),
+        keep,
+      );
+      setPicked(new Set());
+      setNotice(`${r.fixed} price${r.fixed === 1 ? "" : "s"} fixed in Evolution.${r.skipped ? ` ${r.skipped} skipped (already fixed, or no price to keep).` : ""}`);
+      refresh();
+    } catch (e) {
+      setFixErr(extractErrorMsg(e, "Could not fix the prices"));
+    } finally {
+      setBusy(false);
+    }
+  }
+  useEffect(() => {
+    if (data) onCount?.(data.length);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
   return (
     <div className="flex-1 overflow-auto">
-      <Toolbar loading={loading} refresh={refresh}>
+      <Toolbar
+        loading={loading}
+        refresh={refresh}
+        right={
+          canFix && (
+            <>
+              <span className="text-xs text-gray-600">{picked.size} ticked</span>
+              <button className="btn btn-primary" disabled={busy || picked.size === 0} onClick={fix}>
+                {busy ? "Fixing…" : "Fix in Evolution"}
+              </button>
+            </>
+          )
+        }
+      >
         <span className="text-xs text-gray-600">
-          Price-list rows (warehouses 48 / 49) whose stored incl doesn't match excl + VAT.
-          Orders keyed in Evolution charge the stored incl; the app charges the correct one.
-          Overcharges first. Customers with a deal on the item aren't affected.
+          01.HOF_MAK / 01.HOF_POL prices whose incl doesn't equal excl + VAT. Evolution charges the
+          wrong incl; this app charges the right one. Customers with a deal aren't affected.
         </span>
       </Toolbar>
-      {error && <div className="px-3 text-sm text-red-700">{error}</div>}
+      {(error || fixErr) && <div className="px-3 text-sm text-red-700">{error || fixErr}</div>}
+      <Toast message={notice} onClose={() => setNotice(null)} />
       <table className="w-full text-xs border-collapse">
         <thead className="bg-gray-100">
           <tr className="text-gray-700 border-b border-gray-300 text-left">
+            {canFix && (
+              <th className="px-2 py-1.5 w-6">
+                <input type="checkbox" checked={allPicked} onChange={() => setPicked(allPicked ? new Set() : new Set(rows.map(brokenKey)))} />
+              </th>
+            )}
             <th className="px-2 py-1.5">Effect</th>
-            <th className="px-2 py-1.5">Price list</th>
+            <th className="px-2 py-1.5">Price List</th>
             <th className="px-2 py-1.5">Whse</th>
             <th className="px-2 py-1.5">Item</th>
             <th className="px-2 py-1.5 text-right">Excl</th>
-            <th className="px-2 py-1.5 text-right">Stored incl</th>
+            <th className="px-2 py-1.5 text-right">Stored Incl</th>
             <th className="px-2 py-1.5 text-right">VAT %</th>
-            <th className="px-2 py-1.5 text-right">Correct incl</th>
+            <th className="px-2 py-1.5 text-right">Correct Incl</th>
             <th className="px-2 py-1.5 text-right">Diff</th>
             <th className="px-2 py-1.5 text-right">Customers</th>
           </tr>
         </thead>
         <tbody>
-          {rows.map((r, i) => (
+          {rows.map((r) => (
             <tr
-              key={i}
+              key={brokenKey(r)}
               className={`border-b border-gray-200 ${r.diff > 0 ? "bg-red-50" : ""}`}
             >
+              {canFix && (
+                <td className="px-2 py-1.5">
+                  <input
+                    type="checkbox"
+                    checked={picked.has(brokenKey(r))}
+                    onChange={() =>
+                      setPicked((p) => {
+                        const n = new Set(p);
+                        const k = brokenKey(r);
+                        n.has(k) ? n.delete(k) : n.add(k);
+                        return n;
+                      })
+                    }
+                  />
+                </td>
+              )}
               <td className="px-2 py-1.5">{r.effect}</td>
               <td className="px-2 py-1.5">{r.price_list}</td>
               <td className="px-2 py-1.5">{r.whse}</td>
               <td className="px-2 py-1.5">
                 <span className="font-mono font-semibold">{r.stock_code}</span> {r.description}
               </td>
-              <td className="px-2 py-1.5 text-right">{fmtNumber(r.stored_excl)}</td>
-              <td className="px-2 py-1.5 text-right">{fmtNumber(r.stored_incl)}</td>
+              <td className="px-2 py-1.5 text-right">{fmtPrice(r.stored_excl)}</td>
+              <td className="px-2 py-1.5 text-right">{fmtPrice(r.stored_incl)}</td>
               <td className="px-2 py-1.5 text-right">{r.vat_pct}</td>
-              <td className="px-2 py-1.5 text-right">{fmtNumber(r.correct_incl)}</td>
-              <td className="px-2 py-1.5 text-right">{fmtNumber(r.diff)}</td>
+              <td className="px-2 py-1.5 text-right">{fmtPrice(r.correct_incl)}</td>
+              <td className="px-2 py-1.5 text-right">{fmtPrice(r.diff)}</td>
               <td className="px-2 py-1.5 text-right">{r.customers}</td>
             </tr>
           ))}
@@ -853,8 +1020,36 @@ function ChargeChip({ row }: { row: PoDiffLine }) {
       <span className={`inline-block rounded border px-1.5 py-0.5 text-[10px] font-semibold ${cls}`}>
         {row.charged}
       </span>{" "}
-      {fmtNumber(row.charged_price)}
+      {fmtPrice(row.charged_price)}
       {row.charged_auto && <span className="text-gray-500"> auto</span>}
     </span>
+  );
+}
+
+type KeepChoice = "EXCL" | "INCL";
+
+/** Broken rows: which stored price to keep, chosen in the confirmation. */
+function KeepPicker({ count, onChange }: { count: number; onChange: (k: KeepChoice) => void }) {
+  const [keep, setKeep] = useState<KeepChoice>("EXCL");
+  return (
+    <div className="text-left space-y-2">
+      <select
+        className="input text-xs py-1 w-full"
+        value={keep}
+        onChange={(e) => {
+          const k = e.target.value as KeepChoice;
+          setKeep(k);
+          onChange(k);
+        }}
+      >
+        <option value="EXCL">Keep the excl, correct the incl</option>
+        <option value="INCL">Keep the incl, correct the excl</option>
+      </select>
+      <p>
+        {count} row{count === 1 ? "" : "s"}:{" "}
+        {keep === "EXCL" ? "keep the excl and set the incl to excl + VAT." : "keep the incl and set the excl to incl less VAT."}{" "}
+        Written to Evolution now and logged.
+      </p>
+    </div>
   );
 }

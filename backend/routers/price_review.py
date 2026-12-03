@@ -18,7 +18,7 @@ from pydantic import BaseModel
 from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
 
-from auth import get_current_user, require_min_role
+from auth import get_current_rights, get_current_user, require_right
 from database import get_db
 from services.order_import.validate import (
     PO_ABOVE_OURS_TOL,
@@ -35,7 +35,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter(
     prefix="/price-review",
     tags=["price-review"],
-    dependencies=[Depends(require_min_role("SUPERVISOR"))],
+    # Broken price-list rows + PO price differences (Pricing -> Price
+    # alerts): anyone who drafts or approves price batches.
+    dependencies=[Depends(require_right("pricing.draft"))],
 )
 
 
@@ -51,6 +53,10 @@ class BrokenPriceRow(BaseModel):
     correct_incl: float
     diff: float
     customers: int
+    # The Evolution row (for the fix).
+    price_list_id: int = 0
+    stock_id: int = 0
+    whse_id: int = 0
 
 
 class PoDiffLine(BaseModel):
@@ -94,6 +100,12 @@ class PoDiffLine(BaseModel):
     deal_for: str = ""                # deal's customer account / customer group
     deal_from: Optional[str] = None
     deal_to: Optional[str] = None
+    # A fix already on its way (Fix our price): the price batch / deal load
+    # that changes this item for this customer and isn't applied yet.
+    pending_batch_id: Optional[int] = None
+    pending_load_id: Optional[int] = None
+    # Dismiss only: what happened to the fix that was on its way.
+    fix_note: str = ""
 
 
 class PoDiffPo(BaseModel):
@@ -129,7 +141,8 @@ SELECT Effect      = CASE WHEN CAST(PR.fInclPrice AS decimal(19, 6)) > C.Correct
        CorrectIncl = CAST(C.CorrectIncl AS float),
        Diff        = CAST(CAST(PR.fInclPrice AS decimal(19, 6)) - C.CorrectIncl AS float),
        Customers   = (SELECT COUNT(*) FROM dbo.Client CL
-                      WHERE CL.iARPriceListNameID = PR.iPriceListNameID)
+                      WHERE CL.iARPriceListNameID = PR.iPriceListNameID),
+       PriceListId = PR.iPriceListNameID, StockId = PR.iStockID, WhseId = PR.iWarehouseID
 FROM dbo._etblPriceListPrices PR
 JOIN dbo._etblPriceListName PN ON PN.IDPriceListName = PR.iPriceListNameID
 JOIN dbo.StkItem STK           ON STK.StockLink      = PR.iStockID
@@ -142,7 +155,7 @@ CROSS APPLY (
 ) T
 CROSS APPLY (
     SELECT CorrectIncl = ROUND(CAST(PR.fExclPrice AS decimal(19, 6))
-                               * (1 + CAST(T.TaxRate AS decimal(9, 4)) / 100), 2)
+                               * (1 + CAST(T.TaxRate AS decimal(9, 4)) / 100), 5, 1)  -- 5 dp, rounded down
 ) C
 WHERE PR.fExclPrice > 0
   AND STK.ItemActive = 1
@@ -163,7 +176,9 @@ SELECT PD.idPriceDecision, PD.cCustomerAccount, PD.cPONumber, PD.cOrderNum,
        PD.fChargedIncl, PD.cChoice, PD.bAuto,
        ArchivedAt = CONVERT(varchar(16), PD.dtArchivedAt, 120),
        PD.cArchiveStatus, PD.cArchivedBy, PD.fOursAtArchive, PD.cSourceAtArchive,
-       PD.cArchiveNote
+       PD.cArchiveNote,
+       PriceListId = CL.iARPriceListNameID, StockId = STK.StockLink,
+       CustomerDC = CL.DCLink, CustomerGroupId = CL.iClassID
 FROM {table} PD
 LEFT JOIN dbo.Client CL   ON CL.Account = PD.cCustomerAccount COLLATE DATABASE_DEFAULT
 LEFT JOIN dbo.StkItem STK ON STK.Code   = PD.cStockCode       COLLATE DATABASE_DEFAULT
@@ -221,7 +236,8 @@ WHERE AD.Account = :account
   AND AD.StockCode IN :codes
   AND AD.dEffDate <= :as_of
   AND AD.dExpDate >= :as_of
-ORDER BY AD.StockCode, CASE AD.DealType WHEN 'Customer Deal' THEN 1 ELSE 2 END
+ORDER BY AD.StockCode, CASE AD.DealType WHEN 'Customer Deal' THEN 1 ELSE 2 END,
+         AD.dEffDate DESC, AD.iVDLnID DESC
 """
 
 
@@ -233,10 +249,11 @@ def broken_rows(db: Session = Depends(get_db)):
             effect=r["Effect"], price_list=r["PriceList"] or "", whse=r["Whse"] or "",
             stock_code=(r["StockCode"] or "").strip(),
             description=(r["Description"] or "").strip(),
-            stored_excl=round(r["StoredExcl"] or 0, 2),
-            stored_incl=round(r["StoredIncl"] or 0, 2),
-            vat_pct=r["VatPct"] or 0, correct_incl=round(r["CorrectIncl"] or 0, 2),
-            diff=round(r["Diff"] or 0, 2), customers=int(r["Customers"] or 0),
+            stored_excl=round(r["StoredExcl"] or 0, 5),
+            stored_incl=round(r["StoredIncl"] or 0, 5),
+            vat_pct=r["VatPct"] or 0, correct_incl=round(r["CorrectIncl"] or 0, 5),
+            diff=round(r["Diff"] or 0, 5), customers=int(r["Customers"] or 0),
+            price_list_id=int(r["PriceListId"]), stock_id=int(r["StockId"]), whse_id=int(r["WhseId"]),
         )
         for r in rows
     ]
@@ -318,7 +335,7 @@ def _group_name(scope: str) -> str:
 
 
 def _line(r, **extra) -> PoDiffLine:
-    po = round(r["fPOIncl"] or 0, 2)
+    po = round(r["fPOIncl"] or 0, 5)
     status = r["cArchiveStatus"] or "PROBLEM"
     ours = r["fOursAtArchive"]
     fields = dict(
@@ -331,12 +348,12 @@ def _line(r, **extra) -> PoDiffLine:
         stock_code=(r["cStockCode"] or "").strip(),
         description=(r["Description"] or "").strip(), whse=(r["cWhseCode"] or "").strip(),
         qty=float(r["fQty"] or 0), price_list=r["PriceList"] or "",
-        source_then=r["cPriceSource"] or "", our_price_then=round(r["fEvoIncl"] or 0, 2),
+        source_then=r["cPriceSource"] or "", our_price_then=round(r["fEvoIncl"] or 0, 5),
         po_price=po, charged=_CHARGED.get(r["cChoice"] or "", r["cChoice"] or ""),
-        charged_price=round(r["fChargedIncl"] or 0, 2), charged_auto=bool(r["bAuto"]),
-        our_price_now=round(ours, 2) if ours is not None else None,
+        charged_price=round(r["fChargedIncl"] or 0, 5), charged_auto=bool(r["bAuto"]),
+        our_price_now=round(ours, 5) if ours is not None else None,
         source_now=r["cSourceAtArchive"] or "",
-        diff_now=round(po - ours, 2) if ours is not None else None,
+        diff_now=round(po - ours, 5) if ours is not None else None,
     )
     fields.update(extra)
     return PoDiffLine(**fields)
@@ -398,10 +415,10 @@ def po_differences(all_pos: bool = False, db: Session = Depends(get_db)):
         account = (r["cCustomerAccount"] or "").strip()
         whse = (r["cWhseCode"] or "").strip()
         code = (r["cStockCode"] or "").strip()
-        po = round(r["fPOIncl"] or 0, 2)
+        po = round(r["fPOIncl"] or 0, 5)
         now = today_prices.get((account, whse), {}).get(_norm(code))
         ours_now = now["incl"] if now else None
-        diff_now = round(po - ours_now, 2) if ours_now is not None else None
+        diff_now = round(po - ours_now, 5) if ours_now is not None else None
         deal = now["deal"] if now else {}
         lines.append(_line(
             r, status=line_status(diff_now, bool(r["bAuto"])),
@@ -449,6 +466,7 @@ def po_differences(all_pos: bool = False, db: Session = Depends(get_db)):
             dismissed=int(r["Dismissed"] or 0),
         ))
 
+    _mark_pending_fixes(db, lines, rows)
     lines.sort(key=lambda x: (
         0 if x.status == "PROBLEM" else 1,
         -abs(x.diff_now if x.diff_now is not None else 999),
@@ -518,4 +536,321 @@ def dismiss_line(
     row = db.execute(
         text(_LINE_COLS + "WHERE PD.idPriceDecision = :id"), {"id": line_id}
     ).mappings().first()
-    return _line(row)
+    out = _line(row)
+    try:
+        out.fix_note = _withdraw_fix(db, row, username)
+    except Exception:  # noqa: BLE001 — the dismiss itself is done
+        db.rollback()
+        logger.exception("price-review: could not withdraw the fix for line %s", line_id)
+        out.fix_note = "The dismiss is saved, but the draft fix couldn't be removed: check Price Batches."
+    return out
+
+
+_SAME = 0.00001   # price equality (5 dp)
+
+
+def _withdraw_fix(db: Session, row, username: str) -> str:
+    """Dismissed = we won't fix it, so the fix made for it ("Fix our
+    price") shouldn't go ahead either (2026-12-03). A DRAFT price batch /
+    deal load loses this item's price (the PO price for this line's price
+    list / customer / group); a draft left empty is deleted. Kept when
+    another OPEN PO line still needs the same price, and never touched once
+    sent for approval or scheduled (the note says which to cancel)."""
+    from services import deals as dl
+    from services import price_lists as pl
+
+    stock_id, list_id = row["StockId"], row["PriceListId"]
+    po = float(row["fPOIncl"] or 0)
+    if not stock_id or po <= 0:
+        return ""
+    stock_id = int(stock_id)
+    others = [r for r in db.execute(text(OPEN_LINES_SQL)).mappings().all()
+              if r["StockId"] and int(r["StockId"]) == stock_id
+              and abs(float(r["fPOIncl"] or 0) - po) < _SAME]
+    notes: List[str] = []
+
+    # Price batches (price-list prices)
+    if list_id and not any(r["PriceListId"] == list_id for r in others):
+        hits = db.execute(text("""
+            SELECT C.idChange, B.idBatch, B.cStatus
+            FROM [SOAssistant].dbo._tb_SOPriceChange C
+            JOIN [SOAssistant].dbo._tb_SOPriceBatch B ON B.idBatch = C.idBatch
+            WHERE C.iPriceListID = :l AND C.iStockID = :s AND C.dtAppliedAt IS NULL
+              AND B.cStatus IN ('DRAFT', 'SUBMITTED', 'SCHEDULED')
+              AND ABS(C.fNewPriceIncl - :p) < :eq"""),
+            {"l": int(list_id), "s": stock_id, "p": po, "eq": _SAME}).mappings().all()
+        for h in hits:
+            bid = int(h["idBatch"])
+            if h["cStatus"] != "DRAFT":
+                notes.append(f"Price batch #{bid} is {h['cStatus'].lower()}: cancel it or send it back "
+                             f"if it shouldn't go ahead.")
+                continue
+            db.execute(text("DELETE FROM [SOAssistant].dbo._tb_SOPriceChange WHERE idChange = :c"),
+                       {"c": int(h["idChange"])})
+            left = db.execute(text("SELECT COUNT(*) FROM [SOAssistant].dbo._tb_SOPriceChange "
+                                   "WHERE idBatch = :b"), {"b": bid}).scalar()
+            if left:
+                pl._event(db, bid, "EDITED", username, f"{row['cStockCode']} removed: PO difference dismissed")
+                db.commit()
+                notes.append(f"{row['cStockCode']} taken out of draft price batch #{bid}.")
+            else:
+                db.commit()
+                pl.delete_draft(db, bid)
+                notes.append(f"Draft price batch #{bid} deleted (it only had this fix).")
+
+    # Deal loads (deal prices), for this customer or its group
+    targets = [("CUSTOMER", int(row["CustomerDC"] or 0)), ("GROUP", int(row["CustomerGroupId"] or 0))]
+    for ttype, tid in targets:
+        if not tid:
+            continue
+        key_col = "CustomerDC" if ttype == "CUSTOMER" else "CustomerGroupId"
+        if any(int(r[key_col] or 0) == tid for r in others):
+            continue
+        hits = db.execute(text("""
+            SELECT C.idChange, B.idBatch, B.cStatus
+            FROM [SOAssistant].dbo._tb_SODealChange C
+            JOIN [SOAssistant].dbo._tb_SODealBatch B ON B.idBatch = C.idBatch
+            JOIN [SOAssistant].dbo._tb_SODealBatchTarget T ON T.idBatch = B.idBatch
+            WHERE T.cTargetType = :t AND T.iTargetID = :i AND C.iStockID = :s
+              AND C.cAction = 'SET' AND C.cInclExcl = 'I'
+              AND B.cStatus IN ('DRAFT', 'SUBMITTED')
+              AND ABS(C.fUnitPrice - :p) < :eq"""),
+            {"t": ttype, "i": tid, "s": stock_id, "p": po, "eq": _SAME}).mappings().all()
+        for h in hits:
+            lid = int(h["idBatch"])
+            if h["cStatus"] != "DRAFT":
+                notes.append(f"Deal load #{lid} is waiting for approval: cancel it or send it back "
+                             f"if it shouldn't go ahead.")
+                continue
+            db.execute(text("DELETE FROM [SOAssistant].dbo._tb_SODealChange WHERE idChange = :c"),
+                       {"c": int(h["idChange"])})
+            left = db.execute(text("SELECT COUNT(*) FROM [SOAssistant].dbo._tb_SODealChange "
+                                   "WHERE idBatch = :b"), {"b": lid}).scalar()
+            if left:
+                dl._event(db, lid, "EDITED", username, f"{row['cStockCode']} removed: PO difference dismissed")
+                db.commit()
+                notes.append(f"{row['cStockCode']} taken out of draft deal load #{lid}.")
+            else:
+                db.commit()
+                dl.delete_draft(db, lid)
+                notes.append(f"Draft deal load #{lid} deleted (it only had this fix).")
+    if notes:
+        logger.info("price-review: dismiss of %s withdrew fixes: %s", row["idPriceDecision"], notes)
+    return " ".join(notes)
+
+
+# ---------------------------------------------------------------------------
+# Fixes (2026-11-18)
+# ---------------------------------------------------------------------------
+
+def _mark_pending_fixes(db: Session, lines: List[PoDiffLine], rows) -> None:
+    """Open lines whose item already has a fix on its way: a price batch for
+    the customer's price list that isn't applied yet, or an open deal load
+    for the customer / its group. Two small queries on our own tables."""
+    keys = {}
+    for r in rows:
+        keys[int(r["idPriceDecision"])] = (r["PriceListId"], r["StockId"], r["CustomerDC"], r["CustomerGroupId"])
+    stock_ids = sorted({k[1] for k in keys.values() if k[1]})
+    if not stock_ids or not lines:
+        return
+    try:
+        batch = db.execute(text("""
+            SELECT C.iPriceListID, C.iStockID, MAX(C.idBatch) AS idBatch
+            FROM [SOAssistant].dbo._tb_SOPriceChange C
+            JOIN [SOAssistant].dbo._tb_SOPriceBatch B ON B.idBatch = C.idBatch
+            WHERE C.dtAppliedAt IS NULL AND B.cStatus IN ('DRAFT', 'SUBMITTED', 'SCHEDULED')
+              AND C.iStockID IN :s
+            GROUP BY C.iPriceListID, C.iStockID""").bindparams(bindparam("s", expanding=True)),
+            {"s": stock_ids}).all()
+        loads = db.execute(text("""
+            SELECT T.cTargetType, T.iTargetID, C.iStockID, MAX(B.idBatch) AS idBatch
+            FROM [SOAssistant].dbo._tb_SODealChange C
+            JOIN [SOAssistant].dbo._tb_SODealBatch B ON B.idBatch = C.idBatch
+            JOIN [SOAssistant].dbo._tb_SODealBatchTarget T ON T.idBatch = B.idBatch
+            WHERE B.cStatus IN ('DRAFT', 'SUBMITTED') AND C.iStockID IN :s
+            GROUP BY T.cTargetType, T.iTargetID, C.iStockID""").bindparams(bindparam("s", expanding=True)),
+            {"s": stock_ids}).all()
+    except Exception:  # noqa: BLE001 — deal tables not created yet
+        db.rollback()
+        logger.exception("price-review: pending fixes lookup failed")
+        return
+    by_list = {(int(a), int(b)): int(c) for a, b, c in batch}
+    by_target = {(t, int(i), int(s)): int(b) for t, i, s, b in loads}
+    for l in lines:
+        k = keys.get(l.id)
+        if not k or not k[1]:
+            continue
+        if k[0]:
+            l.pending_batch_id = by_list.get((int(k[0]), int(k[1])))
+        l.pending_load_id = by_target.get(("CUSTOMER", int(k[2] or 0), int(k[1]))) or (
+            by_target.get(("GROUP", int(k[3] or 0), int(k[1]))) if k[3] else None)
+
+
+class FixPoRequest(BaseModel):
+    line_ids: List[int]
+
+
+@router.post("/po-differences/fix")
+def fix_po_lines(
+    payload: FixPoRequest,
+    db: Session = Depends(get_db),
+    username: str = Depends(get_current_user),
+    rights: frozenset = Depends(get_current_rights),
+):
+    """"Our price is wrong": set it to the PO price, through the normal
+    approval. Lines priced from the PRICE LIST -> one draft price batch
+    (effective today; at most 8 lists per batch). Lines priced from a DEAL ->
+    a draft deal load per customer / group (from today to the deal's current
+    expiry), when the user may draft deals. The line leaves "to fix" once
+    the batch / load is approved and ours equals the PO."""
+    from services import deals as dl
+    from services import price_alerts as pa
+    from services import price_lists as pl
+
+    wanted = set(payload.line_ids)
+    if not wanted:
+        raise HTTPException(400, "Tick at least one line.")
+    report = po_differences(all_pos=False, db=db)
+    rows = {int(r["idPriceDecision"]): r for r in db.execute(text(OPEN_LINES_SQL)).mappings().all()}
+    lines = [l for l in report.lines if l.id in wanted and l.status == "PROBLEM"]
+    if not lines:
+        raise HTTPException(409, "These lines are no longer open: refresh.")
+    today = date.today()
+    skipped, list_changes, deal_groups = [], {}, {}
+    for l in sorted(lines, key=lambda x: x.id):
+        r = rows.get(l.id)
+        if not r or not r["StockId"]:
+            skipped.append({"stock_code": l.stock_code, "reason": "item not found"})
+            continue
+        if "Deal" in (l.source_now or ""):
+            if "deals.draft" not in rights:
+                skipped.append({"stock_code": l.stock_code,
+                                "reason": f"priced by a {l.source_now.lower()}: needs the deals right"})
+                continue
+            if l.source_now == "Customer Deal":
+                target = ("CUSTOMER", int(r["CustomerDC"]))
+            else:
+                target = ("GROUP", int(r["CustomerGroupId"] or 0))
+            if not target[1]:
+                skipped.append({"stock_code": l.stock_code, "reason": "customer has no group"})
+                continue
+            exp = date.fromisoformat(l.deal_to) if l.deal_to else today
+            deal_groups.setdefault(target, {})[int(r["StockId"])] = (l.po_price, max(exp, today))
+        else:
+            if not r["PriceListId"]:
+                skipped.append({"stock_code": l.stock_code, "reason": "customer has no price list"})
+                continue
+            # latest line wins when the same item + list appears twice
+            list_changes[(int(r["PriceListId"]), int(r["StockId"]))] = {
+                "price_list_id": int(r["PriceListId"]), "stock_id": int(r["StockId"]),
+                "entered_as": "U", "entered_price": l.po_price, "adjust_pct": None,
+                "stock_code": l.stock_code,
+            }
+
+    batch_ids, load_ids = [], []
+    if list_changes:
+        rows_ = list(list_changes.values())
+        for chunk in pa.chunk_by_lists(rows_):
+            list_ids = []
+            for c in chunk:
+                if c["price_list_id"] not in list_ids:
+                    list_ids.append(c["price_list_id"])
+            desc = "PO price fix"
+            bid = pl.create_batch(db, username, desc, today, list_ids)
+            try:
+                pl.save_batch(db, bid, username, desc, today, list_ids, "Prices set to the customer's PO price",
+                              [{k: v for k, v in c.items() if k != "stock_code"} for c in chunk])
+            except HTTPException:
+                pl.delete_draft(db, bid)
+                raise
+            batch_ids.append(bid)
+    for (ttype, tid), items in deal_groups.items():
+        exp = max(e for _, e in items.values())
+        lid = dl.create_batch(db, username, "PO price fix", today, exp, "I",
+                              [{"target_type": ttype, "target_id": tid}])
+        dl.save_batch(db, lid, username, "PO price fix", today, exp, "I", None,
+                      [{"target_type": ttype, "target_id": tid}],
+                      [{"stock_id": sid, "action": "SET", "eff": today, "exp": e,
+                        "entered_as": "U", "incl_excl": "I", "entered_price": p}
+                       for sid, (p, e) in items.items()])
+        load_ids.append(lid)
+    return {"batch_ids": batch_ids, "load_ids": load_ids, "skipped": skipped}
+
+
+class BrokenRowKey(BaseModel):
+    price_list_id: int
+    stock_id: int
+    whse_id: int
+
+
+class FixBrokenRequest(BaseModel):
+    rows: List[BrokenRowKey]
+    keep: str = "EXCL"     # EXCL: correct the incl from the excl; INCL: correct the excl from the incl
+
+
+FIX_LOG = "[SOAssistant].dbo._tb_SOPriceRowFixLog"
+
+
+@router.post("/broken-rows/fix", dependencies=[Depends(require_right("pricing.approve"))])
+def fix_broken_rows(payload: FixBrokenRequest, db: Session = Depends(get_db),
+                    username: str = Depends(get_current_user)):
+    """Correct broken price-list rows straight in Evolution (no batch: it's a
+    data correction, not a price decision). keep=EXCL sets incl = excl + VAT
+    (5 dp, rounded down) — the price the app already charges; keep=INCL sets
+    excl = incl less VAT (5 dp, rounded down). Each row is re-checked first
+    and logged (old + new) in _tb_SOPriceRowFixLog."""
+    from services.pricing import floor5
+
+    keep = (payload.keep or "").upper()
+    if keep not in ("EXCL", "INCL"):
+        raise HTTPException(400, "keep must be EXCL or INCL")
+    if not payload.rows:
+        raise HTTPException(400, "Tick at least one row.")
+    fixed, skipped = 0, 0
+    try:
+        for k in payload.rows:
+            r = db.execute(text("""
+                SELECT PR.fExclPrice, PR.fInclPrice, PN.cName, WH.Code AS Whse, STK.Code AS StockCode,
+                       (SELECT TOP 1 TX.TaxRate FROM dbo._etblStockDetails DET
+                        JOIN dbo.TaxRate TX ON TX.idTaxRate = DET.TTInvID
+                        WHERE DET.StockID = PR.iStockID AND DET.WhseID < 1) AS TaxRate
+                FROM dbo._etblPriceListPrices PR WITH (UPDLOCK)
+                JOIN dbo._etblPriceListName PN ON PN.IDPriceListName = PR.iPriceListNameID
+                JOIN dbo.WhseMst WH ON WH.WhseLink = PR.iWarehouseID
+                JOIN dbo.StkItem STK ON STK.StockLink = PR.iStockID
+                WHERE PR.iPriceListNameID = :l AND PR.iStockID = :s AND PR.iWarehouseID = :w
+            """), {"l": k.price_list_id, "s": k.stock_id, "w": k.whse_id}).mappings().first()
+            if not r:
+                skipped += 1
+                continue
+            excl, incl, rate = float(r["fExclPrice"] or 0), float(r["fInclPrice"] or 0), float(r["TaxRate"] or 0)
+            correct_incl = floor5(excl * (1 + rate / 100))
+            if excl <= 0 or abs(incl - correct_incl) <= 0.02:
+                skipped += 1               # fixed meanwhile / no excl to work from
+                continue
+            if keep == "EXCL":
+                new_excl, new_incl = excl, correct_incl
+            else:
+                if incl <= 0:
+                    skipped += 1
+                    continue
+                new_excl, new_incl = floor5(incl * 100 / (100 + rate)), incl
+            db.execute(text("""
+                UPDATE dbo._etblPriceListPrices SET fExclPrice = :e, fInclPrice = :i
+                WHERE iPriceListNameID = :l AND iStockID = :s AND iWarehouseID = :w
+            """), {"e": new_excl, "i": new_incl, "l": k.price_list_id, "s": k.stock_id, "w": k.whse_id})
+            db.execute(text(f"""
+                INSERT INTO {FIX_LOG} (iPriceListID, iStockID, iWarehouseID, cPriceListName, cStockCode, cWhseCode,
+                    fOldExcl, fOldIncl, fNewExcl, fNewIncl, fTaxRate, cKeep, cBy)
+                VALUES (:l, :s, :w, :pn, :sc, :wc, :oe, :oi, :ne, :ni, :t, :k, :u)
+            """), {"l": k.price_list_id, "s": k.stock_id, "w": k.whse_id, "pn": r["cName"][:50],
+                   "sc": r["StockCode"][:20], "wc": r["Whse"][:20], "oe": excl, "oi": incl,
+                   "ne": new_excl, "ni": new_incl, "t": rate, "k": keep, "u": (username or "")[:50]})
+            fixed += 1
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("price-review: broken row fix failed")
+        raise
+    logger.info("price-review: %s fixed %s broken price-list rows (keep %s)", username, fixed, keep)
+    return {"fixed": fixed, "skipped": skipped}
