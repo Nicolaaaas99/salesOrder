@@ -4,7 +4,7 @@ import type { CustomerDetail } from "../api/types";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../api/client";
 import { confirmDialog } from "./ConfirmDialog";
-import { canChooseWarehouse, shortWarehouse } from "../utils/warehouse";
+import { canChooseWarehouse } from "../utils/warehouse";
 import { extractErrorMsg } from "../utils/format";
 
 /** Blocking pop-up shown when the customer's DC (customer card) is not the
@@ -37,8 +37,8 @@ export function WarehouseMismatchBanner({
 
   const canFix = canChooseWarehouse(role);
   const busy = switching || fixing;
-  const ours = shortWarehouse(defaultWarehouseCode);
-  const custDc = shortWarehouse(theirs);
+  const ours = defaultWarehouseCode ?? "";
+  const custDc = theirs ?? "";
 
   async function switchNow() {
     setSwitching(true);

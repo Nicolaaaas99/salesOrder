@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { Warehouse } from "../api/types";
-import { shortWarehouse } from "../utils/warehouse";
 import { ArrowLeft, Loader2, Plus, Shield, UserCheck, UserX, XCircle } from "lucide-react";
 import { adminApi, type AdminUserRow, type UserPresence } from "../api/client";
 import type { AppUserRole } from "../api/client";
@@ -409,12 +408,12 @@ function UserRow({
               )}
             {warehouses.map((w) => (
               <option key={w.code} value={w.code}>
-                {shortWarehouse(w.code)} — {w.description}
+                {w.code}
               </option>
             ))}
           </select>
         ) : (
-          <span className="text-[11px] text-gray-400">{shortWarehouse(row.default_warehouse_code) || "—"}</span>
+          <span className="text-[11px] text-gray-400">{row.default_warehouse_code || "—"}</span>
         )}
       </td>
       <td className="px-2 py-1.5">

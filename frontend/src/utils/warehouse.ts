@@ -10,11 +10,6 @@ export function canChooseWarehouse(role: string | null | undefined): boolean {
   return role === "SUPERVISOR" || role === "ADMIN";
 }
 
-/** "01.HOF_MAK" -> "MAK" for compact labels. */
-export function shortWarehouse(code: string | null | undefined): string {
-  const c = (code ?? "").trim();
-  return c.includes("_") ? c.slice(c.lastIndexOf("_") + 1) : c;
-}
 
 /** When a supervisor switches warehouse mid-order, move the order's lines
  *  that were on the old warehouse to the new one and re-price them there
@@ -90,10 +85,10 @@ export function dcMismatchMessage(
   const theirs = customer?.dc_warehouse_code;
   if (!customer || !theirs || !warehouse || theirs.toUpperCase() === warehouse.toUpperCase()) return null;
   const how = canChooseWarehouse(role)
-    ? `Switch to ${shortWarehouse(theirs)}, or fix the customer's DC if their card is wrong`
+    ? `Switch to ${theirs}, or fix the customer's DC if their card is wrong`
     : "Ask a supervisor to fix the customer's DC (or capture it for you)";
   return (
-    `${customer.name} is on DC ${customer.dist_centre ?? ""} (${shortWarehouse(theirs)}) but you're capturing ` +
-    `from ${shortWarehouse(warehouse)}. ${how} before placing the order.`
+    `${customer.name} is on DC ${customer.dist_centre ?? ""} (${theirs}) but you're capturing ` +
+    `from ${warehouse}. ${how} before placing the order.`
   );
 }
