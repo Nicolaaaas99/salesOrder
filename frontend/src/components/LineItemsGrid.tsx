@@ -1,3 +1,4 @@
+import { DEAL_STYLE, dealKindOf } from "../utils/dealStyle";
 import { useEffect, useRef, useState } from "react";
 import { Lock, Unlock } from "lucide-react";
 import type { Warehouse, TaxType } from "../api/types";
@@ -277,8 +278,50 @@ export function ScheduledPriceFlag({ line, compact = false }: { line: LineRow; c
     };
   }, [pos, popId]);
   const scheduled = !!line.scheduled_change_id && !!line.scheduled_from && line.price_source === "Price List";
+  // Deal prices get a dot too (2026-12-06): green = customer deal, pink =
+  // group deal (utils/dealStyle, same colours as the Customer / Group chips).
+  const deal = compact ? dealKindOf(line.price_source) : null;
   // Compact: keep the dot's space on every line, so the price boxes line up.
-  if (!scheduled) return compact ? <span className="inline-block w-1.5 flex-shrink-0" aria-hidden /> : null;
+  if (!scheduled && !deal) return compact ? <span className="inline-block w-1.5 flex-shrink-0" aria-hidden /> : null;
+  if (deal) {
+    const st = DEAL_STYLE[deal];
+    const text = deal === "GROUP" ? "Group deal price" : "Customer deal price";
+    return (
+      <>
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label={text}
+          title={text}
+          className={`flex-shrink-0 w-1.5 h-1.5 rounded-full ${st.dot} hover:ring-2 hover:ring-gray-200 cursor-pointer`}
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            const width = 200;
+            if (!pos) announceOpen(popId);
+            setPos(pos ? null : { top: r.bottom + 6, left: Math.max(8, Math.min(r.left - 8, window.innerWidth - width - 8)) });
+          }}
+        />
+        {pos && (
+          <div
+            className="fixed z-50 rounded border border-gray-200 bg-white px-2 py-1 text-left text-[11px] leading-snug text-gray-700 shadow-sm"
+            style={{ top: pos.top, left: pos.left }}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 font-normal text-gray-700">
+                <span className={`inline-block w-1.5 h-1.5 rounded-full ${st.dot}`} />
+                {text}
+              </span>
+              <button className="text-gray-400 hover:text-gray-700 leading-none" title="Close" onClick={() => setPos(null)}>
+                ×
+              </button>
+            </div>
+          </div>
+        )}
+      </>
+    );
+  }
   const d = new Date(`${line.scheduled_from!}T00:00:00`);
   const label = `${d.getDate()} ${d.toLocaleDateString("en-ZA", { month: "short" })}`; // "4 Dec"
   if (!compact) {

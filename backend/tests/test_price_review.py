@@ -18,6 +18,18 @@ def test_difference_status(diff_now, status):
     assert difference_status(diff_now) == status
 
 
+def test_reprice_date_uses_delivery_until_it_passes():
+    """2026-12-08: a deal starting between import and delivery must count —
+    ours is re-priced on the delivery date, or today once that has passed."""
+    from datetime import date, datetime
+    from routers.price_review import reprice_date
+    today = date(2026, 12, 8)
+    assert reprice_date(date(2026, 12, 16), today) == date(2026, 12, 16)
+    assert reprice_date(datetime(2026, 12, 16), today) == date(2026, 12, 16)
+    assert reprice_date(date(2026, 12, 1), today) == today   # delivered: today
+    assert reprice_date(None, today) == today                # order not found
+
+
 def test_group_name_from_scope():
     from routers.price_review import _group_name
     assert _group_name("GROUP:Boxer") == "Boxer"

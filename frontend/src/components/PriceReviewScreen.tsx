@@ -1,3 +1,4 @@
+import { DEAL_STYLE } from "../utils/dealStyle";
 import { Fragment, useEffect, useState } from "react";
 import { FileText, RefreshCw } from "lucide-react";
 import { api } from "../api/client";
@@ -237,7 +238,13 @@ export function PoDifferencesTab({
   onCount,
   onOpenBatch,
   onOpenBatches,
-}: { onCount?: (n: number) => void; onOpenBatch?: (id: number) => void; onOpenBatches?: () => void } = {}) {
+  onOpenDealLoad,
+}: {
+  onCount?: (n: number) => void;
+  onOpenBatch?: (id: number) => void;
+  onOpenBatches?: () => void;
+  onOpenDealLoad?: (id: number) => void;
+} = {}) {
   const [allPos, setAllPos] = useState(false);
   const { data, error, loading, refresh } = useOnDemand(
     () => api.getPoPriceDifferences(allPos), [allPos],
@@ -261,6 +268,7 @@ export function PoDifferencesTab({
         onChanged={refresh}
         onOpenBatch={onOpenBatch}
         onOpenBatches={onOpenBatches}
+        onOpenDealLoad={onOpenDealLoad}
       />
     );
   }
@@ -432,7 +440,7 @@ function CountChips({ c }: { c: Counts }) {
 }
 
 function PoDetail({
-  po, openLines, onBack, onChanged, onOpenBatch, onOpenBatches,
+  po, openLines, onBack, onChanged, onOpenBatch, onOpenBatches, onOpenDealLoad,
 }: {
   po: PoDiffPo;
   openLines: PoDiffLine[];
@@ -440,6 +448,7 @@ function PoDetail({
   onChanged: () => void;
   onOpenBatch?: (id: number) => void;
   onOpenBatches?: () => void;
+  onOpenDealLoad?: (id: number) => void;
 }) {
   // "Our price is wrong": ticked lines -> a draft price batch (price-list
   // prices) / deal load (deal prices) at the PO price, approved as usual.
@@ -475,7 +484,10 @@ function PoDetail({
       setNoticeToBatches(r.batch_ids.length > 1);
       setNotice(`Draft ${parts.join(" and ") || "nothing"} created. Approve it to fix our price.${skipped}`);
       onChanged();
+      // One draft created: open it straight away to check and send it on
+      // (2026-12-08: deal loads too, not only price batches).
       if (r.batch_ids.length === 1 && !r.load_ids.length && onOpenBatch) onOpenBatch(r.batch_ids[0]);
+      else if (r.load_ids.length === 1 && !r.batch_ids.length && onOpenDealLoad) onOpenDealLoad(r.load_ids[0]);
     } catch (e) {
       setMsg(extractErrorMsg(e, "Could not create the fix"));
     } finally {
@@ -702,11 +714,20 @@ function PoDetail({
                     in batch #{r.pending_batch_id}
                   </button>
                 )}
-                {r.pending_load_id != null && (
-                  <span className="mr-2 text-blue-700" title="Open it under Volume Discount Contracts → Deal Loads">
-                    in deal load #{r.pending_load_id}
-                  </span>
-                )}
+                {r.pending_load_id != null &&
+                  (onOpenDealLoad ? (
+                    <button
+                      className="mr-2 text-blue-700 underline"
+                      onClick={() => onOpenDealLoad(r.pending_load_id!)}
+                      title="A deal load changes this price: approve it to fix the line"
+                    >
+                      in deal load #{r.pending_load_id}
+                    </button>
+                  ) : (
+                    <span className="mr-2 text-blue-700" title="Open it under Volume Discount Contracts → Deal Loads">
+                      in deal load #{r.pending_load_id}
+                    </span>
+                  ))}
                 {r.status === "PROBLEM" && (
                   <button
                     className="text-gray-600 hover:text-gray-900 hover:underline"
@@ -841,7 +862,7 @@ function SourceCell({ row }: { row: PoDiffLine }) {
       <span
         className={`inline-block rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
           isDeal
-            ? "bg-violet-100 text-violet-800 border-violet-200"
+            ? DEAL_STYLE[src === "Group Deal" ? "GROUP" : "CUSTOMER"].chip
             : "bg-sky-100 text-sky-800 border-sky-200"
         }`}
       >

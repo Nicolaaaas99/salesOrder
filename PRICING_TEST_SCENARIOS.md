@@ -589,3 +589,21 @@ UPDATE P SET fInclPrice = 13.49, fExclPrice = 11.73 FROM [BA_00_LPD_CON].dbo._et
    - [ ] Neither shows a dot any more (cancelled batches don't count).
 
 ---
+
+## 17. Prices Typed Excl VAT
+
+1. New batch on **SHOPRITE** for tomorrow. Switch the header to **Excl VAT**.
+   - [ ] The Current column says **excl** and shows Evolution's excl prices.
+2. Type **10** (unit) on item 120.
+   - [ ] The label beside it says **excl**; hovering it shows **Incl VAT: 11,50** (15% VAT).
+   - [ ] Δ% compares with the current excl price.
+3. Switch the header back to **Incl VAT**.
+   - [ ] The 10 stays, now labelled **incl**. Undo puts it back to excl.
+4. Switch to Excl again, save, close and reopen.
+   - [ ] The batch opens on Excl VAT with the line labelled excl.
+5. Approve it, then **Apply Now** (or wait for the day).
+   - [ ] Evolution: excl **10,00000** exactly, incl **11,50000**.
+6. A price whose incl isn't exact, e.g. pack 170 excl on a pack of 6:
+   - [ ] Evolution: excl **28,33333**, incl **32,58332** (rounded down, never up).
+
+---

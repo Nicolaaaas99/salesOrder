@@ -1,6 +1,7 @@
 """Price Alerts (Pricing tab) — services/price_alerts.py.
 
-Needs the `pricing.draft` right (drafters + approvers, auth.RIGHTS). PERFORMANCE: on click only.
+Needs the `pricing.draft` right (drafters + approvers, auth.RIGHTS). PERFORMANCE: on click
+only; the card badge reuses these counts (services/alert_counts.py, at most once per 15 min).
 """
 from typing import List, Literal, Optional
 
@@ -10,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from auth import get_current_user, require_right
 from database import get_db
+from services import alert_counts
 from services import price_alerts as pa
 
 router = APIRouter(
@@ -41,16 +43,31 @@ class FixWarehouses(BaseModel):
     use: Literal["MAK", "POL", "HIGHER", "LOWER"]
 
 
+# The Price Alerts card badge (services/alert_counts.py): each full list
+# below stores its count when a supervisor loads it; these work a count out
+# from scratch when the stored one is older than 15 min.
+alert_counts.register("open", lambda db: pa.order_count(pa.order_alerts(db, "open")))
+alert_counts.register("invoiced", lambda db: pa.order_count(pa.order_alerts(db, "invoiced"), open_only=True))
+alert_counts.register("warehouse", lambda db: len(pa.warehouse_differences(db)))
+
+
 @router.get("/open-orders")
 def open_orders(batch_id: Optional[int] = None, db: Session = Depends(get_db)):
-    return pa.order_alerts(db, "open", batch_id=batch_id)
+    rows = pa.order_alerts(db, "open", batch_id=batch_id)
+    if batch_id is None:
+        alert_counts.record("open", pa.order_count(rows))
+    return rows
 
 
 @router.get("/invoiced")
 def invoiced(batch_id: Optional[int] = None,
              days: int = Query(pa.DEFAULT_INVOICED_DAYS, ge=1, le=pa.MAX_INVOICED_DAYS),
              include_closed: bool = False, db: Session = Depends(get_db)):
-    return pa.order_alerts(db, "invoiced", batch_id=batch_id, days=days, include_closed=include_closed)
+    rows = pa.order_alerts(db, "invoiced", batch_id=batch_id, days=days, include_closed=include_closed)
+    # The badge counts the page's default view (last 90 days, all batches).
+    if batch_id is None and days == pa.DEFAULT_INVOICED_DAYS:
+        alert_counts.record("invoiced", pa.order_count(rows, open_only=True))
+    return rows
 
 
 @router.post("/invoiced/close")
@@ -67,7 +84,9 @@ def reopen_lines(body: ReopenLines, db: Session = Depends(get_db)):
 
 @router.get("/warehouse-differences")
 def warehouse_differences(db: Session = Depends(get_db)):
-    return pa.warehouse_differences(db)
+    rows = pa.warehouse_differences(db)
+    alert_counts.record("warehouse", len(rows))
+    return rows
 
 
 @router.post("/warehouse-differences/fix")

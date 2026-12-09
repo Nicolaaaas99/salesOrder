@@ -15,7 +15,7 @@ Role gating (Phase 3.2 of user-rights work):
       - other agents' placed-by targets
 """
 import logging
-from typing import List, Optional
+from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import text

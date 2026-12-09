@@ -78,3 +78,24 @@ def test_pct_change():
     assert pct_change(25, 24.25) == -3.0
     assert pct_change(0, 5) is None
     assert pct_change(None, 5) is None
+
+
+# -- typed excl (2026-12-07) ----------------------------------------------------
+
+def test_new_prices_incl_as_typed():
+    from services.price_lists import new_prices
+    assert new_prices("U", 11.5, 1, "I", 15) == (11.5, 10.0)
+
+
+def test_new_prices_excl_as_typed_incl_rounded_down():
+    from services.price_lists import new_prices
+    assert new_prices("U", 10, 1, "E", 15) == (11.5, 10.0)
+    # 28.33333 excl x 1.15 = 32.5833295 -> 32.58332 (down, never up)
+    assert new_prices("P", 170, 6, "E", 15) == (32.58332, 28.33333)
+    assert new_prices("U", 18.88525, 1, "E", 0) == (18.88525, 18.88525)
+
+
+def test_new_prices_rejects_other_modes():
+    from services.price_lists import new_prices
+    with pytest.raises(ValueError):
+        new_prices("U", 10, 1, "X", 15)

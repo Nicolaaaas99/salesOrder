@@ -32,7 +32,7 @@ type Props = {
 };
 
 export function AnalyticsScreen({ onOpenOrder }: Props = {}) {
-  const { can } = useAuth();
+  const { can, role } = useAuth();
   // Each card behind its access right (Users & Roles; backend enforces too).
   const canDeliveries = can("analytics.deliveries");
   const canIntake = can("analytics.intake");
@@ -86,7 +86,12 @@ export function AnalyticsScreen({ onOpenOrder }: Props = {}) {
               icon={<ClipboardList className="w-6 h-6" />}
               iconClass="bg-sky-100 text-sky-700"
               title="Order Intake"
-              description="Orders, qty, litres and amount per hour — SO Assistant vs Evolution."
+              description={
+                // Order Channels is ADMIN only for now.
+                role === "ADMIN"
+                  ? "Orders and litres per hour, and how each group's orders are captured."
+                  : "Orders and litres per hour."
+              }
               onClick={() => setView("order-intake")}
             />
           )}

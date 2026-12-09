@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowLeft, ClipboardPaste, Copy, Percent, Trash2, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, ArrowLeft, Check, ChevronDown, ClipboardPaste, Copy, Info, Save, Send, Trash2, Undo2, X } from "lucide-react";
 import {
   dealsApi,
   type ContractDetail,
@@ -8,19 +8,24 @@ import {
   type InclExcl,
   type LineIn,
   type LoadDetail,
+  type LoadKind,
   type LoadPreview,
   type LoadTarget,
   type TargetHit,
+  type WriteLogRow,
 } from "../../api/deals";
 import { useAuth } from "../../context/AuthContext";
 import { extractErrorMsg } from "../../utils/format";
 import { fmtPrice, floor5 } from "../../utils/price";
+import { fmtNumber } from "../../utils/format";
 import { backdropClose } from "../../utils/backdrop";
 import { today } from "../../utils/date";
 import {
   ROUND_STEP_LABELS,
   adjustPrice,
+  cut5,
   gpPct,
+  inMode,
   parsePrice,
   unitFromEntry,
   type EntryMode,
@@ -31,14 +36,16 @@ import { notifyBatchesChanged } from "../../utils/usePendingReviewCount";
 import { confirmDialog } from "../ConfirmDialog";
 import { DateInput } from "../DateInput";
 import { StatusPill, fmtWhen } from "../PricingScreen";
+import { DotPopover, MenuPopover } from "../PriceBatchEditor";
 import { Toast } from "../Toast";
+import { IncExToggle } from "../IncExToggle";
+import { VatHover, bothVat } from "../VatHover";
 import {
   ACTION_CLS,
-  LoadHistory,
+  EVENT_TEXT,
   SendBackModal,
   TargetKind,
   TargetSearch,
-  WriteLogTable,
   actionText,
   dayBefore,
   modeLabel,
@@ -56,6 +63,7 @@ import {
  */
 
 type Entry = {
+  stockId: number;
   action: "SET" | "END";
   as: EntryMode;
   ie: InclExcl;
@@ -63,9 +71,26 @@ type Entry = {
   eff: string | null; // null = the load's default
   exp: string | null;
   pct: number | null;
+  /** The contract's deal line this is for (an edit of one ticked deal). */
+  lineId?: number | null;
 };
 
 const num = (n: number | null | undefined) => (n == null ? "" : String(Math.round(n * 100000) / 100000));
+
+/** A line's key (2026-12-08): the item for new deals (one line per item);
+ *  item + Evolution deal line for a change to ONE existing deal, so a draft
+ *  can change several deals of the same item (each ticked deal its own row). */
+const entryKey = (stockId: number, lineId?: number | null) => (lineId != null ? `${stockId}:${lineId}` : String(stockId));
+
+/** A grid row: the catalog item + which line it shows. */
+type Row = { it: DealCatalogItem; key: string };
+
+/** Where a line sits in time, to sort an item's rows: the start of the deal
+ *  it changes, else its own date. */
+function dealStart(it: DealCatalogItem, e: Entry): string {
+  const dl = e.lineId != null ? (it.deals ?? []).find((x) => x.line_id === e.lineId) : undefined;
+  return dl?.eff ?? e.eff ?? "";
+}
 
 export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () => void }) {
   const { can } = useAuth();
@@ -83,11 +108,15 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
   const [targets, setTargets] = useState<LoadTarget[]>([]);
   const [refKey, setRefKey] = useState<string>("");
   // lines
-  const [entries, setEntries] = useState<Map<number, Entry>>(new Map());
+  const [entries, setEntries] = useState<Map<string, Entry>>(new Map());
+  // New lines are typed as unit or pack prices (the header switch); each
+  // line can still be switched on its own.
+  const [defaultAs, setDefaultAs] = useState<EntryMode>("P");
   const [catalog, setCatalog] = useState<DealCatalog | null>(null);
   const [search, setSearch] = useState("");
   const [onlyLoad, setOnlyLoad] = useState(false);
-  const [picked, setPicked] = useState<Set<number>>(new Set());
+  const loadedOnce = useRef(false);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
   const [modal, setModal] = useState<null | "pct" | "dates" | "end" | "paste" | "copy" | "preview" | "sendback">(null);
 
   const tkey = (t: { target_type: string; target_id: number }) => `${t.target_type}:${t.target_id}`;
@@ -100,20 +129,34 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
     setMode(x.incl_excl);
     setTargets(x.target_list);
     setRefKey((k) => (k && x.target_list.some((t) => tkey(t) === k) ? k : x.target_list[0] ? tkey(x.target_list[0]) : ""));
-    const m = new Map<number, Entry>();
+    const m = new Map<string, Entry>();
     x.changes.forEach((c) =>
-      m.set(c.stock_id, {
+      m.set(entryKey(c.stock_id, c.line_id), {
+        stockId: c.stock_id,
         action: c.action,
         as: (c.entered_as ?? "U") as EntryMode,
         ie: (c.incl_excl ?? x.incl_excl) as InclExcl,
         text: num(c.entered_price),
-        eff: c.eff === x.eff ? null : c.eff,
+        // An END line always keeps its own last day (it isn't "the deal's
+        // From": 07/12 = today used to read as "no date" and show yesterday).
+        eff: c.action === "END" || c.eff !== x.eff ? c.eff : null,
         exp: c.action === "SET" && c.exp !== x.exp ? c.exp : null,
         pct: c.adjust_pct,
+        lineId: c.line_id ?? null,
       }),
     );
     setEntries(m);
+    const sets = [...m.values()].filter((e) => e.action === "SET");
+    setDefaultAs(sets.length && sets.filter((e) => e.as === "U").length * 2 > sets.length ? "U" : "P");
     setDirty(false);
+    // Opened with lines already in it (e.g. drafted by "Fix Our Price" in
+    // Price Alerts) or past draft: show just its own lines, like a price
+    // batch's "New prices only" (2026-12-08). On first open only, so a
+    // save doesn't re-tick a box the user unticked.
+    if (!loadedOnce.current) {
+      loadedOnce.current = true;
+      setOnlyLoad(x.status !== "DRAFT" || x.changes.length > 0);
+    }
   }, []);
 
   const reload = useCallback(() => {
@@ -126,7 +169,10 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
 
   // Catalog: items + the reference customer / group's list price and deals.
   const ref = targets.find((t) => tkey(t) === refKey) ?? null;
-  const loadStockIds = useMemo(() => [...entries.keys()].sort((a, b) => a - b).join(","), [entries]);
+  const loadStockIds = useMemo(
+    () => [...new Set([...entries.values()].map((x) => x.stockId))].sort((a, b) => a - b).join(","),
+    [entries],
+  );
   useEffect(() => {
     if (!d) return;
     let cancelled = false;
@@ -147,28 +193,67 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
 
   const status = d?.status ?? "DRAFT";
   const editable = status === "DRAFT" || (status === "SUBMITTED" && canApprove);
+  // What this load does (2026-12-06): a change to existing deals only shows
+  // its own lines and only lets the relevant column be edited.
+  const kind: LoadKind = d?.kind ?? "NEW";
+  const isEdit = kind !== "NEW";
+  const canPrice = editable && (kind === "NEW" || kind === "EDIT" || kind === "PRICE");
+  const canDates = editable && (kind === "NEW" || kind === "EDIT" || kind === "DATES");
+  // Tick boxes drive the tools and "Remove from the deal": new deals only. An
+  // edit draft's lines can't be taken out one by one (delete the draft).
+  const ticks = editable && !isEdit;
   const items = catalog?.items ?? [];
   const byId = useMemo(() => new Map(items.map((i) => [i.stock_id, i])), [items]);
-  const changeById = useMemo(() => new Map((d?.changes ?? []).map((c) => [c.stock_id, c])), [d]);
+  const changeById = useMemo(() => new Map((d?.changes ?? []).map((c) => [entryKey(c.stock_id, c.line_id), c])), [d]);
 
   const q = search.trim().toLowerCase();
-  const visible = items.filter(
-    (i) =>
-      (!onlyLoad || entries.has(i.stock_id)) &&
-      (!q || i.code.toLowerCase().includes(q) || i.description.toLowerCase().includes(q) || i.item_group.toLowerCase().includes(q)),
-  );
+  const matches = (i: DealCatalogItem) =>
+    !q || i.code.toLowerCase().includes(q) || i.description.toLowerCase().includes(q) || i.item_group.toLowerCase().includes(q);
+  // New deals: one row per catalog item. A change to existing deals
+  // (2026-12-08): one row per line, so two ticked deals of one item are two
+  // rows (sorted by code, then the deal's date).
+  const visible: Row[] = isEdit
+    ? [...entries.entries()]
+        .filter(([, e]) => isLine(e))
+        .map(([key, e]) => ({ key, e, it: byId.get(e.stockId) }))
+        .filter((r): r is { key: string; e: Entry; it: DealCatalogItem } => !!r.it && matches(r.it))
+        .sort((a, b) => a.it.code.localeCompare(b.it.code) || dealStart(a.it, a.e).localeCompare(dealStart(b.it, b.e)))
+        .map(({ key, it }) => ({ key, it }))
+    : items
+        .filter((i) => (!onlyLoad || (entries.has(entryKey(i.stock_id)) && !isBlank(entries.get(entryKey(i.stock_id))!))) && matches(i))
+        .map((it) => ({ it, key: entryKey(it.stock_id) }));
 
-  function setEntry(sid: number, patch: Partial<Entry> | null) {
+  function setEntry(key: string, stockId: number, patch: Partial<Entry> | null) {
     setEntries((prev) => {
       const n = new Map(prev);
-      if (patch === null) n.delete(sid);
+      if (patch === null) n.delete(key);
       else {
-        const cur = n.get(sid) ?? { action: "SET", as: "U", ie: mode, text: "", eff: null, exp: null, pct: null };
-        n.set(sid, { ...cur, ...patch });
+        const cur = n.get(key) ?? { stockId, action: "SET", as: defaultAs, ie: mode, text: "", eff: null, exp: null, pct: null };
+        n.set(key, { ...cur, ...patch });
       }
       return n;
     });
     setDirty(true);
+  }
+
+  function switchAll(as: EntryMode) {
+    setDefaultAs(as);
+    if ([...entries.values()].some((e) => e.action === "SET" && e.as !== as)) {
+      setEntries((prev) => new Map([...prev].map(([k, e]) => [k, e.action === "SET" ? { ...e, as } : e])));
+      setDirty(true);
+    }
+  }
+
+  /** Enter / arrow down / arrow up in a price box moves to the next / previous item's box. */
+  function moveFrom(ev: React.KeyboardEvent<HTMLInputElement>, idx: number) {
+    const step = ev.key === "Enter" || ev.key === "ArrowDown" ? 1 : ev.key === "ArrowUp" ? -1 : 0;
+    if (!step) return;
+    ev.preventDefault();
+    const next = document.querySelector<HTMLInputElement>(`input[data-deal-price="${idx + step}"]`);
+    if (next) {
+      next.focus();
+      next.select();
+    }
   }
 
   function unitOf(it: DealCatalogItem, e: Entry): number | null {
@@ -181,18 +266,26 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
     return e.ie === "E" ? floor5(u * (1 + it.tax_rate / 100)) : u;
   }
 
-  const lineCount = entries.size;
-  const missingPrice = [...entries.entries()].filter(([sid, e]) => {
-    const it = byId.get(sid);
-    return e.action === "SET" && (!it || unitOf(it, e) == null);
-  }).length;
+  // Real lines only: a row whose Unit / Pack was clicked but has no price and
+  // no dates of its own isn't a line (2026-12-07: it used to block sending
+  // with "1 line has no price" on an item nobody priced).
+  const lines = [...entries.values()].filter(isLine);
+  const lineCount = lines.length;
+  const missingCodes = lines
+    .filter((e) => {
+      const it = byId.get(e.stockId);
+      return e.action === "SET" && (!it || unitOf(it, e) == null);
+    })
+    .map((e) => byId.get(e.stockId)?.code ?? String(e.stockId));
+  const missingPrice = missingCodes.length;
+  const missingMsg = () => `No price on ${missingCodes.slice(0, 5).join(", ")}${missingPrice > 5 ? ` and ${missingPrice - 5} more` : ""}: type a price or clear the line's dates.`;
 
   function body() {
-    const changes: LineIn[] = [...entries.entries()].map(([sid, e]) =>
+    const changes: LineIn[] = lines.map((e) =>
       e.action === "END"
-        ? { stock_id: sid, action: "END", eff: e.eff ?? dayBefore(today()) }
+        ? { stock_id: e.stockId, action: "END", eff: e.eff ?? dayBefore(today()), line_id: e.lineId ?? null }
         : {
-            stock_id: sid,
+            stock_id: e.stockId,
             action: "SET",
             eff: e.eff ?? eff,
             exp: e.exp ?? exp,
@@ -200,6 +293,7 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
             incl_excl: e.ie,
             entered_price: parsePrice(e.text),
             adjust_pct: e.pct,
+            line_id: e.lineId ?? null,
           },
     );
     return {
@@ -227,14 +321,14 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
 
   const save = () =>
     run("save", async () => {
-      if (missingPrice) throw new Error(`${missingPrice} line${missingPrice === 1 ? " has" : "s have"} no price.`);
+      if (missingPrice) throw new Error(missingMsg());
       applyDetail(await dealsApi.saveLoad(loadId, body()));
       setNotice("Saved.");
     });
 
   async function saveIfDirty() {
     if (!dirty) return;
-    if (missingPrice) throw new Error(`${missingPrice} line${missingPrice === 1 ? " has" : "s have"} no price.`);
+    if (missingPrice) throw new Error(missingMsg());
     applyDetail(await dealsApi.saveLoad(loadId, body()));
   }
 
@@ -263,30 +357,175 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
     );
   }
 
-  const pickedRows = visible.filter((i) => picked.has(i.stock_id));
-  const allPicked = visible.length > 0 && visible.every((i) => picked.has(i.stock_id));
+  const pickedRows = visible.filter((r) => picked.has(r.key));
+  // End deals: one "Last day" for every line (each can still be changed).
+  const ends = [...entries.values()].filter((x) => x.action === "END").map((x) => x.eff ?? dayBefore(today()));
+  const commonEnd = ends.length && ends.every((x) => x === ends[0]) ? ends[0] : "";
+  const setAllEnd = (v: string) => {
+    if (!v) return;
+    setEntries((prev) => new Map([...prev].map(([k, x]) => [k, x.action === "END" ? { ...x, eff: v } : x])));
+    setDirty(true);
+  };
+  const approverChanged = d.changes.filter((c) => c.changed_at_approval).length;
+  // Price box: room for 5 decimals ("299.13214"), wider when a longer price
+  // is typed; its column grows with it (box + gap + incl/excl tag + padding).
+  const priceChars = Math.max(9, ...[...entries.values()].map((x) => x.text.length));
+  const priceBox = Math.ceil(priceChars * 7.3) + 12; // 12px mono text + 4px padding each side
+  const anyApproverDot = d.changes.some((c) => c.changed_at_approval);
+  const priceCol = (editable ? priceBox + 4 + 20 + 8 : 104) + (anyApproverDot ? 10 : 0);
+  const allPicked = visible.length > 0 && visible.every((r) => picked.has(r.key));
 
   return (
-    <div className="screen h-full flex flex-col gap-2 overflow-hidden">
-      {/* Header */}
-      <div className="screen-header">
-        <div className="screen-header-title">
-          <button className="btn btn-ghost" onClick={goBack}>
-            <ArrowLeft className="w-4 h-4" /> Back
-          </button>
-          <h1>Deal Load #{d.id}</h1>
-          <StatusPill status={d.status} />
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {editable && (
-            <button className="btn btn-secondary" disabled={busy || !dirty} onClick={save}>
-              {status === "SUBMITTED" ? "Save Changes" : "Save"}
-            </button>
+    <div className="screen h-full flex flex-col gap-2 overflow-hidden" style={{ maxWidth: "none" }}>
+      {/* Header (2026-12-06, as price batches): two compact rows so the grid
+          gets the room. Row 1: deal, status, notes, actions. Row 2: dates,
+          description, incl / excl, filters, where it loads, tools. Who /
+          when / history sit behind the (i). */}
+      <div className="flex flex-wrap items-center gap-2">
+        <button className="btn btn-ghost px-2" onClick={goBack} title="Back">
+          <ArrowLeft className="w-4 h-4" />
+        </button>
+        <h1 className="text-base font-semibold whitespace-nowrap">Deal #{d.id}</h1>
+        <StatusPill status={d.status} />
+        {isEdit && (
+          <span className="rounded border border-gray-300 bg-gray-50 px-2 py-0.5 text-xs font-semibold text-gray-700">{KIND_TEXT[kind].title}</span>
+        )}
+        <MenuPopover ariaLabel="Deal details" triggerClass="text-gray-400 hover:text-gray-700" trigger={<Info className="w-4 h-4" />} width={320}>
+          <div>
+            Created by <b>{d.created_by}</b> {fmtWhen(d.created_at)}
+          </div>
+          {d.submitted_by && (
+            <div>
+              Sent for approval by <b>{d.submitted_by}</b> {fmtWhen(d.submitted_at)}
+            </div>
           )}
+          {d.applied_at && (
+            <div>
+              Approved by <b>{d.applied_by}</b> {fmtWhen(d.applied_at)}
+            </div>
+          )}
+          {d.cancelled_at && (
+            <div>
+              Cancelled by <b>{d.cancelled_by}</b> {fmtWhen(d.cancelled_at)}
+            </div>
+          )}
+          {d.history.length > 0 && (
+            <div className="mt-1.5 border-t border-gray-100 pt-1">
+              <div className="font-semibold text-gray-600">History</div>
+              {d.history.map((h, i) => (
+                <div key={i}>
+                  {fmtWhen(h.at)}: <b>{h.by}</b> {EVENT_TEXT[h.event] ?? h.event.toLowerCase()}
+                  {h.note && <span className="text-gray-600">: {h.note}</span>}
+                </div>
+              ))}
+            </div>
+          )}
+        </MenuPopover>
+        {status === "SUBMITTED" && (
+          <span
+            className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-xs text-amber-900"
+            title={canApprove ? "Change it if needed, then approve, or send it back with a reason." : "An approver will approve it or send it back to you."}
+          >
+            <b>Waiting for approval</b> · {d.submitted_by} {fmtWhen(d.submitted_at)}
+          </span>
+        )}
+        {d.sent_back && (
+          <DotPopover
+            dotClass="bg-red-500"
+            ariaLabel="Sent back"
+            label={
+              <span className="max-w-[360px] truncate rounded border border-red-300 bg-red-50 px-2 py-0.5 text-xs text-red-800">
+                <b>Sent back:</b> {d.sent_back_note}
+              </span>
+            }
+          >
+            Sent back by {d.sent_back_by} {fmtWhen(d.sent_back_at)}:
+            <div className="mt-0.5 text-gray-900">{d.sent_back_note}</div>
+          </DotPopover>
+        )}
+        {(approverChanged > 0 || d.removed_at_approval.length > 0) && (
+          <DotPopover
+            dotClass="bg-violet-500"
+            ariaLabel="Changed by the approver"
+            label={
+              <span className="text-xs text-violet-800">
+                {approverChanged > 0 && `${approverChanged} changed`}
+                {approverChanged > 0 && d.removed_at_approval.length > 0 && ", "}
+                {d.removed_at_approval.length > 0 && `${d.removed_at_approval.length} removed`}
+              </span>
+            }
+          >
+            {approverChanged > 0 && (
+              <div>
+                The approver changed {approverChanged} line{approverChanged === 1 ? "" : "s"}: the lines with a violet dot.
+              </div>
+            )}
+            {d.removed_at_approval.length > 0 && (
+              <div className={approverChanged > 0 ? "mt-1" : ""}>Removed: {d.removed_at_approval.map((r) => r.stock_code).join(", ")}</div>
+            )}
+          </DotPopover>
+        )}
+        <div className="flex items-center gap-1.5 ml-auto">
           {status === "DRAFT" && (
             <button
-              className="btn btn-secondary"
-              disabled={busy || lineCount === 0}
+              className="btn btn-secondary py-1 px-2 text-xs"
+              disabled={busy}
+              onClick={async () => {
+                const ok = await confirmDialog({
+                  title: "Delete This Draft?",
+                  message: "The deal and its lines are deleted. Nothing was written to Evolution.",
+                  confirmLabel: "Delete",
+                  tone: "danger",
+                });
+                if (ok)
+                  run("delete it", async () => {
+                    await dealsApi.deleteLoad(loadId);
+                    onBack();
+                  });
+              }}
+            >
+              <Trash2 className="w-3.5 h-3.5" /> Delete draft
+            </button>
+          )}
+          {status === "SUBMITTED" && canApprove && (
+            <button
+              className="btn btn-secondary py-1 px-2 text-xs"
+              disabled={busy}
+              onClick={async () => {
+                const ok = await confirmDialog({
+                  title: "Cancel This Deal?",
+                  message: "Nothing is written to Evolution.",
+                  confirmLabel: "Cancel Deal",
+                  cancelLabel: "Keep It",
+                  tone: "danger",
+                });
+                if (ok)
+                  run("cancel it", async () => {
+                    applyDetail(await dealsApi.cancel(loadId));
+                    notifyBatchesChanged();
+                  });
+              }}
+            >
+              Cancel
+            </button>
+          )}
+          {editable && (
+            <button className="btn btn-secondary py-1 px-2 text-xs" disabled={busy || !dirty} onClick={save}>
+              <Save className="w-3.5 h-3.5" /> {status === "SUBMITTED" ? "Save changes" : "Save draft"}
+            </button>
+          )}
+          {status === "SUBMITTED" && canApprove && (
+            <button className="btn btn-secondary py-1 px-2 text-xs" disabled={busy} onClick={() => setModal("sendback")}>
+              <Undo2 className="w-3.5 h-3.5" /> Send back…
+            </button>
+          )}
+          {status === "DRAFT" && !canApprove && (
+            <button
+              className="btn btn-primary py-1 px-2 text-xs"
+              // Sent back: change something before sending it again (the
+              // server checks too). Unsaved edits count: they're saved first.
+              disabled={busy || lineCount === 0 || (d.sent_back && !d.revised && !dirty)}
+              title={d.sent_back && !d.revised && !dirty ? "Nothing has changed since it was sent back. Change something first." : undefined}
               onClick={() =>
                 run("send it for approval", async () => {
                   await saveIfDirty();
@@ -296,12 +535,12 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
                 })
               }
             >
-              Send for Approval
+              <Send className="w-3.5 h-3.5" /> Send for approval
             </button>
           )}
           {status === "SUBMITTED" && !canApprove && (
             <button
-              className="btn btn-secondary"
+              className="btn btn-secondary py-1 px-2 text-xs"
               disabled={busy}
               onClick={() =>
                 run("take it back", async () => {
@@ -310,17 +549,12 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
                 })
               }
             >
-              Take Back to Draft
-            </button>
-          )}
-          {status === "SUBMITTED" && canApprove && (
-            <button className="btn btn-secondary" disabled={busy} onClick={() => setModal("sendback")}>
-              Send Back
+              Take back to draft
             </button>
           )}
           {canApprove && (status === "DRAFT" || status === "SUBMITTED") && (
             <button
-              className="btn btn-primary"
+              className="btn btn-primary py-1 px-2 text-xs"
               disabled={busy || lineCount === 0}
               onClick={() =>
                 run("prepare the approval", async () => {
@@ -329,76 +563,14 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
                 })
               }
             >
-              Approve & Write to Evolution…
-            </button>
-          )}
-          {status === "DRAFT" && (
-            <button
-              className="btn btn-ghost text-red-700"
-              disabled={busy}
-              title="Delete this draft"
-              onClick={async () => {
-                const ok = await confirmDialog({
-                  title: "Delete This Draft?",
-                  message: "The load and its lines are deleted. Nothing was written to Evolution.",
-                  confirmLabel: "Delete",
-                  tone: "danger",
-                });
-                if (ok) run("delete it", async () => {
-                  await dealsApi.deleteLoad(loadId);
-                  onBack();
-                });
-              }}
-            >
-              <Trash2 className="w-4 h-4" />
-            </button>
-          )}
-          {status === "SUBMITTED" && canApprove && (
-            <button
-              className="btn btn-ghost text-red-700"
-              disabled={busy}
-              onClick={async () => {
-                const ok = await confirmDialog({ title: "Cancel This Load?", message: "Nothing is written to Evolution.", confirmLabel: "Cancel load", tone: "danger" });
-                if (ok) run("cancel it", async () => {
-                  applyDetail(await dealsApi.cancel(loadId));
-                  notifyBatchesChanged();
-                });
-              }}
-            >
-              Cancel Load
+              <Check className="w-3.5 h-3.5" /> Approve
             </button>
           )}
         </div>
       </div>
 
-      {/* Banners */}
-      {d.sent_back && (
-        <div className="rounded border border-red-300 bg-red-50 px-3 py-1.5 text-xs text-red-800">
-          Sent back by <b>{d.sent_back_by}</b> {fmtWhen(d.sent_back_at)}: {d.sent_back_note}
-        </div>
-      )}
-      {status === "SUBMITTED" && (
-        <div className="rounded border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs text-amber-900">
-          Sent for approval by <b>{d.submitted_by}</b> {fmtWhen(d.submitted_at)}.{" "}
-          {canApprove ? "You can change it, send it back, or approve it." : "An approver will approve it or send it back."}
-          {d.changes.some((c) => c.changed_at_approval) && (
-            <span className="ml-1 font-semibold text-violet-700">
-              {d.changes.filter((c) => c.changed_at_approval).length} line(s) changed by the approver.
-            </span>
-          )}
-          {d.removed_at_approval.length > 0 && (
-            <span className="ml-1 text-violet-700">Removed: {d.removed_at_approval.map((r) => r.stock_code).join(", ")}.</span>
-          )}
-        </div>
-      )}
-      {status === "APPLIED" && (
-        <div className="rounded border border-green-300 bg-green-50 px-3 py-1.5 text-xs text-green-800">
-          Approved by <b>{d.applied_by}</b> {fmtWhen(d.applied_at)} and written to Evolution. What was written is listed below
-          the grid.
-        </div>
-      )}
       {error && (
-        <div className="flex items-start gap-2 rounded border border-red-300 bg-red-50 px-3 py-1.5 text-sm text-red-800">
+        <div className="flex w-fit max-w-full self-start items-start gap-2 rounded border border-red-300 bg-red-50 px-3 py-1.5 text-sm text-red-800">
           <span className="flex-1">{error}</span>
           <button onClick={() => setError(null)}>
             <X className="w-4 h-4" />
@@ -406,306 +578,488 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
         </div>
       )}
 
-      {/* Settings */}
-      <div className="rounded border border-gray-200 bg-white px-3 py-2 text-xs flex flex-col gap-2">
-        <div className="flex flex-wrap items-end gap-3">
-          <div style={{ width: 260 }}>
-            <label className="block font-semibold">Description</label>
-            <input
-              className="input"
-              disabled={!editable}
-              value={description}
-              maxLength={200}
-              onChange={(e) => {
-                setDescription(e.target.value);
-                setDirty(true);
-              }}
-            />
-          </div>
-          <div>
-            <label className="block font-semibold">Deals From</label>
-            <div style={{ width: 130 }}>
-              {editable ? (
-                <DateInput value={eff} onChange={(v) => { setEff(v); setDirty(true); }} />
-              ) : (
-                <div className="py-1">{shortDate(eff)}</div>
-              )}
-            </div>
-          </div>
-          <div>
-            <label className="block font-semibold">To (Last Day)</label>
-            <div style={{ width: 130 }}>
-              {editable ? (
-                <DateInput value={exp} onChange={(v) => { setExp(v); setDirty(true); }} />
-              ) : (
-                <div className="py-1">{shortDate(exp)}</div>
-              )}
-            </div>
-          </div>
-          <div>
-            <label className="block font-semibold">New Prices Are</label>
-            <IncExToggle
-              value={mode}
-              disabled={!editable}
-              onChange={(m) => {
-                setMode(m);
-                setDirty(true);
-              }}
-            />
-          </div>
-          <div className="text-gray-500 pb-1">
-            Lines use these dates unless you change a line's own dates.
-            <LoadHistory history={d.history} />
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-1">
-          <span className="font-semibold mr-1">Loads into:</span>
-          {targets.map((t) => (
-            <span
-              key={tkey(t)}
-              className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 ${
-                tkey(t) === refKey ? "border-blue-400 bg-blue-50" : "border-gray-300 bg-gray-50"
-              }`}
-            >
-              <TargetKind type={t.target_type} />
-              <button className="font-mono" title="Compare the grid with this one" onClick={() => setRefKey(tkey(t))}>
-                {t.code}
-              </button>
-              <span className="text-gray-600 truncate max-w-[150px]">{t.name}</span>
-              {t.contract_id ? (
-                <span className="text-gray-400">#{t.contract_id}</span>
-              ) : (
-                <span className="text-amber-700" title="Created when the load is approved">new contract</span>
-              )}
-              {editable && targets.length > 1 && (
-                <button
-                  onClick={() => {
-                    setTargets((p) => p.filter((x) => tkey(x) !== tkey(t)));
-                    setDirty(true);
-                  }}
-                  title="Remove"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              )}
-            </span>
-          ))}
-          {editable && (
-            <TargetSearch
-              width={240}
-              exclude={targets.map(tkey)}
-              onPick={(h: TargetHit) => {
-                setTargets((p) => [...p, { target_type: h.target_type, target_id: h.target_id, code: h.code, name: h.name, contract_id: h.contract_id }]);
-                setDirty(true);
-              }}
-            />
-          )}
-          {catalog?.reference && (
-            <span className="ml-auto text-gray-500">
-              List prices and current deals shown for <b>{catalog.reference.code}</b> ({catalog.reference.price_list ?? "no price list"}).
-              Click another code to compare.
-            </span>
-          )}
-        </div>
-      </div>
-
-      {/* Toolbar */}
       <div className="flex flex-wrap items-center gap-2 text-xs">
-        <input className="input" style={{ width: 220 }} placeholder="Search code / description / group…" value={search} onChange={(e) => setSearch(e.target.value)} />
-        <label className="inline-flex items-center gap-1">
-          <input type="checkbox" checked={onlyLoad} onChange={(e) => setOnlyLoad(e.target.checked)} />
-          Only lines in this load ({lineCount})
-        </label>
-        {editable && (
+        {kind === "NEW" ? (
           <>
-            <span className="text-gray-500 ml-2">{pickedRows.length} ticked:</span>
-            <button className="btn btn-secondary py-0.5" disabled={!pickedRows.length} onClick={() => setModal("pct")}>
-              <Percent className="w-3.5 h-3.5" /> % Off List
+        {/* The deal: dates, description, incl / excl */}
+        <span className="text-gray-500" title="Lines use these dates unless a line has its own">
+          From
+        </span>
+        {editable ? (
+          <span style={{ width: 118 }}>
+            <DateInput className="input py-0.5 text-xs" value={eff} onChange={(v) => { setEff(v); setDirty(true); }} />
+          </span>
+        ) : (
+          <span className="font-semibold">{shortDate(eff)}</span>
+        )}
+        <span className="text-gray-500">to</span>
+        {editable ? (
+          <span style={{ width: 118 }}>
+            <DateInput className="input py-0.5 text-xs" value={exp} onChange={(v) => { setExp(v); setDirty(true); }} />
+          </span>
+        ) : (
+          <span className="font-semibold">{shortDate(exp)}</span>
+        )}
+          </>
+        ) : (
+          <span className="text-gray-600">{KIND_TEXT[kind].hint}</span>
+        )}
+        {kind === "END" && editable && (
+          <span className="inline-flex items-center gap-1.5" title="Sets every line's last day (each line can still have its own)">
+            <span className="text-gray-500">Last day</span>
+            <span style={{ width: 118 }}>
+              <DateInput className="input py-0.5 text-xs" value={commonEnd} onChange={setAllEnd} />
+            </span>
+          </span>
+        )}
+        {editable ? (
+          <input
+            className="input"
+            style={{ width: 180 }}
+            placeholder="Description"
+            value={description}
+            maxLength={200}
+            onChange={(e) => {
+              setDescription(e.target.value);
+              setDirty(true);
+            }}
+          />
+        ) : (
+          description && <span className="text-gray-700 truncate max-w-[220px]">{description}</span>
+        )}
+        {(kind === "NEW" || kind === "EDIT" || kind === "PRICE") && (
+          <IncExToggle
+            value={mode}
+            disabled={!editable}
+            onChange={(m) => {
+              setMode(m);
+              // A price change: the lines are already there, so switch them all.
+              if (kind === "EDIT" || kind === "PRICE") {
+                setEntries((prev) => new Map([...prev].map(([k, x]) => [k, x.action === "SET" ? { ...x, ie: m } : x])));
+              }
+              setDirty(true);
+            }}
+          />
+        )}
+
+        <span className="mx-1 h-5 w-px bg-gray-200" />
+
+        {/* Which items, and where it loads */}
+        <LoadsInto
+          targets={targets}
+          refKey={refKey}
+          tkey={tkey}
+          editable={editable && !isEdit}
+          onShow={setRefKey}
+          onRemove={(k) => {
+            setTargets((p) => p.filter((x) => tkey(x) !== k));
+            setDirty(true);
+          }}
+          onAdd={(h: TargetHit) => {
+            setTargets((p) => [...p, { target_type: h.target_type, target_id: h.target_id, code: h.code, name: h.name, contract_id: h.contract_id }]);
+            setDirty(true);
+          }}
+        />
+        {!isEdit && (
+          <label className="inline-flex items-center gap-1 cursor-pointer" title="Only the items in this deal">
+            <input type="checkbox" checked={onlyLoad} onChange={(e) => setOnlyLoad(e.target.checked)} />
+            In this deal only
+          </label>
+        )}
+
+        <input className="input" style={{ width: 150 }} placeholder="Search item…" value={search} onChange={(e) => setSearch(e.target.value)} />
+        {/* Totals and tools */}
+        <span className="ml-auto text-gray-600">
+          <b>{lineCount}</b> line{lineCount === 1 ? "" : "s"}
+          {missingPrice > 0 && (
+            <span className="text-red-700 font-semibold" title={missingCodes.join(", ")}>
+              {" "}
+              · no price on {missingCodes.slice(0, 3).join(", ")}
+              {missingPrice > 3 ? ` +${missingPrice - 3}` : ""}
+            </span>
+          )}
+          {dirty && editable && <span className="text-amber-700 font-semibold"> · not saved</span>}
+        </span>
+        {ticks && pickedRows.length > 0 && (
+          <MenuPopover
+            ariaLabel="Ticked items"
+            width={200}
+            triggerClass="inline-flex items-center gap-1 rounded border border-blue-400 bg-blue-50 px-2 py-1 text-blue-800"
+            trigger={
+              <>
+                {pickedRows.length} ticked <ChevronDown className="w-3 h-3" />
+              </>
+            }
+          >
+            <div className="flex flex-col items-start gap-1">
+              {kind === "NEW" && (
+                <>
+                  <button className="hover:underline" onClick={() => setModal("pct")}>
+                    % off the list price
+                  </button>
+                  <button className="hover:underline" onClick={() => setModal("dates")}>
+                    Set their dates
+                  </button>
+                  <button className="hover:underline" onClick={() => setModal("end")}>
+                    End their deals
+                  </button>
+                </>
+              )}
+              <button
+                className="hover:underline disabled:text-gray-400 disabled:no-underline"
+                disabled={!pickedRows.some((r) => entries.has(r.key))}
+                onClick={() => {
+                  pickedRows.forEach((r) => setEntry(r.key, r.it.stock_id, null));
+                  setPicked(new Set());
+                }}
+              >
+                Remove from the deal
+              </button>
+              <button className="mt-1 text-gray-500 hover:underline" onClick={() => setPicked(new Set())}>
+                Untick all
+              </button>
+            </div>
+          </MenuPopover>
+        )}
+        {editable && kind === "NEW" && (
+          <>
+            <button className="btn btn-secondary py-1 px-2" onClick={() => setModal("paste")} title="Paste from Excel">
+              <ClipboardPaste className="w-3.5 h-3.5" />
             </button>
-            <button className="btn btn-secondary py-0.5" disabled={!pickedRows.length} onClick={() => setModal("dates")}>
-              Set Dates
-            </button>
-            <button className="btn btn-secondary py-0.5" disabled={!pickedRows.length} onClick={() => setModal("end")}>
-              End Deals
-            </button>
-            <button
-              className="btn btn-secondary py-0.5"
-              disabled={!pickedRows.some((i) => entries.has(i.stock_id))}
-              onClick={() => {
-                pickedRows.forEach((i) => setEntry(i.stock_id, null));
-                setPicked(new Set());
-              }}
-            >
-              Remove Lines
-            </button>
-            <span className="flex-1" />
-            <button className="btn btn-secondary py-0.5" onClick={() => setModal("paste")}>
-              <ClipboardPaste className="w-3.5 h-3.5" /> Paste from Excel
-            </button>
-            <button className="btn btn-secondary py-0.5" onClick={() => setModal("copy")}>
-              <Copy className="w-3.5 h-3.5" /> Copy from a Contract
+            <button className="btn btn-secondary py-1 px-2" onClick={() => setModal("copy")} title="Copy deals from a contract">
+              <Copy className="w-3.5 h-3.5" />
             </button>
           </>
         )}
       </div>
 
-      {/* Grid */}
+      {/* Grid: item | As (unit / pack) | Now (list, current deal + its dates) | New Deal */}
       <div className="flex-1 min-h-0 overflow-auto border border-gray-200 rounded">
-        <table className="w-full text-xs border-collapse">
-          <thead className="bg-gray-100 sticky top-0 z-10">
-            <tr className="text-left text-gray-700 border-b border-gray-300">
-              <th className="px-1 py-1.5 w-6">
-                <input type="checkbox" checked={allPicked} onChange={() => setPicked(allPicked ? new Set() : new Set(visible.map((i) => i.stock_id)))} />
+        {/* Fixed column widths (2026-12-06): sized for what a line shows once a
+            price is typed (converted price, %, date boxes), so nothing shifts
+            while typing. Description takes whatever room is left. */}
+        <table className="w-full text-xs border-collapse" style={{ tableLayout: "fixed", minWidth: 680 + priceCol + (editable ? 140 : 0) }}>
+          <colgroup>
+            {ticks && <col style={{ width: 24 }} />}
+            <col style={{ width: 44 }} />
+            <col />
+            <col style={{ width: 32 }} />
+            <col style={{ width: 44 }} />
+            <col style={{ width: 62 }} />
+            <col style={{ width: 78 }} />
+            <col style={{ width: 108 }} />
+            <col style={{ width: priceCol }} />
+            <col style={{ width: 88 }} />
+            <col style={{ width: 44 }} />
+            <col style={{ width: 44 }} />
+            <col style={{ width: editable ? 98 : 70 }} />
+            <col style={{ width: editable ? 98 : 70 }} />
+          </colgroup>
+          <thead className="bg-gray-100 sticky top-0 z-10 text-gray-700">
+            <tr className="text-left">
+              {/* Ticks drive the toolbar tools, so only while the deal can be changed. */}
+              {ticks && (
+                <th rowSpan={2} className="px-1 py-1 w-6 border-b border-gray-300">
+                  <input type="checkbox" checked={allPicked} onChange={() => setPicked(allPicked ? new Set() : new Set(visible.map((r) => r.key)))} />
+                </th>
+              )}
+              <th rowSpan={2} className="px-2 py-1 border-b border-gray-300">Code</th>
+              <th rowSpan={2} className="px-2 py-1 border-b border-gray-300">Description</th>
+              <th rowSpan={2} className="px-2 py-1 text-right border-b border-gray-300">Pack</th>
+              <th rowSpan={2} className="px-2 py-1 text-center border-b border-gray-300 border-l border-gray-200" title="Prices on this line are per unit or per pack">
+                <div>As</div>
+                {canPrice && <ModeToggle small mode={defaultAs} onChange={switchAll} title="Switch every line to unit or pack prices" />}
               </th>
-              <th className="px-2 py-1.5">Code</th>
-              <th className="px-2 py-1.5">Description</th>
-              <th className="px-2 py-1.5 text-right">Pack</th>
-              <th className="px-2 py-1.5 text-right">List (Incl)</th>
-              <th className="px-2 py-1.5">Current Deal</th>
-              <th className="px-2 py-1.5">New Deal</th>
-              <th className="px-2 py-1.5 text-right">Unit Price</th>
-              <th className="px-2 py-1.5 text-right">vs List</th>
-              <th className="px-2 py-1.5 text-right">GP</th>
-              <th className="px-2 py-1.5">From</th>
-              <th className="px-2 py-1.5">To</th>
+              <th colSpan={3} className="px-2 pt-1 text-center border-l border-gray-200 text-gray-600">
+                Now <span className="font-normal text-gray-500">(Incl)</span>
+              </th>
+              <th colSpan={6} className="px-2 pt-1 text-center border-l border-blue-200 bg-blue-50 text-blue-900">
+                {KIND_TEXT[kind].group}{" "}
+                {kind === "NEW" && <span className="font-normal text-blue-700">({mode === "E" ? "Excl" : "Incl"})</span>}
+              </th>
+            </tr>
+            <tr className="text-left">
+              <th className="px-2 py-1 text-right border-b border-gray-300 border-l border-gray-200">List</th>
+              <th className="px-2 py-1 text-right border-b border-gray-300">Deal</th>
+              <th className="px-2 py-1 border-b border-gray-300">Dates</th>
+              <th className="pl-1 py-1 text-right border-b border-gray-300 border-l border-blue-200 bg-blue-50" style={{ paddingRight: 28 }}>
+                Price
+              </th>
+              <th className="px-2 py-1 text-right border-b border-gray-300 bg-blue-50" title="The new price the other way round: per unit for a pack price, per pack for a unit price">
+                Converted
+              </th>
+              <th className="px-2 py-1 text-right border-b border-gray-300 bg-blue-50">vs List</th>
+              <th className="px-2 py-1 text-right border-b border-gray-300 bg-blue-50">GP</th>
+              <th className="px-1 py-1 border-b border-gray-300 bg-blue-50" title="Type or pick a date to change it for that line (blue = the line's own date)">From</th>
+              <th className="px-1 py-1 border-b border-gray-300 bg-blue-50" title="Type or pick a date to change it for that line (blue = the line's own date)">To</th>
             </tr>
           </thead>
           <tbody>
             {catalog == null ? (
               <tr>
-                <td colSpan={12} className="px-2 py-6 text-center text-gray-500">
+                <td colSpan={ticks ? 14 : 13} className="px-2 py-6 text-center text-gray-500">
                   Loading items…
                 </td>
               </tr>
             ) : visible.length === 0 ? (
               <tr>
-                <td colSpan={12} className="px-2 py-6 text-center text-gray-500">
-                  {onlyLoad ? "No lines yet: untick 'Only lines in this load' and type prices." : "No items match."}
+                <td colSpan={ticks ? 14 : 13} className="px-2 py-6 text-center text-gray-500">
+                  {onlyLoad ? "No lines yet: untick 'Only lines in this deal' and type prices." : "No items match."}
                 </td>
               </tr>
             ) : (
-              visible.map((it) => {
-                const e = entries.get(it.stock_id);
-                const ch = changeById.get(it.stock_id);
-                const unit = e && e.action === "SET" ? unitOf(it, e) : null;
-                const incl = e && e.action === "SET" ? inclOf(it, e) : null;
+              visible.map((row, rowIdx) => {
+                const it = row.it;
+                const rk = row.key;
+                const sid = it.stock_id;
+                const e = entries.get(rk);
+                const isSet = e?.action === "SET";
+                const rowAs: EntryMode = isSet ? e!.as : defaultAs;
+                const show = (u: number) => fmtAs(rowAs, u, it.pack_size);
+                const ch = changeById.get(rk);
+                const unit = e && isSet ? unitOf(it, e) : null;
+                const incl = e && isSet ? inclOf(it, e) : null;
+                // Hover the new price (tag or unit/pack): incl and excl, unit and pack.
+                const newVat = unit != null && e ? bothVat(unit, e.ie, it.tax_rate) : null;
                 const vs = incl != null && it.list_incl ? ((incl - it.list_incl) / it.list_incl) * 100 : null;
                 const gp = incl != null ? gpPct(incl, it.tax_rate, it.cost) : null;
                 const lineEff = e?.eff ?? eff;
                 const deals = (it.deals ?? []).filter((x) => x.exp >= lineEff);
+                // A line that changes ONE existing deal (Stop early / Delete /
+                // Edit from a contract) shows that deal, not just the first
+                // one running (2026-12-08: 120 showed 08 Dec while the line
+                // removed the 09 Dec deal).
+                const cur = (e?.lineId != null && (it.deals ?? []).find((x) => x.line_id === e.lineId)) || deals[0];
+                const others = deals.filter((x) => x !== cur);
                 return (
-                  <tr key={it.stock_id} className={`border-b border-gray-100 ${e ? "bg-yellow-50/60" : "hover:bg-blue-50/40"}`}>
-                    <td className="px-1 py-0.5">
-                      <input
-                        type="checkbox"
-                        checked={picked.has(it.stock_id)}
-                        onChange={() =>
-                          setPicked((p) => {
-                            const n = new Set(p);
-                            n.has(it.stock_id) ? n.delete(it.stock_id) : n.add(it.stock_id);
-                            return n;
-                          })
-                        }
-                      />
-                    </td>
+                  <tr key={rk} className={`row-hl border-b border-gray-100 ${e ? "bg-yellow-50/60" : ""}`}>
+                    {ticks && (
+                      <td className="px-1 py-0.5">
+                        <input
+                          type="checkbox"
+                          checked={picked.has(rk)}
+                          onChange={() =>
+                            setPicked((p) => {
+                              const n = new Set(p);
+                              n.has(rk) ? n.delete(rk) : n.add(rk);
+                              return n;
+                            })
+                          }
+                        />
+                      </td>
+                    )}
                     <td className="px-2 py-0.5 font-mono">{it.code}</td>
-                    <td className="px-2 py-0.5 whitespace-nowrap">{it.description}</td>
+                    <td className="px-2 py-0.5 truncate" title={it.description}>
+                      {it.description}
+                    </td>
                     <td className="px-2 py-0.5 text-right">{it.pack_size}</td>
-                    <td className="px-2 py-0.5 text-right font-mono">{it.list_incl != null ? fmtPrice(it.list_incl) : "—"}</td>
-                    <td className="px-2 py-0.5 whitespace-nowrap">
-                      {deals.length === 0 ? (
-                        <span className="text-gray-400">—</span>
+                    <td className="px-2 py-0.5 text-center border-l border-gray-100">
+                      {e?.action === "END" ? DASH : canPrice ? (
+                        <ModeToggle
+                          small
+                          mode={rowAs}
+                          onChange={(as) => (e ? setEntry(rk, sid, { as }) : setEntry(rk, sid, { as, ie: mode }))}
+                          title="This line as a unit or a pack price"
+                        />
                       ) : (
-                        <span title={deals.map((x) => `${fmtPrice(x.price ?? 0)} ${modeLabel(x.mode)} ${shortDate(x.eff)} – ${shortDate(x.exp)}`).join("\n")}>
-                          <span className="font-mono">{fmtPrice(deals[0].price ?? 0)}</span>{" "}
-                          <span className="text-gray-500">
-                            {modeLabel(deals[0].mode)} {shortDate(deals[0].eff)} – {shortDate(deals[0].exp)}
+                        <span className="text-gray-600">{rowAs === "P" ? "Pack" : "Unit"}</span>
+                      )}
+                    </td>
+                    {/* Now */}
+                    <td className="px-2 py-0.5 text-right font-mono border-l border-gray-100">
+                      {it.list_incl != null ? (
+                        <VatHover label="Price list (as in Evolution)" incl={it.list_incl} excl={it.list_excl} packSize={it.pack_size}>
+                          {show(it.list_incl)}
+                        </VatHover>
+                      ) : <span className="text-gray-400">—</span>}
+                    </td>
+                    <td className="px-2 py-0.5 text-right font-mono whitespace-nowrap">
+                      {cur ? (
+                        <span>
+                          <VatHover label="Current deal" {...bothVat(cur.price ?? 0, cur.mode, it.tax_rate)} packSize={it.pack_size}>
+                            {show(cur.price ?? 0)}
+                          </VatHover>
+                          {cur.mode === "E" && <span className="ml-1 text-[10px] text-gray-500">excl</span>}
+                        </span>
+                      ) : (
+                        <span className="text-gray-400">—</span>
+                      )}
+                    </td>
+                    {/* Dates, then "+N" for the item's other deals: in its own
+                        spot so it never sits on top of the deal price. */}
+                    <td className="px-1 py-0.5 whitespace-nowrap text-gray-600">
+                      {cur && (
+                        <span className="inline-flex w-full items-center justify-between gap-1">
+                          <span className="truncate" title={`${shortDate(cur.eff)} – ${shortDate(cur.exp)}`}>
+                            {dayMonth(cur.eff)} – {dayMonth(cur.exp)}
                           </span>
-                          {deals.length > 1 && <span className="text-gray-500"> +{deals.length - 1}</span>}
+                          {others.length > 0 && (
+                            <MenuPopover
+                              ariaLabel={`${others.length} other deal${others.length === 1 ? "" : "s"} on this item`}
+                              width={240}
+                              triggerClass="shrink-0 rounded-full bg-gray-200 px-1.5 font-sans text-[10px] font-semibold leading-4 text-gray-700 hover:bg-gray-300"
+                              trigger={<>+{others.length}</>}
+                            >
+                              <div className="mb-1 font-semibold text-gray-800">
+                                {deals.length} deals from {shortDate(lineEff)}
+                              </div>
+                              <table className="w-full font-mono text-[11px]">
+                                <tbody>
+                                  {[cur, ...others].map((x, i) => (
+                                    <tr key={x.line_id ?? i} className={i === 0 ? "font-semibold" : ""}>
+                                      <td className="py-0.5 pr-2 text-right">{show(x.price ?? 0)}</td>
+                                      <td className="py-0.5 pr-2 font-sans text-gray-500">{modeLabel(x.mode)}</td>
+                                      <td className="py-0.5 font-sans whitespace-nowrap text-gray-700">
+                                        {shortDate(x.eff)} – {shortDate(x.exp)}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                              <div className="mt-1 text-gray-500">
+                                {e?.lineId != null ? "Bold = the deal this line changes." : "Bold = the one shown in the grid."}
+                              </div>
+                            </MenuPopover>
+                          )}
                         </span>
                       )}
                     </td>
-                    <td className="px-2 py-0.5 whitespace-nowrap">
-                      {e?.action === "END" ? (
-                        <span className="text-amber-800">
-                          End deals after {shortDate(e.eff ?? dayBefore(today()))}
-                          {editable && (
-                            <button className="ml-1 text-gray-500" title="Remove" onClick={() => setEntry(it.stock_id, null)}>
-                              <X className="inline w-3 h-3" />
-                            </button>
-                          )}
+                    {/* New deal */}
+                    <td className="px-1 py-0.5 whitespace-nowrap text-right border-l border-blue-100">
+                      {ch?.changed_at_approval && (
+                        // Changed by the approver (2026-12-06, as price batches): a
+                        // violet dot; click it for what it was.
+                        <span className="mr-1 inline-block align-middle">
+                          <DotPopover dotClass="bg-violet-500" ariaLabel="Changed by the approver" width={220}>
+                            <div className="font-semibold text-violet-800">
+                              {ch.submitted_price == null && ch.submitted_exp == null ? "Added by the approver" : "Changed by the approver"}
+                            </div>
+                            {ch.submitted_price != null && (
+                              <div>
+                                Was <span className="font-mono">{show(ch.submitted_price)}</span>
+                                {rowAs === "P" ? " a pack" : " a unit"}
+                              </div>
+                            )}
+                            {ch.submitted_exp != null && ch.submitted_exp !== (e?.exp ?? exp) && <div>To date was {shortDate(ch.submitted_exp)}</div>}
+                          </DotPopover>
                         </span>
-                      ) : editable ? (
+                      )}
+                      {e?.action === "END" ? (
+                        <span
+                          className={`inline-block rounded px-1 text-[10px] font-semibold leading-4 whitespace-nowrap ${
+                            kind === "REMOVE" ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-800"
+                          }`}
+                          title={
+                            kind === "REMOVE"
+                              ? "Taken off the contract: a running deal stops today, a later one is deleted"
+                              : "This item's current deals end on the day in To (deals starting later are removed)"
+                          }
+                        >
+                          {kind === "REMOVE" ? "Remove" : "End deal"}
+                        </span>
+                      ) : canPrice ? (
                         <span className="inline-flex items-center gap-1">
-                          <UnitPackToggle value={e?.as ?? "U"} onChange={(as) => setEntry(it.stock_id, { as, ie: e?.ie ?? mode })} />
                           <input
-                            className={`input text-right font-mono py-0 ${e && unitOf(it, e) == null && e.text ? "border-red-400" : ""}`}
-                            style={{ width: 90 }}
+                            data-deal-price={rowIdx}
+                            onFocus={(ev) => {
+                              const el = ev.currentTarget;
+                              requestAnimationFrame(() => el.select());
+                            }}
+                            className={`input text-right font-mono text-xs py-0 px-1 ${e && unitOf(it, e) == null && e.text ? "border-red-400" : ""}`}
+                            style={{ width: priceBox }}
                             value={e?.text ?? ""}
-                            placeholder={e?.as === "P" ? "pack" : "unit"}
+                            placeholder={rowAs === "P" ? "pack" : "unit"}
+                            onKeyDown={(ev) => moveFrom(ev, rowIdx)}
                             onChange={(ev) => {
-                              const t = ev.target.value;
-                              if (!t.trim() && e && !e.eff && !e.exp) setEntry(it.stock_id, null);
-                              else setEntry(it.stock_id, { text: t, pct: null, ie: e?.ie ?? mode });
+                              const t = cut5(ev.target.value);
+                              if (!t.trim() && e && !e.eff && !e.exp && e.lineId == null) setEntry(rk, sid, null);
+                              else setEntry(rk, sid, { text: t, pct: null, ie: e?.ie ?? mode });
                             }}
                             onPaste={(ev) => {
                               const txt = ev.clipboardData.getData("text");
                               if (!txt.includes("\n")) return;
                               ev.preventDefault();
                               const vals = txt.replace(/\r/g, "").split("\n").map((s) => s.trim()).filter(Boolean);
-                              const start = visible.findIndex((v) => v.stock_id === it.stock_id);
+                              const start = visible.findIndex((v) => v.key === rk);
                               vals.forEach((v, k) => {
-                                const row = visible[start + k];
-                                if (row && parsePrice(v) != null) setEntry(row.stock_id, { action: "SET", text: v, pct: null, ie: entries.get(row.stock_id)?.ie ?? mode });
+                                const r = visible[start + k];
+                                if (r && parsePrice(v) != null)
+                                  setEntry(r.key, r.it.stock_id, { action: "SET", text: cut5(v), pct: null, ie: entries.get(r.key)?.ie ?? mode });
                               });
                             }}
                           />
-                          {e && e.ie !== mode && <span className="text-[10px] text-gray-500">{modeLabel(e.ie)}</span>}
+                          <span className="inline-block w-5 text-left text-[10px] text-gray-500">
+                            {e && isSet && e.text.trim() && newVat ? (
+                              <VatHover label="New deal" {...newVat} packSize={it.pack_size}>
+                                {modeLabel(e.ie)}
+                              </VatHover>
+                            ) : ""}
+                          </span>
                         </span>
-                      ) : e ? (
-                        <span className="font-mono">
-                          {e.text} <span className="text-gray-500">{e.as === "P" ? "pack" : "unit"}</span>
+                      ) : e && parsePrice(e.text) != null ? (
+                        <span className="font-mono font-semibold">
+                          {e.as === "P" ? fmtNumber(parsePrice(e.text)!) : fmtPrice(parsePrice(e.text)!)}
+                          <span className="ml-1 inline-block w-5 text-left text-[10px] font-normal text-gray-500">
+                            {newVat ? (
+                              <VatHover label="New deal" {...newVat} packSize={it.pack_size}>
+                                {modeLabel(e.ie)}
+                              </VatHover>
+                            ) : modeLabel(e.ie)}
+                          </span>
                         </span>
                       ) : null}
-                      {ch?.changed_at_approval && (
-                        <div className="text-[10px] text-violet-700 font-semibold">
-                          approver changed{ch.submitted_price != null ? ` · was ${fmtPrice(ch.submitted_price)}` : " · added"}
-                        </div>
+                    </td>
+                    <td className="px-1 py-0.5 text-right font-mono whitespace-nowrap">
+                      {e?.action === "END" && DASH}
+                      {unit != null && newVat && (
+                        <VatHover label="New deal" {...newVat} packSize={it.pack_size}>
+                          {e!.as === "P" ? fmtPrice(unit) : fmtNumber(inMode("P", unit, it.pack_size))}{" "}
+                          <span className="font-sans text-[10px] text-gray-400">{e!.as === "P" ? "/unit" : "/pack"}</span>
+                        </VatHover>
                       )}
                     </td>
-                    <td className="px-2 py-0.5 text-right font-mono whitespace-nowrap">
-                      {unit != null ? (
-                        <>
-                          {fmtPrice(unit)} <span className="text-gray-400">{modeLabel(e!.ie)}</span>
-                        </>
+                    <td className={`px-2 py-0.5 text-right ${vs != null && vs > 0 ? "text-red-700 font-semibold" : ""}`} title={vs != null && vs > 0 ? "Above the list price" : ""}>
+                      {vs != null ? `${vs > 0 ? "+" : ""}${vs.toFixed(1)}%` : e?.action === "END" ? DASH : ""}
+                    </td>
+                    <td className={`px-2 py-0.5 text-right ${gp != null && gp < 10 ? "text-red-700 font-semibold" : ""}`}>
+                      {gp != null ? (
+                        `${gp.toFixed(1)}%`
+                      ) : incl != null && it.cost == null ? (
+                        <span className="text-gray-400 font-normal" title="Evolution has no average cost for this item in 01.HOF_MAK or 01.HOF_POL">
+                          no cost
+                        </span>
+                      ) : e?.action === "END" ? (
+                        DASH
                       ) : (
                         ""
                       )}
                     </td>
-                    <td className={`px-2 py-0.5 text-right ${vs != null && vs > 0 ? "text-red-700 font-semibold" : ""}`} title={vs != null && vs > 0 ? "Above the list price" : ""}>
-                      {vs != null ? `${vs > 0 ? "+" : ""}${vs.toFixed(1)}%` : ""}
+                    <td className="px-1 py-0.5 whitespace-nowrap">
+                      {isSet && (
+                        <LineDate
+                          value={e!.eff ?? eff}
+                          own={!!e!.eff && e!.eff !== eff}
+                          editable={canDates}
+                          onChange={(v) => setEntry(rk, sid, { eff: v === eff ? null : v })}
+                        />
+                      )}
+                      {e?.action === "END" && DASH}
                     </td>
-                    <td className={`px-2 py-0.5 text-right ${gp != null && gp < 10 ? "text-red-700 font-semibold" : ""}`}>
-                      {gp != null ? `${gp.toFixed(1)}%` : ""}
-                    </td>
-                    <td className="px-1 py-0.5">
-                      {e?.action === "SET" &&
-                        (editable ? (
-                          <div style={{ width: 108 }}>
-                            <DateInput className="input py-0 text-xs" value={e.eff ?? eff} onChange={(v) => setEntry(it.stock_id, { eff: v === eff ? null : v })} />
-                          </div>
+                    <td className="px-1 py-0.5 whitespace-nowrap">
+                      {isSet && (
+                        <LineDate
+                          value={e!.exp ?? exp}
+                          own={!!e!.exp && e!.exp !== exp}
+                          editable={canDates}
+                          onChange={(v) => setEntry(rk, sid, { exp: v === exp ? null : v })}
+                        />
+                      )}
+                      {e?.action === "END" &&
+                        (kind === "REMOVE" ? (
+                          DASH
                         ) : (
-                          shortDate(e.eff ?? eff)
-                        ))}
-                    </td>
-                    <td className="px-1 py-0.5">
-                      {e?.action === "SET" &&
-                        (editable ? (
-                          <div style={{ width: 108 }}>
-                            <DateInput className="input py-0 text-xs" value={e.exp ?? exp} onChange={(v) => setEntry(it.stock_id, { exp: v === exp ? null : v })} />
-                          </div>
-                        ) : (
-                          shortDate(e.exp ?? exp)
+                          // The last day the item's current deals apply.
+                          <LineDate value={e.eff ?? dayBefore(today())} own editable={editable} onChange={(v) => setEntry(rk, sid, { eff: v })} />
                         ))}
                     </td>
                   </tr>
@@ -715,17 +1069,14 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
           </tbody>
         </table>
       </div>
-      <div className="text-xs text-gray-600">
-        {lineCount} line{lineCount === 1 ? "" : "s"} × {targets.length} customer{targets.length === 1 ? "" : "s"} / group
-        {targets.length === 1 ? "" : "s"}
-        {missingPrice > 0 && <span className="text-red-700 font-semibold"> · {missingPrice} without a price</span>}
-        {dirty && editable && <span className="text-amber-700 font-semibold"> · not saved</span>}
-      </div>
 
       {status === "APPLIED" && d.write_log.length > 0 && (
-        <div className="border border-gray-200 rounded max-h-72 overflow-auto">
-          <WriteLogTable rows={d.write_log} showTarget />
-        </div>
+        <WrittenToEvolution
+          rows={d.write_log}
+          targets={d.target_list}
+          items={items}
+          enteredAs={new Map(d.changes.map((c) => [c.stock_id, (c.entered_as ?? "U") as EntryMode]))}
+        />
       )}
 
       {modal === "pct" && (
@@ -735,10 +1086,11 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
           onClose={() => setModal(null)}
           onApply={(pct, step, dir) => {
             let n = 0;
-            pickedRows.forEach((it) => {
+            pickedRows.forEach(({ it, key }) => {
               const list = mode === "E" ? it.list_excl : it.list_incl;
               if (!list) return;
-              setEntry(it.stock_id, { action: "SET", as: "U", ie: mode, text: num(adjustPrice(list, -pct, step, dir)), pct: -pct });
+              const base = inMode(defaultAs, list, it.pack_size);
+              setEntry(key, it.stock_id, { action: "SET", as: defaultAs, ie: mode, text: num(adjustPrice(base, -pct, step, dir)), pct: -pct });
               n++;
             });
             setModal(null);
@@ -753,9 +1105,9 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
           exp={exp}
           onClose={() => setModal(null)}
           onApply={(e1, x1) => {
-            pickedRows.forEach((it) => {
-              const cur = entries.get(it.stock_id);
-              if (cur?.action === "SET") setEntry(it.stock_id, { eff: e1 === eff ? null : e1, exp: x1 === exp ? null : x1 });
+            pickedRows.forEach(({ it, key }) => {
+              const cur = entries.get(key);
+              if (cur?.action === "SET") setEntry(key, it.stock_id, { eff: e1 === eff ? null : e1, exp: x1 === exp ? null : x1 });
             });
             setModal(null);
           }}
@@ -766,18 +1118,19 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
           count={pickedRows.length}
           onClose={() => setModal(null)}
           onApply={(on) => {
-            pickedRows.forEach((it) => setEntry(it.stock_id, { action: "END", eff: on, exp: null, text: "", pct: null }));
+            pickedRows.forEach(({ it, key }) => setEntry(key, it.stock_id, { action: "END", eff: on, exp: null, text: "", pct: null }));
             setModal(null);
           }}
         />
       )}
       {modal === "paste" && (
         <PasteModal
+          defaultAs={defaultAs}
           items={items}
           mode={mode}
           onClose={() => setModal(null)}
           onPaste={(rows, as) => {
-            rows.forEach((r) => setEntry(r.stockId, { action: "SET", as, ie: mode, text: num(r.price), pct: null, eff: r.eff ?? null, exp: r.exp ?? null }));
+            rows.forEach((r) => setEntry(entryKey(r.stockId), r.stockId, { action: "SET", as, ie: mode, text: num(r.price), pct: null, eff: r.eff ?? null, exp: r.exp ?? null }));
             setModal(null);
             setOnlyLoad(true);
             setNotice(`${rows.length} price${rows.length === 1 ? "" : "s"} pasted.`);
@@ -797,7 +1150,7 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
               .forEach((l) => {
                 if (seen.has(l.stock_id)) return;
                 seen.add(l.stock_id);
-                setEntry(l.stock_id, { action: "SET", as: "U", ie: l.mode, text: num(l.price), pct: null });
+                setEntry(entryKey(l.stock_id), l.stock_id, { action: "SET", as: "U", ie: l.mode, text: num(l.price), pct: null });
                 n++;
               });
             setModal(null);
@@ -830,7 +1183,7 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
             notifyBatchesChanged();
             const w = x.written ?? {};
             const total = Object.values(w).reduce((a, b) => a + b, 0);
-            setNotice(`Written to Evolution: ${total} change${total === 1 ? "" : "s"} (${Object.entries(w).map(([k, v]) => `${v} ${k.toLowerCase().replace("_", " ")}`).join(", ") || "none"}).`);
+            setNotice(`Approved by ${x.applied_by ?? "you"} and written to Evolution: ${total} change${total === 1 ? "" : "s"}.`);
           }}
         />
       )}
@@ -841,40 +1194,281 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
 
 // -- small parts -----------------------------------------------------------------------
 
-function IncExToggle({ value, onChange, disabled }: { value: InclExcl; onChange: (m: InclExcl) => void; disabled?: boolean }) {
+/** The customers / groups the deal loads into, as a dropdown (like the
+ *  price lists on a price batch). Picking one shows its list prices and
+ *  current deals in the grid. */
+function LoadsInto({
+  targets,
+  refKey,
+  tkey,
+  editable,
+  onShow,
+  onRemove,
+  onAdd,
+}: {
+  targets: LoadTarget[];
+  refKey: string;
+  tkey: (t: { target_type: string; target_id: number }) => string;
+  editable: boolean;
+  onShow: (k: string) => void;
+  onRemove: (k: string) => void;
+  onAdd: (h: TargetHit) => void;
+}) {
+  const ref = targets.find((t) => tkey(t) === refKey) ?? targets[0];
   return (
-    <div className="inline-flex rounded border border-gray-300 overflow-hidden">
-      {(["I", "E"] as InclExcl[]).map((m, i) => (
-        <button
-          key={m}
-          disabled={disabled}
-          onClick={() => onChange(m)}
-          className={`px-2.5 py-1 ${i ? "border-l border-gray-300" : ""} ${value === m ? "bg-blue-600 text-white font-semibold" : "bg-white"}`}
-        >
-          {m === "I" ? "Incl VAT" : "Excl VAT"}
-        </button>
-      ))}
+    <MenuPopover
+      ariaLabel="Loads into"
+      width={420}
+      triggerClass="inline-flex items-center gap-1.5 rounded border border-gray-300 bg-white px-2 py-1 hover:bg-gray-50 max-w-[460px]"
+      trigger={
+        <>
+          <span className="font-semibold">Loads into</span>
+          {ref ? (
+            <>
+              <TargetKind type={ref.target_type} />
+              <span className="font-mono" title={ref.name}>
+                {ref.code}
+              </span>
+              {targets.length > 1 && <span className="rounded-full bg-blue-100 px-1.5 text-[10px] font-semibold text-blue-800">+{targets.length - 1}</span>}
+            </>
+          ) : (
+            <span className="text-red-700">nobody yet</span>
+          )}
+          <ChevronDown className="w-3 h-3 flex-shrink-0" />
+        </>
+      }
+    >
+      <div className="mb-1.5 text-gray-500">
+        Every line goes to all of these. Click one to show its list prices and current deals in the grid.
+      </div>
+      <div className="max-h-64 overflow-auto">
+        {targets.map((t) => {
+          const k = tkey(t);
+          const on = k === refKey;
+          return (
+            <div key={k} className={`flex items-center gap-1.5 rounded px-1 py-1 ${on ? "bg-blue-50" : "hover:bg-gray-50"}`}>
+              <button className="flex flex-1 min-w-0 items-center gap-1.5 text-left" onClick={() => onShow(k)} title="Show this one's prices in the grid">
+                <span className={`inline-block w-2.5 h-2.5 flex-shrink-0 rounded-full border ${on ? "border-blue-600 bg-blue-600" : "border-gray-400"}`} />
+                <TargetKind type={t.target_type} />
+                <span className="font-mono">{t.code}</span>
+                <span className="truncate flex-1 text-gray-700">{t.name}</span>
+                {t.contract_id ? (
+                  <span className="text-gray-400">#{t.contract_id}</span>
+                ) : (
+                  <span className="text-amber-700" title="Created when the deal is approved">new contract</span>
+                )}
+              </button>
+              {editable && targets.length > 1 && (
+                <button className="text-gray-400 hover:text-red-600 px-0.5" title="Take this one off the deal" onClick={() => onRemove(k)}>
+                  ×
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {editable && (
+        <div className="mt-1.5 border-t border-gray-100 pt-1.5">
+          <TargetSearch width="100%" placeholder="Add a customer or group…" exclude={targets.map(tkey)} onPick={onAdd} />
+        </div>
+      )}
+    </MenuPopover>
+  );
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+function Chip({ cls, children }: { cls: string; children: React.ReactNode }) {
+  return <span className={`rounded border px-1.5 py-0.5 ${cls}`}>{children}</span>;
+}
+
+/** A cell that doesn't apply to this kind of change. */
+const DASH = <span className="font-sans text-gray-300">—</span>;
+
+/** A row with no price and no dates of its own (e.g. only its Unit / Pack clicked): not a line. */
+function isBlank(e: { action: string; text: string; eff: string | null; exp: string | null }) {
+  return e.action === "SET" && !e.text.trim() && !e.eff && !e.exp;
+}
+
+/** A real line of the load. A line for a ticked deal always is, even with its
+ *  price cleared (then it's flagged "no price" rather than dropped). */
+function isLine(e: Entry) {
+  return e.lineId != null || !isBlank(e);
+}
+
+/** What each kind of deal load is called and asks for. */
+const KIND_TEXT: Record<LoadKind, { title: string; group: string; hint: string }> = {
+  NEW: { title: "New deals", group: "New Deal", hint: "" },
+  EDIT: { title: "Edit deals", group: "Changed To", hint: "Change the price, the dates or both. A running deal changes from today." },
+  PRICE: { title: "Change prices", group: "New Price", hint: "Type the new prices. The dates stay as they are (a running deal changes from today)." },
+  DATES: { title: "Change dates", group: "New Dates", hint: "Change each deal's From and To. The prices stay as they are." },
+  END: { title: "Stop early", group: "Stopping", hint: "Each deal stops after its last day." },
+  REMOVE: { title: "Delete from contract", group: "Deleting", hint: "Running deals stop today. Deals still to start are deleted." },
+};
+
+/** "9 Dec" (no year), for the narrow Now dates column. */
+function dayMonth(iso: string): string {
+  const d = new Date(`${iso.slice(0, 10)}T00:00:00`);
+  return d.toLocaleDateString("en-ZA", { day: "numeric", month: "short" });
+}
+
+/** A line's From / To: a small round date box. Type dd/mm/yyyy, or click
+ *  the calendar to pick (opens on the first click). Blue = the line's own
+ *  date, not the deal's. */
+function LineDate({ value, own, editable, onChange }: { value: string; own: boolean; editable: boolean; onChange: (iso: string) => void }) {
+  if (!editable) return <span className={own ? "text-blue-700 font-semibold" : "text-gray-700"}>{shortDate(value)}</span>;
+  return (
+    <div title={own ? "This line's own date" : "The deal's date: change it to give this line its own"}>
+      <DateInput className={`input date-pill${own ? " date-pill-own" : ""}`} value={value} onChange={onChange} selectOnFocus />
     </div>
   );
 }
 
-function UnitPackToggle({ value, onChange }: { value: EntryMode; onChange: (m: EntryMode) => void }) {
+/** A price in the line's terms: per unit (up to 5 decimals) or per pack (2 decimals). */
+function fmtAs(as: EntryMode, unit: number, packSize: number): string {
+  return as === "P" ? fmtNumber(inMode("P", unit, packSize)) : fmtPrice(unit);
+}
+
+const CHANGE_WORD: Record<string, string> = {
+  ADD: "New deal",
+  SPLIT: "Carries on after",
+  END: "Ended",
+  MOVE: "New start date",
+  SHORTEN: "New dates",
+  DELETE: "Removed (replaced)",
+};
+
+/** What an approved deal wrote to Evolution: one block per customer / group
+ *  (its contract), then that contract's lines. */
+function WrittenToEvolution({
+  rows,
+  targets,
+  items,
+  enteredAs,
+}: {
+  rows: WriteLogRow[];
+  targets: LoadTarget[];
+  items: DealCatalogItem[];
+  /** How each item was loaded in this deal (unit or pack price). */
+  enteredAs: Map<number, EntryMode>;
+}) {
+  const byCode = new Map(items.map((i) => [i.code.trim().toUpperCase(), i]));
+  const mixedModes = new Set(rows.filter((r) => r.stock_code && r.mode).map((r) => r.mode)).size > 1;
+  const codes = [...new Set([...targets.map((t) => t.code), ...rows.map((r) => r.target_code)])];
+  const first = rows[0];
   return (
-    <button
-      className="rounded border border-gray-300 px-1 text-[10px] font-semibold bg-white hover:bg-gray-50"
-      style={{ width: 34 }}
-      title="Typing a unit or a pack price (click to switch)"
-      onClick={() => onChange(value === "U" ? "P" : "U")}
-    >
-      {value === "U" ? "UNIT" : "PACK"}
-    </button>
+    <div className="border border-gray-200 rounded max-h-80 overflow-auto text-xs">
+      <div className="sticky top-0 z-10 flex items-center gap-2 border-b border-gray-200 bg-gray-50 px-3 py-1">
+        <b>Written to Evolution</b>
+        {first && (
+          <span className="text-gray-500">
+            {fmtWhen(first.at)} by {first.by}
+          </span>
+        )}
+      </div>
+      {codes.map((code) => {
+        const t = targets.find((x) => x.code === code);
+        const mine = rows.filter((r) => r.target_code === code);
+        if (!mine.length) return null;
+        const made = mine.find((r) => r.action === "CONTRACT_NEW");
+        const lines = mine
+          .filter((r) => r.stock_code && !r.action.startsWith("CONTRACT"))
+          .sort((a, b) => (a.stock_code ?? "").localeCompare(b.stock_code ?? ""));
+        return (
+          <div key={code} className="border-b border-gray-200 last:border-b-0">
+            <div className="flex flex-wrap items-center gap-2 bg-white px-3 py-1.5">
+              {t && <TargetKind type={t.target_type} />}
+              <span className="font-mono font-semibold">{code}</span>
+              <span className="text-gray-700">{t?.name}</span>
+              <span className="text-gray-500">
+                contract #{mine[0].contract_id}
+                {made && <span className="ml-1 rounded border border-blue-200 bg-blue-50 px-1 text-blue-800">new</span>}
+              </span>
+            </div>
+            {lines.length > 0 && (
+              <table className="w-full border-collapse">
+                <thead className="text-left text-gray-500">
+                  <tr className="border-t border-gray-100">
+                    <th className="pl-8 pr-2 py-0.5 font-normal">Item</th>
+                    <th className="px-2 py-0.5 font-normal">Description</th>
+                    <th className="px-2 py-0.5 font-normal">Change</th>
+                    <th className="px-2 py-0.5 font-normal" title="Loaded as a unit or a pack price (that price is in bold)">
+                      As
+                    </th>
+                    <th className="px-2 py-0.5 font-normal text-right">Unit Price</th>
+                    <th className="px-2 py-0.5 font-normal text-right">Pack Price</th>
+                    <th className="px-2 py-0.5 font-normal">From</th>
+                    <th className="px-2 py-0.5 font-normal">To</th>
+                    <th className="px-2 py-0.5 font-normal text-right text-gray-400">Line #</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {lines.map((r) => {
+                    const it = byCode.get((r.stock_code ?? "").trim().toUpperCase());
+                    const price = r.new_price ?? r.old_price;
+                    const removed = r.action === "DELETE";
+                    // Only the new deal lines were typed in this deal; changes to
+                    // existing deals (ended, new dates…) weren't loaded either way.
+                    const as = it && (r.action === "ADD" || r.action === "SPLIT") ? enteredAs.get(it.stock_id) : undefined;
+                    return (
+                      <tr key={r.id} className={`row-hl border-t border-gray-100 ${removed ? "text-gray-400 line-through" : ""}`}>
+                        <td className="pl-8 pr-2 py-0.5 font-mono">{r.stock_code}</td>
+                        <td className="px-2 py-0.5 truncate" style={{ maxWidth: 220 }} title={it?.description}>
+                          {it?.description ?? ""}
+                        </td>
+                        <td className={`px-2 py-0.5 whitespace-nowrap ${ACTION_CLS[r.action] ?? ""}`} title={actionText(r)}>
+                          {CHANGE_WORD[r.action] ?? r.action}
+                        </td>
+                        <td className="px-2 py-0.5 text-gray-600">{as === "P" ? "Pack" : as === "U" ? "Unit" : ""}</td>
+                        <td className={`px-2 py-0.5 text-right font-mono whitespace-nowrap ${as === "U" ? "font-semibold" : ""}`}>
+                          {price != null ? fmtPrice(price) : "—"}
+                          {(mixedModes || r.mode === "E") && (
+                            <span className="ml-1 font-sans text-[10px] font-normal text-gray-500">{modeLabel(r.mode)}</span>
+                          )}
+                        </td>
+                        <td className={`px-2 py-0.5 text-right font-mono ${as === "P" ? "font-semibold" : ""}`}>
+                          {price != null && it ? fmtNumber(inMode("P", price, it.pack_size)) : ""}
+                        </td>
+                        <td className="px-2 py-0.5 whitespace-nowrap">{shortDate(r.new_eff ?? r.old_eff)}</td>
+                        <td className="px-2 py-0.5 whitespace-nowrap">{shortDate(r.new_exp ?? r.old_exp)}</td>
+                        <td className="px-2 py-0.5 text-right text-gray-400">{r.line_id ?? ""}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Unit | Pack switch, as on the price batches. */
+function ModeToggle({ mode, onChange, small, title }: { mode: EntryMode; onChange: (m: EntryMode) => void; small?: boolean; title?: string }) {
+  const pad = small ? "px-1.5 py-0" : "px-2 py-0";
+  return (
+    <span className="inline-flex flex-shrink-0 whitespace-nowrap rounded border border-gray-300 overflow-hidden font-normal" title={title}>
+      {(["U", "P"] as EntryMode[]).map((m) => (
+        <button
+          key={m}
+          tabIndex={-1}
+          className={`${pad} text-xs ${mode === m ? "bg-blue-600 text-white" : "bg-white text-gray-700 hover:bg-gray-100"}`}
+          title={m === "U" ? "Unit price" : "Pack price (converted to a unit price: pack ÷ pack size, 5 decimals down)"}
+          onClick={() => onChange(m)}
+        >
+          {small ? m : m === "U" ? "Unit" : "Pack"}
+        </button>
+      ))}
+    </span>
   );
 }
 
 function ModalShell({ title, onClose, children, width = 440 }: { title: string; onClose: () => void; children: React.ReactNode; width?: number }) {
   return (
     <div className="modal-backdrop" {...backdropClose(onClose)}>
-      <div className="modal" style={{ minWidth: width, maxWidth: Math.max(width, 640) }} onClick={(e) => e.stopPropagation()}>
+      <div className="modal" style={{ textAlign: "left", minWidth: width, maxWidth: Math.max(width, 640) }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2 className="modal-title">{title}</h2>
         </div>
@@ -1005,15 +1599,17 @@ function parseDate(s: string | undefined): string | null {
 function PasteModal({
   items,
   mode,
+  defaultAs,
   onClose,
   onPaste,
 }: {
   items: DealCatalogItem[];
+  defaultAs: EntryMode;
   mode: InclExcl;
   onClose: () => void;
   onPaste: (rows: { stockId: number; price: number; eff?: string | null; exp?: string | null }[], as: EntryMode) => void;
 }) {
-  const [as, setAs] = useState<EntryMode>("U");
+  const [as, setAs] = useState<EntryMode>(defaultAs);
   const [text, setText] = useState("");
   const parsed = useMemo(() => {
     const byCode = new Map(items.map((i) => [i.code.trim().toUpperCase(), i]));
@@ -1031,7 +1627,7 @@ function PasteModal({
         const code = (tokens[0] ?? "").toUpperCase();
         const it = byCode.get(code) ?? (/^\d+$/.test(code) ? byCode.get(code.padStart(3, "0")) : undefined);
         if (!it) return void unknown.push(code);
-        const price = parsePrice(tokens[1] ?? "");
+        const price = parsePrice(cut5(tokens[1] ?? ""));
         if (price == null) return void bad.push(line);
         const e1 = parseDate(tokens[2]);
         const x1 = parseDate(tokens[3]);
@@ -1041,13 +1637,39 @@ function PasteModal({
   }, [text, items]);
   return (
     <ModalShell title="Paste Deals from Excel" onClose={onClose} width={580}>
-      <ul className="text-xs text-gray-600 mb-2 space-y-0.5 list-disc pl-4">
-        <li>
-          Copy Excel columns <b>stock code</b>, <b>price</b> ({mode === "E" ? "excl" : "incl"} VAT), and optionally <b>from</b> and{" "}
-          <b>to</b> dates, then paste below.
-        </li>
-        <li>For one column of prices, click the first New Deal cell in the grid and paste. It fills down.</li>
-      </ul>
+      <div className="text-xs text-gray-600 mb-2 text-left">
+        <p>
+          Copy these columns from Excel and paste them below. <b>From</b> and <b>To</b> are optional: leave them out and the line
+          uses the deal's dates; fill them in to give that line its own.
+        </p>
+        <table className="mt-1.5 border border-gray-200 font-mono text-[11px]">
+          <thead className="bg-gray-50 font-sans font-semibold text-gray-700">
+            <tr>
+              <td className="px-2 py-0.5">Code</td>
+              <td className="px-2 py-0.5">Price ({mode === "E" ? "Excl" : "Incl"})</td>
+              <td className="px-2 py-0.5">From</td>
+              <td className="px-2 py-0.5">To</td>
+              <td className="px-2 py-0.5 font-sans font-normal text-gray-400" />
+            </tr>
+          </thead>
+          <tbody>
+            <tr className="border-t border-gray-100">
+              <td className="px-2 py-0.5">001</td>
+              <td className="px-2 py-0.5">61.80</td>
+              <td className="px-2 py-0.5 text-gray-300">—</td>
+              <td className="px-2 py-0.5 text-gray-300">—</td>
+              <td className="px-2 py-0.5 font-sans text-gray-500">the deal's dates</td>
+            </tr>
+            <tr className="border-t border-gray-100">
+              <td className="px-2 py-0.5">152</td>
+              <td className="px-2 py-0.5">16.00</td>
+              <td className="px-2 py-0.5">25/11/2026</td>
+              <td className="px-2 py-0.5">30/11/2026</td>
+              <td className="px-2 py-0.5 font-sans text-gray-500">its own dates</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
       <div className="flex items-center gap-2 text-sm mb-2">
         <span>The prices are</span>
         <div className="inline-flex rounded border border-gray-300 overflow-hidden text-xs">
@@ -1058,7 +1680,7 @@ function PasteModal({
           ))}
         </div>
       </div>
-      <textarea className="input font-mono text-xs" rows={12} placeholder={"001\t61.80\n152\t16.00\t25/11/2026\t30/11/2026"} value={text} onChange={(e) => setText(e.target.value)} autoFocus />
+      <textarea className="input font-mono text-xs" rows={12} placeholder="Paste here (Ctrl+V)" value={text} onChange={(e) => setText(e.target.value)} autoFocus />
       <div className="text-xs mt-2 space-y-0.5">
         <div className="text-green-700">
           {parsed.ok.length} line{parsed.ok.length === 1 ? "" : "s"} matched
@@ -1086,8 +1708,8 @@ function CopyModal({ onDate, onClose, onCopy }: { onDate: string; onClose: () =>
   return (
     <ModalShell title="Copy Deals from a Contract" onClose={onClose} width={520}>
       <p className="text-xs text-gray-600">
-        Copies another customer's / group's deals running on or after {shortDate(onDate)} into this load at the same prices (the
-        first one per item). Change the prices and dates after copying.
+        Copies another customer's or group's deals into this one at their prices. Deals that end before this deal starts
+        ({shortDate(onDate)}) are skipped. You can change prices and dates after.
       </p>
       <div className="mt-2">
         <TargetSearch
@@ -1127,30 +1749,46 @@ function PreviewModal({ loadId, onClose, onApproved }: { loadId: number; onClose
     dealsApi.preview(loadId).then(setP).catch((e) => setError(extractErrorMsg(e, "Could not work out the changes")));
   }, [loadId]);
   const c = p?.counts ?? {};
+  const changedCount = (c.END ?? 0) + (c.MOVE ?? 0) + (c.SHORTEN ?? 0);
+  const existingHit = changedCount + (c.DELETE ?? 0);
+  const changesExisting = (it: LoadPreview["targets"][number]["items"][number]) =>
+    it.actions.some((a) => !["ADD", "KEEP", "NONE"].includes(a.action));
+  const touchesExisting = (p?.targets ?? []).reduce((n, t) => n + t.items.filter(changesExisting).length, 0);
+  const allItems = (p?.targets ?? []).reduce((n, t) => n + t.items.length, 0);
   const writes = Object.entries(c).filter(([k]) => k !== "KEEP" && k !== "NONE").reduce((a, [, v]) => a + v, 0);
   return (
-    <ModalShell title="Approve & Write to Evolution" onClose={onClose} width={760}>
+    <ModalShell title="Approve" onClose={onClose} width={760}>
       {!p && !error && <div className="text-sm text-gray-500">Working out what changes in Evolution…</div>}
       {error && <div className="text-sm text-red-700">{error}</div>}
       {p && (
         <>
-          <div className="text-xs text-gray-700 mb-2">
-            This is what will be written to Evolution's volume discount contracts now. Evolution and this app apply each deal from its
-            From date.
-            <div className="mt-1 flex flex-wrap gap-3 font-semibold">
-              {c.CONTRACT_NEW ? <span className="text-blue-700">{c.CONTRACT_NEW} new contract(s)</span> : null}
-              {c.ADD ? <span className="text-green-700">{c.ADD} new deal(s)</span> : null}
-              {c.SPLIT ? <span className="text-green-700">{c.SPLIT} existing deal(s) continue after</span> : null}
-              {(c.END ?? 0) + (c.MOVE ?? 0) + (c.SHORTEN ?? 0) ? (
-                <span className="text-amber-700">{(c.END ?? 0) + (c.MOVE ?? 0) + (c.SHORTEN ?? 0)} existing deal(s) get new dates</span>
-              ) : null}
-              {c.DELETE ? <span className="text-red-700">{c.DELETE} existing deal(s) removed (replaced)</span> : null}
-              {c.KEEP ? <span className="text-gray-500">{c.KEEP} already in place</span> : null}
+          <p className="text-xs text-gray-700">
+            Approving writes these to Evolution's volume discount contracts now. Each deal applies from its own From date.
+          </p>
+          {existingHit > 0 && (
+            <div className="mt-2 flex items-start gap-2 rounded border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs text-amber-900">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
+              <span>
+                <b>{plural(existingHit, "existing deal")}</b> running for these customers will be ended, shortened, moved or replaced.
+                Check them, then approve.
+              </span>
             </div>
-            <label className="inline-flex items-center gap-1 mt-1">
-              <input type="checkbox" checked={onlyChanges} onChange={(e) => setOnlyChanges(e.target.checked)} /> Only show items where an
-              existing deal changes
-            </label>
+          )}
+          <div className="mt-2 mb-2 flex flex-wrap items-center gap-1.5 text-xs font-semibold">
+            {c.CONTRACT_NEW ? <Chip cls="border-blue-200 bg-blue-50 text-blue-800">{plural(c.CONTRACT_NEW, "new contract")}</Chip> : null}
+            {c.ADD ? <Chip cls="border-green-200 bg-green-50 text-green-800">{plural(c.ADD, "new deal")}</Chip> : null}
+            {c.SPLIT ? <Chip cls="border-green-200 bg-green-50 text-green-800">{plural(c.SPLIT, "existing deal")} carried on after</Chip> : null}
+            {changedCount ? <Chip cls="border-amber-200 bg-amber-50 text-amber-800">{plural(changedCount, "existing deal")} get new dates</Chip> : null}
+            {c.DELETE ? <Chip cls="border-red-200 bg-red-50 text-red-800">{plural(c.DELETE, "existing deal")} replaced</Chip> : null}
+            {c.KEEP ? <Chip cls="border-gray-200 bg-gray-50 text-gray-600">{c.KEEP} already in place</Chip> : null}
+            {/* Only worth showing when it hides something: some lines just add a
+                new deal and some change an existing one. */}
+            {touchesExisting > 0 && touchesExisting < allItems && (
+              <label className="ml-auto inline-flex items-center gap-1 font-normal text-gray-700" title="Hide the lines that only add a new deal">
+                <input type="checkbox" checked={onlyChanges} onChange={(e) => setOnlyChanges(e.target.checked)} />
+                Only items that change an existing deal ({touchesExisting})
+              </label>
+            )}
           </div>
           <div className="max-h-[50vh] overflow-auto border border-gray-200 rounded">
             {p.targets.map((t) => (
@@ -1160,7 +1798,12 @@ function PreviewModal({ loadId, onClose, onApproved }: { loadId: number; onClose
                   {t.contract_id ? (
                     <span className="text-gray-500 font-normal">contract #{t.contract_id}</span>
                   ) : (
-                    <span className="text-blue-700">new contract will be created</span>
+                    <span
+                      className="ml-1 rounded border border-blue-200 bg-blue-50 px-1 font-normal text-blue-800"
+                      title="Deals sit on a contract, one per customer or group. This one has none in Evolution yet, so approving creates it first."
+                    >
+                      no contract yet: created on approval
+                    </span>
                   )}
                   {t.on_hold && (
                     <span className="ml-2 text-red-700">
@@ -1171,7 +1814,7 @@ function PreviewModal({ loadId, onClose, onApproved }: { loadId: number; onClose
                 <table className="w-full text-xs">
                   <tbody>
                     {t.items
-                      .filter((it) => !onlyChanges || it.actions.some((a) => !["ADD", "KEEP", "NONE"].includes(a.action)))
+                      .filter((it) => !onlyChanges || changesExisting(it))
                       .map((it) => (
                         <tr key={it.stock_id} className="border-t border-gray-100 align-top">
                           <td className="px-2 py-0.5 font-mono w-16">{it.stock_code}</td>
@@ -1209,7 +1852,7 @@ function PreviewModal({ loadId, onClose, onApproved }: { loadId: number; onClose
             }
           }}
         >
-          {busy ? "Writing…" : `Approve & Write ${writes} Change${writes === 1 ? "" : "s"}`}
+          {busy ? "Writing…" : `Approve ${writes} Change${writes === 1 ? "" : "s"}`}
         </button>
       </div>
     </ModalShell>

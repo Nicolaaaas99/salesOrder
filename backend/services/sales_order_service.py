@@ -1,3 +1,4 @@
+import logging
 from datetime import date as PyDate
 from typing import Optional
 
@@ -7,6 +8,13 @@ from auth import apply_agent_to_context
 from connection import get_sdk
 from database import SessionLocal
 import schemas
+
+logger = logging.getLogger(__name__)
+
+
+def _log(msg: str) -> None:
+    """SDK diagnostics, timestamped in the backend log (was print())."""
+    logger.info(msg)
 
 
 _so_props_dumped = False
@@ -33,13 +41,13 @@ def _dotnet_property_names(obj):
 
 
 def _dump_properties(obj, label: str):
-    print(f"\n[sales-order] === {label} .NET properties ===")
+    _log(f"\n[sales-order] === {label} .NET properties ===")
     try:
         for p in obj.GetType().GetProperties():
-            print(f"  {p.Name}: {p.PropertyType.Name}")
+            _log(f"  {p.Name}: {p.PropertyType.Name}")
     except Exception as e:
-        print(f"  (error: {e})")
-    print(f"[sales-order] === end {label} properties ===")
+        _log(f"  (error: {e})")
+    _log(f"[sales-order] === end {label} properties ===")
     # Methods too — the "Confirm Qty" field turned out to be a direct
     # ToProcess property, but if we ever hit a workflow field that only
     # moves via a method (e.g. so.Confirm()), the method dump is where
@@ -49,12 +57,12 @@ def _dump_properties(obj, label: str):
             m.Name for m in obj.GetType().GetMethods()
             if not m.IsSpecialName and m.DeclaringType.Name != "Object"
         })
-        print(f"[sales-order] === {label} .NET methods ===")
+        _log(f"[sales-order] === {label} .NET methods ===")
         for name in methods:
-            print(f"  {name}")
-        print(f"[sales-order] === end {label} methods ===\n")
+            _log(f"  {name}")
+        _log(f"[sales-order] === end {label} methods ===\n")
     except Exception as e:
-        print(f"[sales-order]   (methods error: {e})\n")
+        _log(f"[sales-order]   (methods error: {e})\n")
 
 
 def _dump_so_once(obj):
@@ -77,26 +85,26 @@ def _set_first(obj, attrs, value, label: str) -> bool:
             try:
                 setattr(obj, attr, value)
                 readback = getattr(obj, attr, None)
-                print(f"[sales-order] {label}: set .{attr}={value!r}, readback={readback!r}")
+                _log(f"[sales-order] {label}: set .{attr}={value!r}, readback={readback!r}")
                 return True
             except Exception as e:
-                print(f"[sales-order] {label}: .{attr} exists but setter failed: {e}")
+                _log(f"[sales-order] {label}: .{attr} exists but setter failed: {e}")
 
-    print(f"[sales-order] {label}: none of {attrs} exist on {obj.GetType().Name}. Available:")
+    _log(f"[sales-order] {label}: none of {attrs} exist on {obj.GetType().Name}. Available:")
     for name in _dotnet_property_names(obj):
-        print(f"  - {name}")
+        _log(f"  - {name}")
     return False
 
 
 def _try_set(obj, attr: str, value) -> bool:
     if not _has_dotnet_property(obj, attr):
-        print(f"[sales-order] .{attr} not on {obj.GetType().Name}, skipped")
+        _log(f"[sales-order] .{attr} not on {obj.GetType().Name}, skipped")
         return False
     try:
         setattr(obj, attr, value)
         return True
     except Exception as e:
-        print(f"[sales-order] could not set {attr}={value!r}: {e}")
+        _log(f"[sales-order] could not set {attr}={value!r}: {e}")
         return False
 
 
@@ -132,10 +140,10 @@ def _branch_from_lines(payload: schemas.SalesOrderCreate, SDK) -> Optional[str]:
             br = getattr(wh, "Branch", None)
             br_code = getattr(br, "Code", None) if br is not None else None
             if br_code:
-                print(f"[branch] inferred {br_code!r} from warehouse {code!r}")
+                _log(f"[branch] inferred {br_code!r} from warehouse {code!r}")
                 return str(br_code).strip()
         except Exception as e:
-            print(f"[branch] could not read branch from warehouse {code!r}: {e}")
+            _log(f"[branch] could not read branch from warehouse {code!r}: {e}")
     return None
 
 
@@ -152,13 +160,13 @@ def _set_context_branch(branch_code: Optional[str], SDK) -> bool:
         from Pastel.Evolution import DatabaseContext
         branch = SDK.Branch.FindByCode(branch_code)
         if branch is None:
-            print(f"[branch] Branch.FindByCode({branch_code!r}) returned None")
+            _log(f"[branch] Branch.FindByCode({branch_code!r}) returned None")
             return False
         DatabaseContext.SetBranchContext(branch)
-        print(f"[branch] DatabaseContext.SetBranchContext({branch_code!r})")
+        _log(f"[branch] DatabaseContext.SetBranchContext({branch_code!r})")
         return True
     except Exception as e:
-        print(f"[branch] SetBranchContext({branch_code!r}) failed: {e}")
+        _log(f"[branch] SetBranchContext({branch_code!r}) failed: {e}")
         return False
 
 
@@ -176,39 +184,26 @@ def _reset_context_branch_to_global(SDK) -> None:
         branch_type = clr.GetClrType(SDK.Branch)
         prop = branch_type.GetProperty("Global")
         if prop is None:
-            print("[branch] Global property not found via reflection")
+            _log("[branch] Global property not found via reflection")
             return
         global_branch = prop.GetValue(None)  # static → no instance
         DatabaseContext.SetBranchContext(global_branch)
-        print("[branch] reset context to Global (via reflection)")
+        _log("[branch] reset context to Global (via reflection)")
     except Exception as e:
-        print(f"[branch] Global reset via reflection failed: {e}")
-
-
-def _try_set_user_field(obj, field: str, value) -> bool:
-    """Try setting a user-defined field. Attempts the native type first
-    (e.g. float for uf* fields), then falls back to string."""
-    for candidate in (value, str(value)):
-        try:
-            obj.SetUserField(field, candidate)
-            print(f"[sales-order] SetUserField({field!r}, {candidate!r}) OK")
-            return True
-        except Exception:
-            continue
-    print(f"[sales-order] SetUserField({field!r}) failed for all types")
-    return False
+        _log(f"[branch] Global reset via reflection failed: {e}")
 
 
 def _apply_lines(so, payload: schemas.SalesOrderCreate, SDK):
     """Populate `so.Detail` from payload lines. Assumes `so.Detail` is empty."""
     for idx, line in enumerate(payload.lines, start=1):
-        print(f"[sales-order] line {idx}: stock_code={line.stock_code!r} qty={line.quantity} whse={line.warehouse_code!r}")
+        # One line per order line: debug only, or the log fills up.
+        logger.debug(f"[sales-order] line {idx}: stock_code={line.stock_code!r} qty={line.quantity} whse={line.warehouse_code!r}")
         od = SDK.OrderDetail()
         _dump_od_once(od)
         try:
             od.TaxMode = so.TaxMode
         except Exception as e:
-            print(f"[sales-order] could not sync detail TaxMode: {e}")
+            _log(f"[sales-order] could not sync detail TaxMode: {e}")
         so.Detail.Add(od)
         try:
             od.InventoryItem = SDK.InventoryItem(line.stock_code)
@@ -294,7 +289,7 @@ def _clear_detail(so) -> None:
         detail.Clear()
         return
     except Exception as e:
-        print(f"[sales-order] detail.Clear() failed: {e}")
+        _log(f"[sales-order] detail.Clear() failed: {e}")
 
     try:
         count = int(getattr(detail, "Count", 0))
@@ -305,7 +300,7 @@ def _clear_detail(so) -> None:
                 detail.Remove(detail[0])
         return
     except Exception as e:
-        print(f"[sales-order] iterative detail removal failed: {e}")
+        _log(f"[sales-order] iterative detail removal failed: {e}")
 
 
 def _load_sales_order_by_no(order_no: str, SDK):
@@ -347,7 +342,7 @@ def create_sales_order(
     apply_agent_to_context(SDK, agent_username)
 
     branch_code, branch_id = _get_customer_branch(payload.customer_account)
-    print(f"[branch] customer {payload.customer_account!r} -> code={branch_code!r} id={branch_id!r}")
+    _log(f"[branch] customer {payload.customer_account!r} -> code={branch_code!r} id={branch_id!r}")
     if not branch_code:
         branch_code = _branch_from_lines(payload, SDK)
     branch_switched = _set_context_branch(branch_code, SDK)
@@ -358,28 +353,28 @@ def create_sales_order(
 
         try:
             so.Customer = SDK.Customer(payload.customer_account)
-            print(f"[sales-order] so.Customer set to {payload.customer_account!r}")
+            _log(f"[sales-order] so.Customer set to {payload.customer_account!r}")
         except Exception as e:
-            print(f"[sales-order] so.Customer set FAILED: {e}")
+            _log(f"[sales-order] so.Customer set FAILED: {e}")
             raise
 
         try:
             _apply_header(so, payload, SDK)
         except Exception as e:
-            print(f"[sales-order] _apply_header FAILED: {e}\n{traceback.format_exc()}")
+            _log(f"[sales-order] _apply_header FAILED: {e}\n{traceback.format_exc()}")
             raise
 
         try:
             _apply_lines(so, payload, SDK)
         except Exception as e:
-            print(f"[sales-order] _apply_lines FAILED: {e}\n{traceback.format_exc()}")
+            _log(f"[sales-order] _apply_lines FAILED: {e}\n{traceback.format_exc()}")
             raise
 
         try:
             so.Save()
-            print("[sales-order] so.Save() OK")
+            _log("[sales-order] so.Save() OK")
         except Exception as e:
-            print(f"[sales-order] so.Save() FAILED: {e}\n{traceback.format_exc()}")
+            _log(f"[sales-order] so.Save() FAILED: {e}\n{traceback.format_exc()}")
             raise
 
         order_no = getattr(so, "OrderNo", None) or getattr(so, "OrderNumber", None)
@@ -408,7 +403,7 @@ def update_sales_order(
     apply_agent_to_context(SDK, agent_username)
 
     branch_code, branch_id = _get_customer_branch(payload.customer_account)
-    print(f"[branch] customer {payload.customer_account!r} -> code={branch_code!r} id={branch_id!r}")
+    _log(f"[branch] customer {payload.customer_account!r} -> code={branch_code!r} id={branch_id!r}")
     if not branch_code:
         branch_code = _branch_from_lines(payload, SDK)
     branch_switched = _set_context_branch(branch_code, SDK)
@@ -420,7 +415,7 @@ def update_sales_order(
         try:
             so.Customer = SDK.Customer(payload.customer_account)
         except Exception as e:
-            print(f"[sales-order] could not change Customer on update: {e}")
+            _log(f"[sales-order] could not change Customer on update: {e}")
 
         _apply_header(so, payload, SDK)
         _clear_detail(so)
@@ -444,14 +439,14 @@ def _try_set_project(obj, code: str, SDK):
     try:
         obj.Project = SDK.Project(code)
     except Exception as e:
-        print(f"[sales-order] could not set Project={code!r}: {e}")
+        _log(f"[sales-order] could not set Project={code!r}: {e}")
 
 
 def _try_set_warehouse(od, code: str, SDK):
     try:
         od.Warehouse = SDK.Warehouse(code)
     except Exception as e:
-        print(f"[sales-order] could not set Warehouse={code!r}: {e}")
+        _log(f"[sales-order] could not set Warehouse={code!r}: {e}")
 
 
 def _try_set_tax_type(od, tax_id: int, SDK):
@@ -466,8 +461,8 @@ def _try_set_tax_type(od, tax_id: int, SDK):
             od.TaxType = ctor(tax_id)
             return
         except Exception as e:
-            print(f"[sales-order] SDK.{ctor_name}({tax_id!r}) failed: {e}")
-    print(f"[sales-order] could not set TaxType={tax_id!r}")
+            _log(f"[sales-order] SDK.{ctor_name}({tax_id!r}) failed: {e}")
+    _log(f"[sales-order] could not set TaxType={tax_id!r}")
 
 
 def _dump_type_members(obj) -> dict:

@@ -3,13 +3,16 @@
 Replaces the Excel template (Sage BIC _uvPriceUpdateTemplate) ->
 zzPriceUpdates -> 01:00 job flow. A BATCH holds one effective date and one
 or more price lists side by side; each change is one item x price list,
-typed as a unit or a pack price incl VAT. Tables + the apply procedure:
+typed as a unit or a pack price, incl or excl VAT (excl: 2026-12-07).
+Tables + the apply procedure:
 sql/create_views.sql section 5a.
 
 Price rules (same as the Excel template + agreed 2026-11-15):
   * pack price -> unit price = ROUNDDOWN(pack / pack size, 5)
   * a unit price is used as typed (5 decimals)
-  * excl = incl less VAT, 5 decimals, rounded down
+  * typed incl: excl = incl less VAT, 5 decimals, rounded down
+  * typed excl: the excl is written as typed; incl = excl plus VAT, 5
+    decimals, rounded down (the same rule as deals)
   * from its effective date (= the order's DELIVERY date) the app charges a
     scheduled change even before Evolution has it (_fn_SOCustomerPriceAsOf);
     _sp_SOApplyScheduledPrices writes it to Evolution on the day.
@@ -84,6 +87,18 @@ def excl_from_incl(incl: float, tax_rate: float) -> float:
     """Excl = incl less VAT, 5 decimals rounded down (the apply procedure's
     formula; never more than the incl implies)."""
     return floor5(incl * 100 / (100 + (tax_rate or 0)))
+
+
+def new_prices(entered_as: str, price: float, pack_size: float, incl_excl: str,
+               tax_rate: float) -> tuple:
+    """(incl, excl) unit prices of a typed new price. The typed side is kept
+    exactly; the other is worked out and rounded down (5 decimals)."""
+    unit = unit_incl_from_entry(entered_as, price, pack_size)
+    if incl_excl == "E":
+        return floor5(unit * (100 + (tax_rate or 0)) / 100), unit
+    if incl_excl != "I":
+        raise ValueError(f"incl_excl must be 'I' or 'E', not {incl_excl!r}")
+    return unit, excl_from_incl(unit, tax_rate)
 
 
 ROUNDING_STEPS = {"none": None, "cent": Decimal("0.01"), "10c": Decimal("0.10"),
@@ -358,7 +373,7 @@ def batch_detail(db: Session, batch_id: int) -> dict:
         f"""
         SELECT idChange, iPriceListID, iStockID, cStockCode, cEnteredAs, fEnteredPrice,
                fPackSize, fNewPriceIncl, fNewPriceExcl, fTaxRate, fOldPriceIncl, fOldPriceExcl,
-               fAdjustPct, dtAppliedAt, cApplyResult, iRowsUpdated, cApplyNote
+               fAdjustPct, dtAppliedAt, cApplyResult, iRowsUpdated, cApplyNote, cInclExcl
         FROM {T_CHANGE} WHERE idBatch = :id
         """
     ), {"id": batch_id}).mappings().all()
@@ -443,6 +458,7 @@ def _change_out(c) -> dict:
         "id": int(c["idChange"]), "price_list_id": int(c["iPriceListID"]),
         "stock_id": int(c["iStockID"]), "stock_code": c["cStockCode"],
         "entered_as": c["cEnteredAs"], "entered_price": float(c["fEnteredPrice"]),
+        "incl_excl": c["cInclExcl"] or "I",
         "pack_size": float(c["fPackSize"]), "new_incl": float(c["fNewPriceIncl"]),
         "new_excl": float(c["fNewPriceExcl"]), "tax_rate": float(c["fTaxRate"]),
         "old_incl": float(c["fOldPriceIncl"]) if c["fOldPriceIncl"] is not None else None,
@@ -541,15 +557,16 @@ def save_batch(db: Session, batch_id: int, username: str, description: Optional[
             raise HTTPException(
                 400, f"{it['code']} has no price on {names[lid]} in 01.HOF_MAK / 01.HOF_POL. "
                      "Create the price-list row in Evolution first.")
+        ie = c.get("incl_excl") or "I"
         try:
-            incl = unit_incl_from_entry(c["entered_as"], float(c["entered_price"]), it["pack_size"])
+            incl, excl = new_prices(c["entered_as"], float(c["entered_price"]), it["pack_size"], ie,
+                                    it["tax_rate"])
         except ValueError as e:
             raise HTTPException(400, f"{it['code']} on {names[lid]}: {e}")
         rows.append({
             "b": batch_id, "l": lid, "s": sid, "code": it["code"][:20],
             "as": c["entered_as"], "ep": price5(float(c["entered_price"])),
-            "pack": it["pack_size"], "incl": incl,
-            "excl": excl_from_incl(incl, it["tax_rate"]), "rate": it["tax_rate"],
+            "pack": it["pack_size"], "incl": incl, "excl": excl, "ie": ie, "rate": it["tax_rate"],
             "oi": cur.get("incl"), "oe": cur.get("excl"),
             "pct": c.get("adjust_pct"),
         })
@@ -611,8 +628,8 @@ def save_batch(db: Session, batch_id: int, username: str, description: Optional[
             f"""
             INSERT INTO {T_CHANGE} (idBatch, iPriceListID, iStockID, cStockCode, cEnteredAs,
                 fEnteredPrice, fPackSize, fNewPriceIncl, fNewPriceExcl, fTaxRate,
-                fOldPriceIncl, fOldPriceExcl, fAdjustPct)
-            VALUES (:b, :l, :s, :code, :as, :ep, :pack, :incl, :excl, :rate, :oi, :oe, :pct)
+                fOldPriceIncl, fOldPriceExcl, fAdjustPct, cInclExcl)
+            VALUES (:b, :l, :s, :code, :as, :ep, :pack, :incl, :excl, :rate, :oi, :oe, :pct, :ie)
             """
         ), rows)
     if b["cStatus"] == "SUBMITTED":

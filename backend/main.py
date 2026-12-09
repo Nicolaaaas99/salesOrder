@@ -72,7 +72,7 @@ def startup_event():
     try:
         connect()
     except Exception as e:
-        print(f"WARNING: Evolution SDK failed to connect on startup: {e}")
+        logging.getLogger("startup").warning("Evolution SDK failed to connect on startup: %s", e)
     # Pricing: write any scheduled price changes that are due but missed
     # (SQL Agent job didn't run, server was down). In a thread so start-up
     # never waits on it; it never raises.

@@ -45,6 +45,13 @@ export function adjustPrice(current: number, pct: number, step: RoundStep, dir: 
 }
 
 /** Parse what a user typed / pasted as a price: "R 1 234,50", "12.5", "12,5". */
+/** At most 5 decimals, everywhere a price is typed or pasted: anything past
+ *  the 5th is cut off ("123.33333333333" -> "123.33333"), the precision
+ *  Evolution keeps (2026-12-06). */
+export function cut5(text: string): string {
+  return text.replace(/([.,]\d{5})\d+/, "$1");
+}
+
 export function parsePrice(text: string): number | null {
   const t = text.replace(/[R\s ]/gi, "").replace(/,(?=\d{1,5}$)/, ".").replace(/,/g, "");
   if (!t) return null;

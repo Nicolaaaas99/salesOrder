@@ -95,7 +95,7 @@ function AuthenticatedApp() {
   const badges = useMyBadges(can("pricereview.approve") || can("pricing.draft") || can("deals.draft"));
   const pricingBadge =
     badges.reviews + badges.batches_to_approve + badges.batches_sent_back +
-    (badges.deals_to_approve ?? 0) + (badges.deals_sent_back ?? 0);
+    (badges.deals_to_approve ?? 0) + (badges.deals_sent_back ?? 0) + (badges.price_alerts ?? 0);
   // When another tab (e.g. Route Overview) wants to open an existing order
   // for editing, it drops the order number here and switches us to the
   // Sales Order Entry tab. SalesOrderTab's effect picks it up and loads it.

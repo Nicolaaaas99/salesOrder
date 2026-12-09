@@ -23,6 +23,14 @@ reps online is 20 seconds of SQL CPU per minute, and it keeps growing.
    `window.addEventListener("focus", ...)`. Reps alt-tab to Evolution all day.
 4. **Same answer for every rep?** (e.g. "orders today") Cache it on the
    backend with `services/short_cache.py` and invalidate on writes.
+   **Count badges** (cards, tabs, sidebar) all come from the one badge poll
+   (`GET /auth/me/badges`, every 2 min, `useMyBadges`), and that poll only
+   READS. A cheap COUNT on a small SOAssistant table can run on it; an
+   expensive count (e.g. Price Alerts) is remembered with
+   `services/alert_counts.py`: the screen that builds the full list records
+   its count for free, and a stale count (> 15 min) is refreshed by one
+   shared background thread — the poll never waits for it. Show badges with
+   `<CountBadge>`; after a change, call `notifyReviewsChanged()`.
 5. **SQL shapes to avoid on Evolution tables** (`InvNum`, `_btblInvoiceLines`,
    `PostST`, `PostAR`):
    - `JOIN ... ON (a = x OR b = x)`: this disables the index. Use two

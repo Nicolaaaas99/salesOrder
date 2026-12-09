@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { notifyReviewsChanged } from "../utils/usePendingReviewCount";
 import {
-  AlertTriangle, CheckCircle2, FileText, FileUp, Link2, RefreshCw, Send, X,
+  AlertTriangle, CheckCircle2, FileText, FileUp, Info, Link2, RefreshCw, Send, X,
 } from "lucide-react";
+import { MenuPopover } from "./PriceBatchEditor";
 import { confirmDialog } from "./ConfirmDialog";
 import { api } from "../api/client";
 import type {
@@ -26,6 +27,7 @@ import { nextBusinessDay, today } from "../utils/date";
 import { extractErrorMsg, fmtCurrency, fmtNumber } from "../utils/format";
 import { fmtPrice, price5 } from "../utils/price";
 import { backdropClose } from "../utils/backdrop";
+import { DEAL_STYLE, dealKindOf } from "../utils/dealStyle";
 
 /**
  * Order Import — turn an emailed purchase order (PDF) into a sales order.
@@ -130,7 +132,7 @@ const TONE_FIXED = "border-blue-300 bg-blue-50 text-blue-700 font-semibold";
 
 /** The pack choice boxes look and work like the price boxes (ChargeCell). */
 const choiceBox = (selected: boolean) =>
-  `h-7 w-[4.5rem] rounded border text-xs leading-none transition-colors flex items-center justify-center ${
+  `h-6 w-[3.25rem] rounded border text-xs leading-none transition-colors flex items-center justify-center ${
     selected
       ? "border-blue-600 bg-blue-600 text-white font-semibold shadow-sm"
       : "border-gray-300 bg-white text-gray-700 hover:border-blue-400 hover:bg-blue-50"
@@ -170,14 +172,10 @@ function QtyPackCell({
     const oursSel = l.pack_decision === "ONE_CRATE";
     const offSel = l.pack_decision === "OFF_PACK";
     const pick = (choice: ImportPackDecision, selected: boolean) => onDecide(l, selected ? null : choice);
+    // One row (2026-12-07; was stacked under the qty, making the line tall):
+    // the two boxes like the price boxes, then the qty.
     return (
-      <div className="flex flex-col items-end gap-1">
-        <div className="text-right">
-          <div className={l.pack_decision ? "" : "font-semibold text-red-700"}>
-            {l.pack_decision ? fmtNumber(l.qty) : "—"}
-          </div>
-          {packs}
-        </div>
+      <div className="flex items-end justify-end gap-2 whitespace-nowrap">
         <div className="flex gap-1">
           <div>
             <div className={PACK_CAPTION}>Ours</div>
@@ -202,6 +200,12 @@ function QtyPackCell({
             </button>
           </div>
         </div>
+        <div className="min-w-[2.5rem] text-right">
+          <div className={l.pack_decision ? "" : "font-semibold text-red-700"}>
+            {l.pack_decision ? fmtNumber(l.qty) : "—"}
+          </div>
+          {packs}
+        </div>
       </div>
     );
   }
@@ -212,8 +216,7 @@ function QtyPackCell({
   else if (l.pack_fix === "CORRECTED") poTone = TONE_FIXED;
   if (!l.pack_conflict && l.off_pack) oursTone = TONE_WARN;
 
-  return (
-    <div className="flex flex-col items-end gap-1">
+  const qtyText = (
       <div className="text-right">
         {l.qty_before_pack != null ? (
           <div
@@ -229,6 +232,9 @@ function QtyPackCell({
         )}
         {packs}
       </div>
+  );
+  return (
+    <div className="flex items-end justify-end gap-2 whitespace-nowrap">
       {flagged && (
         <div className="flex items-end gap-1">
           <PackBox
@@ -257,6 +263,7 @@ function QtyPackCell({
           />
         </div>
       )}
+      {qtyText}
     </div>
   );
 }
@@ -902,7 +909,7 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
                     <th className="text-left px-2 py-1.5 font-semibold">Charge Incl</th>
                     <th className="text-right px-2 py-1.5 font-semibold">Order Line Incl</th>
                     <th className="text-right px-2 py-1.5 font-semibold">Our Line Incl</th>
-                    <th className="text-left px-2 py-1.5 font-semibold">Status</th>
+                    <th className="text-left px-2 py-1.5 font-semibold whitespace-nowrap">Status</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -946,7 +953,11 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
                             <div className="text-gray-400" title="Barcode">{l.barcode}</div>
                           )}
                         </td>
-                        <td className="px-2 py-1.5 text-gray-800">{l.description}</td>
+                        <td className="px-2 py-1.5 text-gray-800 min-w-[11rem]">
+                          {/* Two lines at most so long names don't stretch the row on
+                              small screens; the full text is on hover (2026-12-08). */}
+                          <div className="line-clamp-2" title={l.description}>{l.description}</div>
+                        </td>
                         <td className="px-2 py-1.5">
                           {pending ? (
                             <div className="text-gray-700">
@@ -983,16 +994,24 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
                           ) : l.stock_code ? (
                             <div className="flex items-start gap-1">
                               <div className="flex-1">
-                                <span className="font-mono font-semibold">{l.stock_code}</span>{" "}
-                                {l.stock_description}
-                                {l.match_source === "MAPPING" && (
-                                  <span
-                                    className="ml-1 inline-flex items-center gap-0.5 rounded bg-blue-100 text-blue-700 px-1 text-[10px]"
-                                    title="Matched through a saved mapping"
-                                  >
-                                    <Link2 className="w-3 h-3" /> mapped
-                                  </span>
-                                )}
+                                {/* Two lines at most, like Their Description (2026-12-08);
+                                    the "mapped" tag sits after the code so a long name
+                                    can't push it out of view. */}
+                                <div
+                                  className="line-clamp-2"
+                                  title={`${l.stock_code} ${l.stock_description ?? ""}`.trim()}
+                                >
+                                  <span className="font-mono font-semibold">{l.stock_code}</span>
+                                  {l.match_source === "MAPPING" && (
+                                    <span
+                                      className="ml-1 inline-flex items-center gap-0.5 rounded bg-blue-100 text-blue-700 px-1 text-[10px]"
+                                      title="Matched through a saved mapping"
+                                    >
+                                      <Link2 className="w-3 h-3" /> mapped
+                                    </span>
+                                  )}{" "}
+                                  {l.stock_description}
+                                </div>
                                 {flash?.line === l.line_no && (
                                   <div className="relative mt-1.5 inline-flex items-start gap-1.5 rounded border border-blue-300 bg-white px-2 py-1 text-[11px] text-blue-900 shadow-md">
                                     <span className="absolute -top-1 left-3 h-2 w-2 rotate-45 border-l border-t border-blue-300 bg-white" />
@@ -1074,9 +1093,20 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
                               {fmtPrice(l.evo_unit_excl)} ex
                             </div>
                           )}
-                          {l.price_source && (
-                            <div className="text-gray-500 font-normal">{l.price_source}</div>
-                          )}
+                          {l.price_source &&
+                            (dealKindOf(l.price_source) ? (
+                              // A deal: the same green / pink chip as everywhere else (2026-12-07).
+                              <span
+                                className={`mt-0.5 inline-block whitespace-nowrap rounded border px-1 text-[10px] font-semibold leading-4 ${
+                                  DEAL_STYLE[dealKindOf(l.price_source)!].chip
+                                }`}
+                                title={`Our price is the ${l.price_source.toLowerCase()} on the delivery date`}
+                              >
+                                {dealKindOf(l.price_source) === "GROUP" ? "Group deal" : "Cust deal"}
+                              </span>
+                            ) : (
+                              <div className="text-gray-500 font-normal whitespace-nowrap">{l.price_source}</div>
+                            ))}
                           {l.price_list_broken ? (
                             <div
                               className="text-amber-700 font-semibold cursor-help"
@@ -1112,18 +1142,7 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
                           {l.unit_incl != null ? fmtNumber(l.line_incl) : "—"}
                         </td>
                         <td className="px-2 py-1.5">
-                          <StatusChip status={l.status} />
-                          {l.price_differs && l.status === "OK" && (
-                            <span className="ml-1 inline-block rounded border px-1.5 py-0.5 text-[10px] font-semibold bg-amber-100 text-amber-800 border-amber-200">
-                              Price differs
-                            </span>
-                          )}
-                          {l.issues.map((msg, k) => (
-                            <div key={k} className="text-red-700 mt-0.5 max-w-xs">{msg}</div>
-                          ))}
-                          {l.notes.map((msg, k) => (
-                            <div key={`n${k}`} className="text-gray-600 mt-0.5 max-w-xs">{msg}</div>
-                          ))}
+                          <LineStatusCell line={l} />
                         </td>
                       </tr>
                     );
@@ -1524,7 +1543,7 @@ function ChargeCell({
   const typedSel = set && line.price_choice === "OVERRIDE";
 
   const box = (selected: boolean) =>
-    `h-7 w-[4.5rem] rounded border text-xs leading-none transition-colors ${
+    `h-6 w-16 rounded border text-xs leading-none transition-colors ${
       selected
         ? "border-blue-600 bg-blue-600 text-white font-semibold shadow-sm"
         : "border-gray-300 bg-white text-gray-700 hover:border-blue-400 hover:bg-blue-50"
@@ -1607,6 +1626,51 @@ function ChargeCell({
         />
       </div>
     </div>
+  );
+}
+
+/** The Status column: the chip(s) on one line so rows keep their height.
+ *  When the line has reasons (issues / notes), the chips are a button with
+ *  an (i) and a count; clicking opens a pop-up listing them (2026-12-08). */
+function LineStatusCell({ line: l }: { line: ImportLineResult }) {
+  const chips = (
+    <span className="inline-flex items-center gap-1 whitespace-nowrap">
+      <StatusChip status={l.status} />
+      {l.price_differs && l.status === "OK" && (
+        <span className="inline-block rounded border px-1.5 py-0.5 text-[10px] font-semibold bg-amber-100 text-amber-800 border-amber-200">
+          Price differs
+        </span>
+      )}
+    </span>
+  );
+  const count = l.issues.length + l.notes.length;
+  if (count === 0) return chips;
+  return (
+    <MenuPopover
+      ariaLabel="Why this line has this status"
+      triggerClass="inline-flex items-center gap-1 whitespace-nowrap rounded hover:opacity-80"
+      width={420}
+      fit
+      trigger={
+        <>
+          {chips}
+          <span className={`inline-flex items-center gap-0.5 text-[10px] font-semibold ${l.issues.length ? "text-red-700" : "text-gray-500"}`}>
+            <Info className="w-3.5 h-3.5" />
+            {count > 1 && count}
+          </span>
+        </>
+      }
+    >
+      <div className="font-semibold text-gray-800 mb-1">Line {l.line_no}</div>
+      <ul className="space-y-1">
+        {l.issues.map((msg, k) => (
+          <li key={k} className="text-red-700">• {msg}</li>
+        ))}
+        {l.notes.map((msg, k) => (
+          <li key={`n${k}`} className="text-gray-600">• {msg}</li>
+        ))}
+      </ul>
+    </MenuPopover>
   );
 }
 

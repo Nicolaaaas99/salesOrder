@@ -33,7 +33,7 @@ Caveat: the view caps PostST history at 12 weeks (`TxDate >= GETDATE()
 a `Custom` window spanning more than 12 weeks of invoiced history will
 under-count. Lift the cap on the view if that becomes an issue.
 """
-from datetime import date, timedelta
+from datetime import date
 from typing import Optional
 
 from services.forecasting import weeks as fc_weeks

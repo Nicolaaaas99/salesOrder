@@ -10,7 +10,7 @@ re-priced: settled ones (fixed / within 5c / dismissed with a reason) are
 archived on that load, so the work doesn't grow with every import.
 """
 import logging
-from datetime import date
+from datetime import date, datetime
 from typing import Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -28,6 +28,7 @@ from services.order_import.validate import (
     _tax_rates,
     load_customer,
 )
+from services import alert_counts
 from services.pricing import inclusive_unit_price, resolve_customer_prices
 
 logger = logging.getLogger(__name__)
@@ -178,11 +179,21 @@ SELECT PD.idPriceDecision, PD.cCustomerAccount, PD.cPONumber, PD.cOrderNum,
        PD.cArchiveStatus, PD.cArchivedBy, PD.fOursAtArchive, PD.cSourceAtArchive,
        PD.cArchiveNote,
        PriceListId = CL.iARPriceListNameID, StockId = STK.StockLink,
-       CustomerDC = CL.DCLink, CustomerGroupId = CL.iClassID
+       CustomerDC = CL.DCLink, CustomerGroupId = CL.iClassID,
+       DeliveryDate = ORD.DeliveryDate
 FROM {table} PD
 LEFT JOIN dbo.Client CL   ON CL.Account = PD.cCustomerAccount COLLATE DATABASE_DEFAULT
 LEFT JOIN dbo.StkItem STK ON STK.Code   = PD.cStockCode       COLLATE DATABASE_DEFAULT
 LEFT JOIN dbo._etblPriceListName PN ON PN.IDPriceListName = CL.iARPriceListNameID
+-- The order's delivery date: ours is re-priced as of it (2026-12-08). Keyed
+-- seek on LPD_INVNUM_IDX (DocType, OrderNum); TOP 1 as OrderNum repeats on
+-- split copies (same delivery date).
+OUTER APPLY (
+    SELECT TOP 1 DeliveryDate = CAST(N.DeliveryDate AS date)
+    FROM dbo.InvNum N
+    WHERE N.DocType = 4 AND N.OrderNum = PD.cOrderNum COLLATE DATABASE_DEFAULT
+    ORDER BY N.AutoIndex
+) ORD
 """.format(table=PD_TABLE)
 
 OPEN_LINES_SQL = _LINE_COLS + "WHERE PD.dtArchivedAt IS NULL"
@@ -244,6 +255,7 @@ ORDER BY AD.StockCode, CASE AD.DealType WHEN 'Customer Deal' THEN 1 ELSE 2 END,
 @router.get("/broken-rows", response_model=List[BrokenPriceRow])
 def broken_rows(db: Session = Depends(get_db)):
     rows = db.execute(text(BROKEN_SQL)).mappings().all()
+    alert_counts.record("broken", len(rows))
     return [
         BrokenPriceRow(
             effect=r["Effect"], price_list=r["PriceList"] or "", whse=r["Whse"] or "",
@@ -285,9 +297,23 @@ def _deals(db: Session, account: str, codes: List[str], as_of: date) -> Dict[str
     return out
 
 
-def _price_today(db: Session, account: str, whse: str, codes: List[str]) -> Dict[str, dict]:
-    """Ours today for one customer, as validate_import would charge it."""
-    today = date.today()
+def reprice_date(delivery: Optional[date], today: Optional[date] = None) -> date:
+    """The date an open PO line is re-priced as of: the order's delivery
+    date, or today once that has passed (2026-12-08). Re-pricing on today
+    alone missed deals that start between import and delivery: a R10 deal
+    from 10 Dec on an order delivered 16 Dec, PO R17, looked "fixed" on
+    8 Dec because the list price that day matched the PO."""
+    today = today or date.today()
+    if isinstance(delivery, datetime):
+        delivery = delivery.date()
+    return max(delivery, today) if delivery else today
+
+
+def _price_today(db: Session, account: str, whse: str, codes: List[str],
+                 as_of: Optional[date] = None) -> Dict[str, dict]:
+    """Ours for one customer on `as_of` (default today), as validate_import
+    would charge it."""
+    today = as_of or date.today()
     customer = load_customer(db, account) or {}
     prices = resolve_customer_prices(db, account, codes, as_of=today,
                                      warehouse_code=whse or None)
@@ -400,23 +426,25 @@ def po_differences(all_pos: bool = False, db: Session = Depends(get_db)):
         logger.exception("price-review: PO differences query failed")
         raise _missing_schema()
 
-    # One resolver call per (customer, warehouse).
+    # One resolver call per (customer, warehouse, re-price date): ours on the
+    # order's delivery date (today once it has passed), as the import priced it.
+    def _key(r) -> tuple:
+        return ((r["cCustomerAccount"] or "").strip(), (r["cWhseCode"] or "").strip(),
+                reprice_date(r.get("DeliveryDate")))
+
     groups: Dict[tuple, List[str]] = {}
     for r in rows:
-        key = ((r["cCustomerAccount"] or "").strip(), (r["cWhseCode"] or "").strip())
-        groups.setdefault(key, []).append((r["cStockCode"] or "").strip())
+        groups.setdefault(_key(r), []).append((r["cStockCode"] or "").strip())
     today_prices: Dict[tuple, Dict[str, dict]] = {
-        key: _price_today(db, key[0], key[1], codes)
+        key: _price_today(db, key[0], key[1], codes, as_of=key[2])
         for key, codes in groups.items() if key[0]
     }
 
     lines: List[PoDiffLine] = []
     for r in rows:
-        account = (r["cCustomerAccount"] or "").strip()
-        whse = (r["cWhseCode"] or "").strip()
         code = (r["cStockCode"] or "").strip()
         po = round(r["fPOIncl"] or 0, 5)
-        now = today_prices.get((account, whse), {}).get(_norm(code))
+        now = today_prices.get(_key(r), {}).get(_norm(code))
         ours_now = now["incl"] if now else None
         diff_now = round(po - ours_now, 5) if ours_now is not None else None
         deal = now["deal"] if now else {}
@@ -466,6 +494,7 @@ def po_differences(all_pos: bool = False, db: Session = Depends(get_db)):
             dismissed=int(r["Dismissed"] or 0),
         ))
 
+    alert_counts.record("po", len(lines))
     _mark_pending_fixes(db, lines, rows)
     lines.sort(key=lambda x: (
         0 if x.status == "PROBLEM" else 1,
@@ -734,8 +763,12 @@ def fix_po_lines(
             if not target[1]:
                 skipped.append({"stock_code": l.stock_code, "reason": "customer has no group"})
                 continue
+            # Same dates as the deal being corrected: from its start (today
+            # once that has passed) to its expiry. Starting today regardless
+            # would add a deal price before a future deal starts (2026-12-08).
+            eff = max(date.fromisoformat(l.deal_from), today) if l.deal_from else today
             exp = date.fromisoformat(l.deal_to) if l.deal_to else today
-            deal_groups.setdefault(target, {})[int(r["StockId"])] = (l.po_price, max(exp, today))
+            deal_groups.setdefault(target, {})[int(r["StockId"])] = (l.po_price, eff, max(exp, eff))
         else:
             if not r["PriceListId"]:
                 skipped.append({"stock_code": l.stock_code, "reason": "customer has no price list"})
@@ -765,14 +798,15 @@ def fix_po_lines(
                 raise
             batch_ids.append(bid)
     for (ttype, tid), items in deal_groups.items():
-        exp = max(e for _, e in items.values())
-        lid = dl.create_batch(db, username, "PO price fix", today, exp, "I",
+        eff = min(f for _, f, _ in items.values())
+        exp = max(e for _, _, e in items.values())
+        lid = dl.create_batch(db, username, "PO price fix", eff, exp, "I",
                               [{"target_type": ttype, "target_id": tid}])
-        dl.save_batch(db, lid, username, "PO price fix", today, exp, "I", None,
+        dl.save_batch(db, lid, username, "PO price fix", eff, exp, "I", None,
                       [{"target_type": ttype, "target_id": tid}],
-                      [{"stock_id": sid, "action": "SET", "eff": today, "exp": e,
+                      [{"stock_id": sid, "action": "SET", "eff": f, "exp": e,
                         "entered_as": "U", "incl_excl": "I", "entered_price": p}
-                       for sid, (p, e) in items.items()])
+                       for sid, (p, f, e) in items.items()])
         load_ids.append(lid)
     return {"batch_ids": batch_ids, "load_ids": load_ids, "skipped": skipped}
 
@@ -854,3 +888,9 @@ def fix_broken_rows(payload: FixBrokenRequest, db: Session = Depends(get_db),
         raise
     logger.info("price-review: %s fixed %s broken price-list rows (keep %s)", username, fixed, keep)
     return {"fixed": fixed, "skipped": skipped}
+
+
+# The Price Alerts card badge (services/alert_counts.py): from-scratch counts
+# for when the ones stored by the endpoints above are older than 15 min.
+alert_counts.register("broken", lambda db: len(broken_rows(db=db)))
+alert_counts.register("po", lambda db: len(po_differences(all_pos=False, db=db).lines))

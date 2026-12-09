@@ -91,8 +91,11 @@ def _enforce_ext_order_requirement(db: Session, payload: schemas.SalesOrderCreat
         row = db.execute(
             text("SELECT ForceExtOrderNum FROM [SOAssistant].dbo._vw_SOSalesOrderConfig")
         ).mappings().first()
-    except Exception:
-        return  # view missing — fail-open so orders aren't blocked by infra
+    except Exception as e:
+        # View missing: fail-open so orders aren't blocked by infra, but say so.
+        logging.getLogger(__name__).warning(
+            "ForceExtOrderNum check skipped (_vw_SOSalesOrderConfig unreadable): %s", e)
+        return
     if not row or not row["ForceExtOrderNum"]:
         return
     if not (payload.external_order or "").strip():

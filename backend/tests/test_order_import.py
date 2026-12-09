@@ -1293,7 +1293,7 @@ def test_pack_rounding_to_nothing_needs_a_pick(evo_spar, spar, monkeypatch):
     r = _spar_run(spar)
     line = _line(r, "336")
     assert line.status == "PACK_MISMATCH" and line.pack_blocks and line.qty == 0
-    assert line.issues[0] == "10 units is less than our crate of 12: pick Ours or Off-pack."
+    assert line.issues[0] == "10 units, our crate is 12: pick one."
     # The agent picks it: no supervisor review for a pack.
     assert not r.can_create and not r.can_submit_review
 

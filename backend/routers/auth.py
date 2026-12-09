@@ -1,7 +1,7 @@
 import logging
 
 import config
-from datetime import date, timedelta
+from datetime import date
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -201,8 +201,14 @@ def my_badges(
     awaiting price approval, price batches awaiting approval, and batches
     sent back to the caller. PERFORMANCE.md: COUNTs on tiny indexed
     SOAssistant tables (~1 ms); polled every 2 min while the tab is visible
-    (utils/usePendingReviewCount.ts)."""
+    (utils/usePendingReviewCount.ts).
+
+    Price Alerts: a remembered total (services/alert_counts.py), read
+    instantly; stale counts are refreshed in ONE background thread at most
+    every 15 min, never while this request waits."""
+    from services import alert_counts
     from services import deals as dl
+    from services import price_alerts as pa
     from services import price_lists as pl
     from services.order_import import store
 
@@ -217,8 +223,14 @@ def my_badges(
         deals_to_approve = dl.count_awaiting_approval(db)
     if "deals.draft" in rights:
         deals_sent_back = dl.count_sent_back(db, username)
+    price_alerts, pending = 0, False
+    if "pricing.draft" in rights:   # who sees the Price Alerts card
+        alert_counts.refresh_if_stale(pa.PRICE_ALERT_SECTIONS)
+        price_alerts = alert_counts.total(pa.PRICE_ALERT_SECTIONS)
+        pending = alert_counts.is_refreshing()
     return schemas.MyBadges(reviews=reviews, batches_to_approve=to_approve, batches_sent_back=sent_back,
-                            deals_to_approve=deals_to_approve, deals_sent_back=deals_sent_back)
+                            deals_to_approve=deals_to_approve, deals_sent_back=deals_sent_back,
+                            price_alerts=price_alerts, counts_pending=pending)
 
 
 def _start_of_current_week() -> date:

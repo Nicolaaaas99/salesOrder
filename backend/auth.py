@@ -10,8 +10,10 @@ audit columns record who placed the order.
 
 Sessions are stored in a process-local dict. That means a backend restart
 invalidates everyone — fine for a small internal telesales app; the frontend
-just redirects back to the login screen on the next 401.
+just redirects back to the login screen on the next 401. A session with no
+request for config.SESSION_IDLE_HOURS also expires (see get_current_user).
 """
+import logging
 import secrets
 import threading
 import time
@@ -22,7 +24,10 @@ from fastapi import Depends, Header, HTTPException, status
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+import config
 from database import get_db
+
+logger = logging.getLogger(__name__)
 
 
 _sessions: dict[str, str] = {}       # token -> username
@@ -36,11 +41,25 @@ _activity: dict[str, tuple[float, float]] = {}
 ONLINE_WINDOW_SECONDS = 150
 
 
+def _idle_seconds() -> float:
+    return config.SESSION_IDLE_HOURS * 3600
+
+
+def _expire_idle_locked(now: float) -> None:
+    """Drop every session idle for longer than the limit. Caller holds the lock."""
+    limit = _idle_seconds()
+    for t in [t for t, (_, seen) in _activity.items() if now - seen > limit]:
+        _sessions.pop(t, None)
+        _activity.pop(t, None)
+
+
 def issue_token(username: str) -> str:
-    """Mint a cryptographically-random token and bind it to the username."""
+    """Mint a cryptographically-random token and bind it to the username.
+    Also clears out idle sessions, so the in-memory list can't grow forever."""
     token = secrets.token_urlsafe(32)
     now = time.time()
     with _sessions_lock:
+        _expire_idle_locked(now)
         _sessions[token] = username
         _activity[token] = (now, now)
     return token
@@ -99,11 +118,18 @@ def get_current_user(authorization: Optional[str] = Header(None)) -> str:
             "Missing or malformed Authorization header",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    now = time.time()
     with _sessions_lock:
         username = _sessions.get(token)
         if username:
-            since = _activity.get(token, (time.time(), 0))[0]
-            _activity[token] = (since, time.time())
+            since, seen = _activity.get(token, (now, now))
+            if now - seen > _idle_seconds():
+                # Idle too long: the session is over.
+                _sessions.pop(token, None)
+                _activity.pop(token, None)
+                username = None
+            else:
+                _activity[token] = (since, now)
     if not username:
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED,
@@ -195,19 +221,19 @@ def require_min_role(min_role: str):
 # (key, area, label) in screen order.
 RIGHTS: Tuple[Tuple[str, str, str], ...] = (
     ("orders.assistant", "Orders", "Order Assistant"),
-    ("orders.entry", "Orders", "Sales Order Entry (create / edit orders)"),
-    ("orders.import", "Orders", "Order Import (PO PDFs)"),
-    ("warehouse.switch", "Orders", "Switch own warehouse (MAK / POL)"),
+    ("orders.entry", "Orders", "Sales Order Entry: create and edit orders"),
+    ("orders.import", "Orders", "Order Import: import PO PDFs"),
+    ("warehouse.switch", "Orders", "Switch own warehouse between 01.HOF_MAK and 01.HOF_POL"),
     ("pricereview.own", "Pricing", "Price review: own imported orders"),
     ("pricereview.approve", "Pricing", "Price review: approve all imports"),
-    ("pricing.draft", "Pricing", "Price batches: draft (cost, GP, Price alerts)"),
+    ("pricing.draft", "Pricing", "Price batches: draft, see cost and GP, Price Alerts"),
     ("pricing.approve", "Pricing", "Price batches: approve & schedule"),
     ("deals.draft", "Pricing", "Volume discount contracts: draft deal loads"),
-    ("deals.approve", "Pricing", "Volume discount contracts: approve (writes to Evolution), edit contracts"),
+    ("deals.approve", "Pricing", "Volume discount contracts: approve deals, edit contracts"),
     ("analytics.deliveries", "Analytics", "Deliveries"),
     ("analytics.intake", "Analytics", "Order Intake"),
     ("analytics.csh", "Analytics", "Customer Sales History: view"),
-    ("analytics.csh.edit", "Analytics", "Customer Sales History: edit (route, rep, on hold, DC)"),
+    ("analytics.csh.edit", "Analytics", "Customer Sales History: edit route, rep, on hold and DC"),
     ("analytics.targets", "Analytics", "Targets / forecasting"),
     ("users.view", "Analytics", "Users & Roles: agents' warehouses, who's online"),
 )
@@ -371,8 +397,8 @@ def apply_agent_to_context(SDK, username: str) -> None:
     try:
         from Pastel.Evolution import DatabaseContext
         DatabaseContext.CurrentAgent = SDK.Agent(username)
-        print(f"[auth] CurrentAgent = {username!r}")
+        logger.info("[auth] CurrentAgent = %r", username)
     except Exception as e:
         # Don't fail the save over this — just log loudly so the audit miss
         # is visible in the backend log.
-        print(f"[auth] WARNING: could not set CurrentAgent={username!r}: {e}")
+        logger.warning("[auth] could not set CurrentAgent=%r: %s", username, e)

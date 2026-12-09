@@ -35,6 +35,8 @@ class LoadCreate(BaseModel):
     exp: date
     incl_excl: Literal["I", "E"] = "I"
     targets: List[TargetIn]
+    # None = new deals; else a change to existing deals (see services/deals.py).
+    kind: Optional[Literal["EDIT", "PRICE", "DATES", "END", "REMOVE"]] = None
 
 
 class LineIn(BaseModel):
@@ -46,6 +48,9 @@ class LineIn(BaseModel):
     incl_excl: Optional[Literal["I", "E"]] = None
     entered_price: Optional[float] = Field(None, gt=0)
     adjust_pct: Optional[float] = None
+    # The contract's deal line this change is for (edit / stop / delete one
+    # ticked deal); None = the item's deals as a whole.
+    line_id: Optional[int] = None
 
 
 class LoadSave(LoadCreate):
@@ -121,7 +126,7 @@ def loads(status: Optional[str] = None, db: Session = Depends(get_db)):
 @router.post("/loads", status_code=201)
 def create_load(body: LoadCreate, db: Session = Depends(get_db), username: str = Depends(get_current_user)):
     bid = dl.create_batch(db, username, body.description, body.eff, body.exp, body.incl_excl,
-                          [t.model_dump() for t in body.targets])
+                          [t.model_dump() for t in body.targets], body.kind)
     return dl.batch_detail(db, bid)
 
 

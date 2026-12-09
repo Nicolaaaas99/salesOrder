@@ -467,6 +467,16 @@ BEGIN
 END;
 GO
 
+-- 2026-12-07: a new price can be typed incl OR excl VAT (like deals).
+-- 'I': fNewPriceIncl is as typed, excl = incl less VAT (rounded down).
+-- 'E': fNewPriceExcl is as typed and is written to Evolution exactly; incl =
+-- excl plus VAT, 5 decimals rounded down (never more than the excl implies).
+IF COL_LENGTH('[SOAssistant].dbo._tb_SOPriceChange', 'cInclExcl') IS NULL
+    ALTER TABLE [SOAssistant].dbo._tb_SOPriceChange ADD cInclExcl CHAR(1) NOT NULL
+        CONSTRAINT DF__tb_SOPriceChange_IE DEFAULT ('I')
+        CONSTRAINT CK__tb_SOPriceChange_IE CHECK (cInclExcl IN ('I', 'E'));
+GO
+
 IF OBJECT_ID('[SOAssistant].dbo._tb_SOPriceApplyLog', 'U') IS NULL
 BEGIN
     CREATE TABLE [SOAssistant].dbo._tb_SOPriceApplyLog (
@@ -667,6 +677,30 @@ BEGIN
     );
 END;
 GO
+-- 2026-12-06: what a load does, so the editor shows and allows only that.
+-- NULL = new deals; EDIT = change existing deals' price and / or dates
+-- (PRICE / DATES: the first, separate versions, kept for older drafts);
+-- END = stop them early; REMOVE = delete them from the contract.
+IF COL_LENGTH('[SOAssistant].dbo._tb_SODealBatch', 'cKind') IS NULL
+    ALTER TABLE [SOAssistant].dbo._tb_SODealBatch ADD cKind VARCHAR(8) NULL
+        CONSTRAINT CK__tb_SODealBatch_Kind CHECK (cKind IN ('EDIT', 'PRICE', 'DATES', 'END', 'REMOVE'));
+GO
+-- 2026-12-07: the Evolution deal line a change is for (_etblVDLnAR.IDVDLn),
+-- set when a contract's ticked deal is edited / stopped / deleted: only THAT
+-- line is touched. NULL = the item's deals as a whole (new deals, "End their
+-- deals").
+IF COL_LENGTH('[SOAssistant].dbo._tb_SODealChange', 'iVDLnID') IS NULL
+    ALTER TABLE [SOAssistant].dbo._tb_SODealChange ADD iVDLnID INT NULL;
+GO
+-- A database that got the first version of the check (no EDIT): widen it.
+IF EXISTS (SELECT 1 FROM [SOAssistant].sys.check_constraints
+           WHERE name = 'CK__tb_SODealBatch_Kind' AND definition NOT LIKE '%EDIT%')
+BEGIN
+    ALTER TABLE [SOAssistant].dbo._tb_SODealBatch DROP CONSTRAINT CK__tb_SODealBatch_Kind;
+    ALTER TABLE [SOAssistant].dbo._tb_SODealBatch ADD CONSTRAINT CK__tb_SODealBatch_Kind
+        CHECK (cKind IN ('EDIT', 'PRICE', 'DATES', 'END', 'REMOVE'));
+END;
+GO
 
 IF OBJECT_ID('[SOAssistant].dbo._tb_SODealBatchTarget', 'U') IS NULL
 BEGIN
@@ -720,7 +754,7 @@ BEGIN
     CREATE TABLE [SOAssistant].dbo._tb_SODealBatchEvent (
         idEvent  INT IDENTITY(1,1) NOT NULL,
         idBatch  INT            NOT NULL,
-        cEvent   VARCHAR(12)    NOT NULL,   -- SUBMITTED / WITHDRAWN / RETURNED / EDITED / APPROVED / CANCELLED
+        cEvent   VARCHAR(12)    NOT NULL,   -- SUBMITTED / WITHDRAWN / RETURNED / REVISED / EDITED / APPROVED / CANCELLED
         cBy      VARCHAR(50)    NOT NULL,
         dtAt     DATETIME2(0)   NOT NULL CONSTRAINT DF__tb_SODealBatchEvent_At DEFAULT (SYSDATETIME()),
         cNote    NVARCHAR(400)  NULL,
@@ -747,6 +781,44 @@ BEGIN
         CONSTRAINT FK__tb_SODealBatchSubmitted_Batch FOREIGN KEY (idBatch)
             REFERENCES [SOAssistant].dbo._tb_SODealBatch (idBatch) ON DELETE CASCADE
     );
+END;
+GO
+
+-- 2026-12-08: several lines per item in one load. A load that changes a
+-- contract's existing deals has one line per TICKED DEAL (e.g. stop the
+-- 09 Dec AND the 11-20 Dec deal of 120). iLineKey = the deal line it is for
+-- (iVDLnID), 0 for an item-wide line (new deals, "End their deals"); it is
+-- part of the unique key, so two lines of one item may share a date when
+-- they are for different deals. A plain column, not a filtered index (no
+-- special SET options needed on the app's connection). Idempotent.
+IF COL_LENGTH('[SOAssistant].dbo._tb_SODealChange', 'iLineKey') IS NULL
+    ALTER TABLE [SOAssistant].dbo._tb_SODealChange ADD iLineKey INT NOT NULL
+        CONSTRAINT DF__tb_SODealChange_LineKey DEFAULT (0);
+GO
+UPDATE [SOAssistant].dbo._tb_SODealChange SET iLineKey = ISNULL(iVDLnID, 0)
+WHERE iLineKey <> ISNULL(iVDLnID, 0);
+GO
+IF EXISTS (SELECT 1 FROM [SOAssistant].sys.key_constraints WHERE name = 'UQ__tb_SODealChange')
+    ALTER TABLE [SOAssistant].dbo._tb_SODealChange DROP CONSTRAINT UQ__tb_SODealChange;
+GO
+IF NOT EXISTS (SELECT 1 FROM [SOAssistant].sys.key_constraints WHERE name = 'UQ__tb_SODealChange_Line')
+    ALTER TABLE [SOAssistant].dbo._tb_SODealChange ADD CONSTRAINT UQ__tb_SODealChange_Line
+        UNIQUE (idBatch, iStockID, dEffDate, iLineKey);
+GO
+-- The lines as sent for approval: the same key.
+IF COL_LENGTH('[SOAssistant].dbo._tb_SODealBatchSubmitted', 'iLineKey') IS NULL
+    ALTER TABLE [SOAssistant].dbo._tb_SODealBatchSubmitted ADD iLineKey INT NOT NULL
+        CONSTRAINT DF__tb_SODealBatchSubmitted_LineKey DEFAULT (0);
+GO
+IF EXISTS (SELECT 1 FROM [SOAssistant].sys.index_columns IC
+           JOIN [SOAssistant].sys.indexes I ON I.object_id = IC.object_id AND I.index_id = IC.index_id
+           WHERE I.name = 'PK__tb_SODealBatchSubmitted'
+             AND IC.object_id = OBJECT_ID('[SOAssistant].dbo._tb_SODealBatchSubmitted')
+           GROUP BY I.name HAVING COUNT(*) = 3)
+BEGIN
+    ALTER TABLE [SOAssistant].dbo._tb_SODealBatchSubmitted DROP CONSTRAINT PK__tb_SODealBatchSubmitted;
+    ALTER TABLE [SOAssistant].dbo._tb_SODealBatchSubmitted ADD CONSTRAINT PK__tb_SODealBatchSubmitted
+        PRIMARY KEY CLUSTERED (idBatch, iStockID, dEffDate, iLineKey);
 END;
 GO
 
@@ -861,10 +933,13 @@ BEGIN
     -- Due: scheduled, effective today or earlier, not yet applied.
     CREATE TABLE #due (
         idChange INT PRIMARY KEY, idBatch INT, iPriceListID INT, iStockID INT,
-        fNewPriceIncl DECIMAL(19, 5), dEffectiveDate DATE, rn INT
+        fNewPriceIncl DECIMAL(19, 5), fNewPriceExcl DECIMAL(19, 5), cInclExcl CHAR(1),
+        dEffectiveDate DATE, rn INT
     );
-    INSERT INTO #due (idChange, idBatch, iPriceListID, iStockID, fNewPriceIncl, dEffectiveDate, rn)
-    SELECT C.idChange, C.idBatch, C.iPriceListID, C.iStockID, C.fNewPriceIncl, B.dEffectiveDate,
+    INSERT INTO #due (idChange, idBatch, iPriceListID, iStockID, fNewPriceIncl, fNewPriceExcl, cInclExcl,
+                      dEffectiveDate, rn)
+    SELECT C.idChange, C.idBatch, C.iPriceListID, C.iStockID, C.fNewPriceIncl, C.fNewPriceExcl, C.cInclExcl,
+           B.dEffectiveDate,
            ROW_NUMBER() OVER (PARTITION BY C.iPriceListID, C.iStockID
                               ORDER BY B.dEffectiveDate DESC, B.dtScheduledAt DESC, C.idChange DESC)
     FROM dbo._tb_SOPriceChange C
@@ -894,8 +969,14 @@ BEGIN
     OUTPUT inserted.idChange INTO #logged (idChange)
     SELECT D.idChange, D.idBatch, STK.Code, PRNAM.cName, ISNULL(WH.Code, 'All'),
            PRIC.fExclPrice, PRIC.fInclPrice,
-           FLOOR((100 / (100 + TAX.TaxRate)) * D.fNewPriceIncl * 100000 + 0.0001) / 100000,
-           D.fNewPriceIncl,
+           -- Typed incl: excl = incl less this warehouse's VAT. Typed excl
+           -- (2026-12-07): excl as typed, incl = excl plus VAT. Both 5 dp,
+           -- rounded down.
+           CASE WHEN D.cInclExcl = 'E' THEN D.fNewPriceExcl
+                ELSE FLOOR((100 / (100 + TAX.TaxRate)) * D.fNewPriceIncl * 100000 + 0.0001) / 100000 END,
+           CASE WHEN D.cInclExcl = 'E'
+                THEN FLOOR(D.fNewPriceExcl * (100 + TAX.TaxRate) / 100 * 100000 + 0.0001) / 100000
+                ELSE D.fNewPriceIncl END,
            D.dEffectiveDate, @now, @AppliedBy
     FROM [BA_00_LPD_CON].dbo._etblPriceListPrices PRIC
     JOIN [BA_00_LPD_CON].dbo.StkItem STK ON STK.StockLink = PRIC.iStockID
@@ -908,8 +989,11 @@ BEGIN
 
     -- 2. The update (the script's UPDATE; excl now 5 dp, rounded down).
     UPDATE PRIC
-    SET fInclPrice = D.fNewPriceIncl,
-        fExclPrice = FLOOR((100 / (100 + TAX.TaxRate)) * D.fNewPriceIncl * 100000 + 0.0001) / 100000
+    SET fInclPrice = CASE WHEN D.cInclExcl = 'E'
+                          THEN FLOOR(D.fNewPriceExcl * (100 + TAX.TaxRate) / 100 * 100000 + 0.0001) / 100000
+                          ELSE D.fNewPriceIncl END,
+        fExclPrice = CASE WHEN D.cInclExcl = 'E' THEN D.fNewPriceExcl
+                          ELSE FLOOR((100 / (100 + TAX.TaxRate)) * D.fNewPriceIncl * 100000 + 0.0001) / 100000 END
     FROM [BA_00_LPD_CON].dbo._etblPriceListPrices PRIC
     JOIN [BA_00_LPD_CON].dbo.StkItem STK ON STK.StockLink = PRIC.iStockID
     JOIN [BA_00_LPD_CON].dbo._etblStockDetails DET
@@ -1016,7 +1100,9 @@ AS RETURN (
           AND AD.dExpDate >= @asOf
         -- Customer deal before group deal; when two lines of one level
         -- overlap (Evolution allows it), the one that started last wins,
-        -- then the newest line.
+        -- then the newest line. 2026-12-07: Evolution charges the FIRST line
+        -- of two with the same dates; kept on the newest on purpose (the
+        -- business wants the last one loaded to win).
         ORDER BY CASE AD.DealType WHEN 'Customer Deal' THEN 1 ELSE 2 END,
                  AD.dEffDate DESC, AD.iVDLnID DESC
     ) VD
@@ -2306,8 +2392,10 @@ GO
 -- collapse into one person and a rename in Evolution shows the new name on
 -- old orders too. App orders: the audit row's iAgentID (falls back to a
 -- case-insensitive name match if it was never resolved). Evolution orders:
--- InvNum_iCreatedAgentID. No agent found -> the audit username, else
--- 'SDK' (an order created through the Evolution SDK with no agent on it).
+-- InvNum_iCreatedAgentID, else iINVNUMAgentID (Evolution stamps the person
+-- on iINVNUMAgentID and often leaves the created agent NULL: confirmed on
+-- prod 2026-12-09). No agent found -> the audit username, else 'SDK' (an
+-- order created by an automatic process, e.g. EDI, with no agent on it).
 --
 -- CorpGroup / Route: from the customer card (Client ulARCorpGroup /
 -- ulARRoute) as it is NOW; blanks become 'Non Corporate' / 'No route'.
@@ -2394,7 +2482,8 @@ BEGIN
     INSERT INTO @orders
     SELECT NUM.AutoIndex, NUM.OrderNum, NUM.OrderDate, NUM.InvDate, NUM.DocState,
            DATEADD(MINUTE, @offsetMin, NUM.InvNum_dCreatedDate),
-           NUM.AccountID, NUM.InvNum_iCreatedAgentID
+           NUM.AccountID,
+           COALESCE(NULLIF(NUM.InvNum_iCreatedAgentID, 0), NULLIF(NUM.iINVNUMAgentID, 0))
     FROM [BA_00_LPD_CON].dbo.InvNum NUM
     WHERE NUM.DocType = 4
       AND NUM.DocState IN (1, 4)   -- unprocessed + archived (see header)
@@ -2407,7 +2496,8 @@ BEGIN
     -- date). PK seeks on InvNum — the audit table is small.
     INSERT INTO @orders
     SELECT NUM.AutoIndex, NUM.OrderNum, NUM.OrderDate, NUM.InvDate, NUM.DocState,
-           NULL, NUM.AccountID, NUM.InvNum_iCreatedAgentID
+           NULL, NUM.AccountID,
+           COALESCE(NULLIF(NUM.InvNum_iCreatedAgentID, 0), NULLIF(NUM.iINVNUMAgentID, 0))
     FROM [BA_00_LPD_CON].dbo.InvNum NUM
     WHERE NUM.AutoIndex IN (
             SELECT A.iInvNumAutoIndex
@@ -2908,27 +2998,34 @@ VALUES
 
 
 -- =============================================================================
--- Pricing module — branch selling-price decimals = 5 (one-time, at go-live).
+-- Pricing module — selling-price decimals = 5 in EVERY branch (runs with
+-- this script; 2026-12-04).
 --
--- Evolution's Inventory Defaults screen shows each branch inheriting 5 from
--- All Branches, but every branch keeps its OWN row in StDfTbl (still 2), and
--- changing All Branches only updates row 0. The SDK saves an order using the
+-- Evolution's Inventory Defaults screen shows each branch inheriting from
+-- All Branches, but every branch keeps its OWN row in StDfTbl, and changing
+-- All Branches only updates row 0 (Global). The SDK saves an order using the
 -- BRANCH row (orders save in 01.HOF), so a 5-decimal price was rounded to the
 -- cent: 18.88525 -> 18.89, 12 units R226.68 instead of R226.62. Confirmed on
 -- the dev copy 2026-11-15: after this UPDATE, scripts/test_inclusive_order.py
--- gave PASS. It's an Evolution settings table: get your Sage partner's OK.
--- Highlight the block (without the /* */) and run it; safe to run again.
+-- gave PASS. A fresh copy of the live data (2026-12-04) had Global below 5
+-- too, so every row is set, Global included (the Pricing tab's warning reads
+-- all of them).
+-- Evolution settings table: get your Sage partner's OK before running this
+-- script on production. Safe to re-run: only rows not yet on 5 change.
 -- =============================================================================
-/*
-SELECT StDfTbl_iBranchID, Decimals FROM [BA_00_LPD_CON].dbo.StDfTbl ORDER BY StDfTbl_iBranchID;  -- before
+GO
+DECLARE @dec_before int =
+    (SELECT COUNT(*) FROM [BA_00_LPD_CON].dbo.StDfTbl WHERE ISNULL(Decimals, 0) <> 5);
 
 UPDATE [BA_00_LPD_CON].dbo.StDfTbl
 SET Decimals = 5
-WHERE StDfTbl_iBranchID > 0
-  AND Decimals <> 5;
+WHERE ISNULL(Decimals, 0) <> 5;
 
-SELECT StDfTbl_iBranchID, Decimals FROM [BA_00_LPD_CON].dbo.StDfTbl ORDER BY StDfTbl_iBranchID;  -- after: all 5
-*/
+PRINT 'Selling-price decimals: ' + CAST(@dec_before AS varchar(10))
+    + ' branch row(s) set to 5; '
+    + CAST((SELECT COUNT(*) FROM [BA_00_LPD_CON].dbo.StDfTbl WHERE ISNULL(Decimals, 0) <> 5) AS varchar(10))
+    + ' still below 5 (expect 0).';
+GO
 
 
 -- =============================================================================

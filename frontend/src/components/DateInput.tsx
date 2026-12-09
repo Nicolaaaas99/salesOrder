@@ -7,9 +7,13 @@ type Props = {
   /** data-field on the text box, so a screen can move the cursor between its
    *  boxes (Sales Order Entry: Enter / Tab through the dates). */
   field?: string;
+  /** Click / Tab in selects the whole date, so typing replaces it. On
+   *  everywhere by default (2026-12-06). */
+  selectOnFocus?: boolean;
+  autoFocus?: boolean;
 };
 
-export function DateInput({ value, onChange, className = "input", field }: Props) {
+export function DateInput({ value, onChange, className = "input", field, selectOnFocus = true, autoFocus }: Props) {
   const [text, setText] = useState(isoToDmy(value));
   const pickerRef = useRef<HTMLInputElement>(null);
 
@@ -34,7 +38,17 @@ export function DateInput({ value, onChange, className = "input", field }: Props
         inputMode="numeric"
         placeholder="dd/mm/yyyy"
         data-field={field}
+        autoFocus={autoFocus}
         value={text}
+        onFocus={
+          selectOnFocus
+            ? (e) => {
+                // A frame later: otherwise the click's mouse-up moves the cursor back.
+                const el = e.currentTarget;
+                requestAnimationFrame(() => el.select());
+              }
+            : undefined
+        }
         onChange={(e) => commitText(e.target.value)}
         onBlur={() => {
           const iso = parseAnyToIso(text);

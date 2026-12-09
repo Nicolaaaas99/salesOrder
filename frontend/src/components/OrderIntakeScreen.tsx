@@ -11,6 +11,8 @@ import type {
 } from "../api/types";
 import { DateInput } from "./DateInput";
 import { OrderSummaryModal } from "./OrderSummaryModal";
+import { OrderChannelsView } from "./OrderChannelsView";
+import { useAuth } from "../context/AuthContext";
 import { today } from "../utils/date";
 import { extractErrorMsg } from "../utils/format";
 
@@ -90,7 +92,41 @@ type Props = {
   onOpenOrder?: (orderNo: string) => void;
 };
 
-export function OrderIntakeScreen({ onBack, onOpenOrder }: Props) {
+type IntakeTab = "hourly" | "channels";
+const TAB_STORAGE_KEY = "orderIntake.tab";
+
+/** Order Intake has two views: the hourly report and Order Channels (how
+ *  each corporate group's orders reach Evolution). The last one picked is
+ *  remembered for the browser session. */
+export function OrderIntakeScreen(props: Props) {
+  // Order Channels is ADMIN only for now (the backend enforces it too).
+  const isAdmin = useAuth().role === "ADMIN";
+  const [savedTab, setTabState] = useState<IntakeTab>(() =>
+    sessionStorage.getItem(TAB_STORAGE_KEY) === "channels" ? "channels" : "hourly",
+  );
+  const tab: IntakeTab = isAdmin ? savedTab : "hourly";
+  const setTab = (t: IntakeTab) => {
+    sessionStorage.setItem(TAB_STORAGE_KEY, t);
+    setTabState(t);
+  };
+  const tabs = isAdmin && (
+    <Segmented
+      options={[
+        { value: "hourly", label: "Hourly Intake" },
+        { value: "channels", label: "Order Channels" },
+      ]}
+      value={tab}
+      onChange={(v) => setTab(v as IntakeTab)}
+    />
+  );
+  return tab === "channels" ? (
+    <OrderChannelsView onBack={props.onBack} onOpenOrder={props.onOpenOrder} tabs={tabs} />
+  ) : (
+    <HourlyIntake {...props} tabs={tabs} />
+  );
+}
+
+function HourlyIntake({ onBack, onOpenOrder, tabs }: Props & { tabs: React.ReactNode }) {
   const [fromDate, setFromDate] = useState(today());
   const [toDate, setToDate] = useState(today());
   const [rows, setRows] = useState<OrderIntakeRow[]>([]);
@@ -216,8 +252,8 @@ export function OrderIntakeScreen({ onBack, onOpenOrder }: Props) {
         {/* Frozen pane: back link, dates, filters, toggles and KPI tiles stay
             on screen while the chart and table scroll underneath. */}
         <div className="sticky -top-2 z-20 -mx-2 -mt-2 px-2 pt-2 pb-2 bg-gray-50 border-b border-gray-200 shadow-sm flex flex-col gap-2">
-        {onBack && (
-          <div className="flex items-center">
+        <div className="flex items-center gap-3">
+          {onBack && (
             <button
               onClick={onBack}
               className="flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800"
@@ -225,8 +261,9 @@ export function OrderIntakeScreen({ onBack, onOpenOrder }: Props) {
               <ArrowLeft className="w-3.5 h-3.5" />
               Back to Analytics
             </button>
-          </div>
-        )}
+          )}
+          {tabs}
+        </div>
 
         <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-2">
         {/* Left column (both rows): stacked dates + Refresh. Right column:

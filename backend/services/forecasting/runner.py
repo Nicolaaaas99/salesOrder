@@ -27,7 +27,6 @@ from typing import Optional
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from . import config
 from . import weeks
 from .classifier import Classification
 from .delivery_pattern import DeliveryPattern

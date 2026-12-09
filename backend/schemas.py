@@ -46,6 +46,12 @@ class MyBadges(BaseModel):
     batches_sent_back: int = 0    # the caller's batches sent back to them
     deals_to_approve: int = 0     # deal loads awaiting approval
     deals_sent_back: int = 0      # the caller's deal loads sent back to them
+    # Everything on the Price Alerts page (all its tabs), remembered by
+    # services/alert_counts.py — never worked out on the poll itself.
+    price_alerts: int = 0
+    # The remembered counts are being worked out right now (e.g. the first
+    # poll after a restart): the browser asks again in a few seconds.
+    counts_pending: bool = False
 
 
 # ---------- Admin: Users & Roles screen ------------------------------
@@ -590,6 +596,69 @@ class OrderIntakeOrder(BaseModel):
     pending_qty: float = 0.0
     pending_litres: float = 0.0
     pending_excl: float = 0.0
+
+
+# ---------- Order Channels (Order Intake → Order Channels view) ----------
+# Channel codes: IMPORTED (Order Import, PO PDF), TYPED_IN_APP (Sales Order
+# Entry), ORDER_ASSISTANT, OTHER_APP (app order from an old client, screen
+# unknown), EVOLUTION (typed straight into Evolution by a person: no app
+# audit row, agent on the order), EDI (no app audit row and no agent:
+# created by an automatic process such as the current Checkers EDI).
+
+class OrderChannelTotals(BaseModel):
+    orders: int = 0
+    excl: float = 0.0
+    litres: float = 0.0
+
+
+class OrderChannelDayRow(OrderChannelTotals):
+    """Orders per (created day, corporate group, channel)."""
+    date: date
+    corp_group: str
+    channel: str
+
+
+class OrderChannelStoreRow(OrderChannelTotals):
+    """Orders per (store, channel), importable groups only."""
+    corp_group: str
+    account: str
+    name: str
+    channel: str
+
+
+class OrderChannelCapturerRow(OrderChannelTotals):
+    """Orders per (corporate group, channel, person who captured them)."""
+    corp_group: str
+    channel: str
+    captured_by: str
+
+
+class OrderChannelSummary(BaseModel):
+    from_date: date
+    to_date: date
+    # Groups that have a PO importer (Order Import parsers).
+    importable_groups: List[str] = []
+    days: List[OrderChannelDayRow] = []
+    stores: List[OrderChannelStoreRow] = []
+    capturers: List[OrderChannelCapturerRow] = []
+    # Imports stuck before becoming an order.
+    pending_reviews: int = 0
+    oldest_pending_review_at: Optional[datetime] = None
+    pdfs_without_order: int = 0
+
+
+class OrderChannelOrder(BaseModel):
+    order_no: str
+    created_at: Optional[datetime] = None
+    corp_group: str
+    channel: str
+    captured_by: str
+    customer_account: str
+    customer_name: str
+    po_number: str = ""
+    doc_state: int = 0
+    excl: float = 0.0
+    litres: float = 0.0
 
 
 # ---------- Customer contact log (route call outcomes) ----------

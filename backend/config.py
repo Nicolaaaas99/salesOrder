@@ -30,6 +30,12 @@ SLOW_REQUEST_SECONDS     = float(os.getenv("SLOW_REQUEST_SECONDS", "2.0"))
 # lines (e.g. 50 x R12.26 excl = R613.00 vs the PO's R613.04).
 ORDER_IMPORT_TOTAL_TOLERANCE = float(os.getenv("ORDER_IMPORT_TOTAL_TOLERANCE", "1.00"))
 
+# Login sessions expire after this many hours with no request at all. An app
+# that is open and visible stays signed in (its 60 s heartbeat counts as
+# activity); a forgotten or closed session dies instead of living until the
+# backend restarts.
+SESSION_IDLE_HOURS = float(os.getenv("SESSION_IDLE_HOURS", "12"))
+
 DLL_PATH     = os.getenv("DLL_PATH")
 LICENSE_KEY  = os.getenv("LICENSE_KEY")
 LICENSE_CODE = os.getenv("LICENSE_CODE")

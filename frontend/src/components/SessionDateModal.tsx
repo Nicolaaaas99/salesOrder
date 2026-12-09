@@ -1,3 +1,4 @@
+import { DateInput } from "./DateInput";
 import { useState, type FormEvent } from "react";
 import { CalendarDays } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
@@ -38,14 +39,9 @@ export function SessionDateModal() {
 
         <label className="flex flex-col gap-1 text-xs text-gray-700">
           Session date
-          <input
-            type="date"
-            required
-            autoFocus
-            value={date}
-            onChange={(e) => setDate(e.target.value)}
-            className="w-44 border border-gray-300 rounded px-2 py-1.5 text-sm focus:border-blue-500 focus:outline-none"
-          />
+          <div className="w-44">
+            <DateInput className="input text-sm py-1.5" value={date} onChange={setDate} autoFocus />
+          </div>
         </label>
 
         <button

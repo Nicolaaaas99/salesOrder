@@ -120,6 +120,9 @@ class ItemChange:
     price: Optional[float] = None
     mode: Optional[str] = None
     change_id: Optional[int] = None
+    # One existing deal line this change is for (2026-12-07): END / SET then
+    # touch only that line (see plan_item). None = the item's deals as a whole.
+    line_id: Optional[int] = None
 
 
 @dataclass
@@ -144,11 +147,26 @@ def plan_item(existing: List[DealLine], changes: List[ItemChange]) -> PlanResult
     A SET whose dates are already covered by ONE line at the same price
     changes nothing (KEEP). END on D: lines still running after D end on D,
     lines starting after D are removed.
+    A change for ONE line (`line_id`, an edited / stopped / deleted ticked
+    deal) touches only that line: END ends or removes just it; SET replaces
+    it (a running one ends the day before the new dates, so past deliveries
+    keep their price; one not started yet is removed) and then applies as
+    usual to the other lines. Unchanged price and end date -> KEEP.
     Returns the final lines + the actions (what is written to Evolution)."""
     lines = [DealLine(**{**l.__dict__}) for l in existing]
     notes: List[dict] = []
     for ch in sorted(changes, key=lambda c: (c.eff, c.action)):
         live = [l for l in lines if not l.deleted]
+        if ch.action == "END" and ch.line_id is not None:
+            tgt = next((l for l in live if l.line_id == ch.line_id), None)
+            if tgt is None or tgt.exp <= ch.eff:
+                notes.append({"action": "NONE", "change_id": ch.change_id,
+                              "note": "This deal doesn't run after that date: nothing to end."})
+            elif tgt.eff > ch.eff:
+                tgt.deleted = True
+            else:
+                tgt.exp = ch.eff
+            continue
         if ch.action == "END":
             hit = False
             for l in live:
@@ -164,8 +182,20 @@ def plan_item(existing: List[DealLine], changes: List[ItemChange]) -> PlanResult
             continue
         assert ch.exp is not None and ch.price is not None and ch.mode
         E, X = ch.eff, ch.exp
+        if ch.line_id is not None:
+            tgt = next((l for l in live if l.line_id == ch.line_id), None)
+            if tgt is not None:
+                if tgt.eff <= E and tgt.exp == X and _same_price(tgt, ch.price, ch.mode):
+                    notes.append({"action": "KEEP", "change_id": ch.change_id, "line_id": tgt.line_id,
+                                  "note": "Nothing changed on this deal."})
+                    continue
+                if tgt.eff < E:
+                    tgt.exp = E - ONE_DAY          # running: past deliveries keep their price
+                else:
+                    tgt.deleted = True
+                live = [l for l in lines if not l.deleted]
         over = [l for l in live if l.eff <= X and l.exp >= E]
-        if len(over) == 1 and over[0].eff <= E and over[0].exp >= X and _same_price(over[0], ch.price, ch.mode):
+        if ch.line_id is None and len(over) == 1 and over[0].eff <= E and over[0].exp >= X and _same_price(over[0], ch.price, ch.mode):
             notes.append({"action": "KEEP", "change_id": ch.change_id, "line_id": over[0].line_id,
                           "note": "Already a deal at this price for these dates."})
             continue
@@ -327,11 +357,15 @@ def find_contract(db: Session, target_type: str, target_id: int) -> Optional[int
 
 
 def search_targets(db: Session, q: str) -> List[dict]:
-    """Customers + groups matching `q`, each with its contract (if any)."""
+    """Customers + groups matching `q`, each with its contract (if any).
+    Best matches first: exact code, code starts with, code contains, then
+    name contains (so "67" puts group 67 / 67S001 above names that merely
+    contain 67). LIKE wildcards in `q` are taken literally."""
     q = (q or "").strip()
     if len(q) < 1:
         return []
-    like = f"%{q}%"
+    esc = q.replace("[", "[[]").replace("%", "[%]").replace("_", "[_]")
+    params = {"exact": q, "start": f"{esc}%", "q": f"%{esc}%"}
     groups = db.execute(text("""
         SELECT TOP 30 G.IdCliClass AS id, LTRIM(RTRIM(G.Code)) AS code, G.Description AS name,
                (SELECT COUNT(*) FROM dbo.Client C WHERE C.iClassID = G.IdCliClass) AS members,
@@ -339,8 +373,13 @@ def search_targets(db: Session, q: str) -> List[dict]:
                 WHERE ISNULL(V.iARAPID, 0) = 0 AND V.iGroupID = G.IdCliClass ORDER BY V.IDVD) AS contract_id
         FROM dbo.CliClass G
         WHERE G.Code LIKE :q OR G.Description LIKE :q
-        ORDER BY G.Code
-    """), {"q": like}).mappings().all()
+        ORDER BY CASE WHEN LTRIM(RTRIM(G.Code)) = :exact THEN 0
+                      WHEN LTRIM(RTRIM(G.Code)) LIKE :start THEN 1
+                      WHEN G.Code LIKE :q THEN 2
+                      WHEN G.Description LIKE :start THEN 3
+                      ELSE 4 END,
+                 G.Code
+    """), params).mappings().all()
     customers = db.execute(text("""
         SELECT TOP 30 CL.DCLink AS id, LTRIM(RTRIM(CL.Account)) AS code, CL.Name AS name,
                LTRIM(RTRIM(G.Code)) AS group_code,
@@ -348,8 +387,13 @@ def search_targets(db: Session, q: str) -> List[dict]:
         FROM dbo.Client CL
         LEFT JOIN dbo.CliClass G ON G.IdCliClass = CL.iClassID
         WHERE CL.Account LIKE :q OR CL.Name LIKE :q
-        ORDER BY CASE WHEN CL.Account LIKE :start THEN 0 ELSE 1 END, CL.Account
-    """), {"q": like, "start": f"{q}%"}).mappings().all()
+        ORDER BY CASE WHEN LTRIM(RTRIM(CL.Account)) = :exact THEN 0
+                      WHEN LTRIM(RTRIM(CL.Account)) LIKE :start THEN 1
+                      WHEN CL.Account LIKE :q THEN 2
+                      WHEN CL.Name LIKE :start THEN 3
+                      ELSE 4 END,
+                 CL.Account
+    """), params).mappings().all()
     out = [{"target_type": "GROUP", "target_id": int(r["id"]), "code": r["code"] or "",
             "name": (r["name"] or "").strip(), "members": int(r["members"] or 0),
             "contract_id": int(r["contract_id"]) if r["contract_id"] else None} for r in groups]
@@ -455,6 +499,24 @@ def _list_prices(db: Session, list_id: Optional[int], stock_ids: Optional[List[i
     return out
 
 
+def _vat_and_pack(db: Session, stock_ids: Iterable[int]) -> Dict[int, Tuple[float, float]]:
+    """(VAT rate, pack size) per item, as the catalog reads them."""
+    sids = sorted({int(s) for s in stock_ids})
+    if not sids:
+        return {}
+    rows = db.execute(text("""
+        SELECT STK.StockLink AS sid,
+               CAST(ISNULL(NULLIF(STK.ulIIPerCrate, 0), 1) AS float) AS pack_size,
+               CAST(ISNULL(MAX(TAX.TaxRate), 0) AS float) AS tax_rate
+        FROM dbo.StkItem STK
+        LEFT JOIN dbo._etblStockDetails DET ON DET.StockID = STK.StockLink AND DET.WhseID < 1
+        LEFT JOIN dbo.TaxRate TAX ON TAX.idTaxRate = DET.TTInvID
+        WHERE STK.StockLink IN :sids
+        GROUP BY STK.StockLink, STK.ulIIPerCrate
+    """).bindparams(bindparam("sids", expanding=True)), {"sids": sids}).mappings().all()
+    return {int(r["sid"]): (float(r["tax_rate"] or 0), float(r["pack_size"] or 1)) for r in rows}
+
+
 def _price_list_name(db: Session, list_id: Optional[int]) -> Optional[str]:
     if not list_id:
         return None
@@ -467,10 +529,15 @@ def contract_detail(db: Session, contract_id: int) -> dict:
     c = _contract_row(db, contract_id)
     info = _target_info(db, c["target_type"], c["target_id"])
     lines = [_line_out(r, today) for r in _contract_lines(db, [contract_id])]
-    prices = _list_prices(db, info["price_list_id"], [l["stock_id"] for l in lines])
+    sids = [l["stock_id"] for l in lines]
+    prices = _list_prices(db, info["price_list_id"], sids)
+    vat_pack = _vat_and_pack(db, sids)
     for l in lines:
         lp = prices.get(l["stock_id"])
         l["list_incl"] = lp["incl"] if lp else None
+        l["list_excl"] = lp["excl"] if lp else None
+        # For the click-to-see incl / excl box on the contract screen (2026-12-08).
+        l["tax_rate"], l["pack_size"] = vat_pack.get(l["stock_id"], (0.0, 1.0))
     pending = db.execute(text(f"""
         SELECT B.idBatch, B.cStatus, B.cDescription
         FROM {T_BATCH} B JOIN {T_TARGET} T ON T.idBatch = B.idBatch
@@ -584,18 +651,22 @@ def batch_summaries(db: Session, status: Optional[str] = None, batch_id: Optiona
                                 FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 2, ''),
                TargetCount = (SELECT COUNT(*) FROM {T_TARGET} T WHERE T.idBatch = B.idBatch),
                Lines = (SELECT COUNT(*) FROM {T_CHANGE} C WHERE C.idBatch = B.idBatch),
-               LE.cEvent AS LastEvent, LE.cBy AS LastEventBy, LE.dtAt AS LastEventAt, LE.cNote AS LastEventNote,
+               LE.cEvent AS LastEvent,
+               RE.cBy AS ReturnedBy, RE.dtAt AS ReturnedAt, RE.cNote AS ReturnedNote,
                SE.cBy AS SubmittedBy, SE.dtAt AS SubmittedAt
         FROM {T_BATCH} B
         OUTER APPLY (SELECT TOP 1 E.cEvent, E.cBy, E.dtAt, E.cNote FROM {T_EVENT} E
                      WHERE E.idBatch = B.idBatch ORDER BY E.idEvent DESC) LE
         OUTER APPLY (SELECT TOP 1 E.cBy, E.dtAt FROM {T_EVENT} E
                      WHERE E.idBatch = B.idBatch AND E.cEvent = 'SUBMITTED' ORDER BY E.idEvent DESC) SE
+        OUTER APPLY (SELECT TOP 1 E.cBy, E.dtAt, E.cNote FROM {T_EVENT} E
+                     WHERE E.idBatch = B.idBatch AND E.cEvent = 'RETURNED' ORDER BY E.idEvent DESC) RE
         {where}
         ORDER BY CASE B.cStatus WHEN 'SUBMITTED' THEN 0 WHEN 'DRAFT' THEN 1 ELSE 2 END, B.idBatch DESC
     """), params).mappings().all()
     return [{
         "id": int(r["idBatch"]), "description": r["cDescription"] or "", "status": r["cStatus"],
+        "kind": r.get("cKind") or "NEW",
         "eff": _iso(r["dEffDate"]), "exp": _iso(r["dExpDate"]), "incl_excl": r["cInclExcl"],
         "adjust_note": r["cAdjustNote"] or "",
         "targets": r["Targets"] or "", "target_count": int(r["TargetCount"] or 0),
@@ -605,10 +676,14 @@ def batch_summaries(db: Session, status: Optional[str] = None, batch_id: Optiona
         "applied_by": r["cAppliedBy"], "applied_at": _iso(r["dtAppliedAt"]),
         "cancelled_by": r["cCancelledBy"], "cancelled_at": _iso(r["dtCancelledAt"]),
         "submitted_by": r["SubmittedBy"], "submitted_at": _iso(r["SubmittedAt"]),
-        "sent_back": r["cStatus"] == "DRAFT" and r["LastEvent"] == "RETURNED",
-        "sent_back_by": r["LastEventBy"] if r["LastEvent"] == "RETURNED" else None,
-        "sent_back_at": _iso(r["LastEventAt"]) if r["LastEvent"] == "RETURNED" else None,
-        "sent_back_note": r["LastEventNote"] if r["LastEvent"] == "RETURNED" else None,
+        # Sent back = a draft whose last step is RETURNED, or REVISED after it
+        # (the reason stays shown while the drafter works on it).
+        "sent_back": r["cStatus"] == "DRAFT" and r["LastEvent"] in ("RETURNED", "REVISED"),
+        "sent_back_by": r["ReturnedBy"] if r["LastEvent"] in ("RETURNED", "REVISED") else None,
+        "sent_back_at": _iso(r["ReturnedAt"]) if r["LastEvent"] in ("RETURNED", "REVISED") else None,
+        "sent_back_note": r["ReturnedNote"] if r["LastEvent"] in ("RETURNED", "REVISED") else None,
+        # Changed since it was sent back: it may be sent again.
+        "revised": r["cStatus"] == "DRAFT" and r["LastEvent"] == "REVISED",
     } for r in rows]
 
 
@@ -623,7 +698,7 @@ def _targets_of(db: Session, batch_id: int) -> List[dict]:
 def _changes_of(db: Session, batch_id: int) -> List[dict]:
     rows = db.execute(text(f"""
         SELECT idChange, iStockID, cStockCode, cAction, dEffDate, dExpDate, cEnteredAs, cInclExcl,
-               fEnteredPrice, fPackSize, fUnitPrice, fTaxRate, fAdjustPct
+               fEnteredPrice, fPackSize, fUnitPrice, fTaxRate, fAdjustPct, iVDLnID
         FROM {T_CHANGE} WHERE idBatch = :b ORDER BY cStockCode, dEffDate
     """), {"b": batch_id}).mappings().all()
     out = []
@@ -641,24 +716,27 @@ def _changes_of(db: Session, batch_id: int) -> List[dict]:
             "pack_size": float(r["fPackSize"]) if r["fPackSize"] is not None else None,
             "unit_price": unit, "unit_incl": incl, "unit_excl": excl, "tax_rate": rate,
             "adjust_pct": float(r["fAdjustPct"]) if r["fAdjustPct"] is not None else None,
+            "line_id": int(r["iVDLnID"]) if r["iVDLnID"] is not None else None,
         })
     return out
 
 
 def _mark_approval_changes(db: Session, batch_id: int, status: str, changes: List[dict]) -> List[dict]:
+    """Compare the load with the lines as SENT (_tb_SODealBatchSubmitted).
+    A draft sent back keeps that snapshot, so the drafter also sees what the
+    approver changed (2026-12-06, as price batches); lines the drafter
+    changes again drop out of it (save_batch)."""
     for c in changes:
         c["submitted_price"], c["submitted_exp"], c["changed_at_approval"] = None, None, False
-    if status == "DRAFT":
-        return []
     sent = db.execute(text(f"""
-        SELECT iStockID, dEffDate, cStockCode, cAction, dExpDate, fUnitPrice, cInclExcl
+        SELECT iStockID, dEffDate, iLineKey, cStockCode, cAction, dExpDate, fUnitPrice, cInclExcl
         FROM {T_SUBMITTED} WHERE idBatch = :b"""), {"b": batch_id}).mappings().all()
     if not sent:
         return []
-    by_key = {(int(r["iStockID"]), _iso(r["dEffDate"])): r for r in sent}
+    by_key = {(int(r["iStockID"]), _iso(r["dEffDate"]), int(r["iLineKey"] or 0)): r for r in sent}
     seen = set()
     for c in changes:
-        k = (c["stock_id"], c["eff"])
+        k = (c["stock_id"], c["eff"], c["line_id"] or 0)
         seen.add(k)
         r = by_key.get(k)
         if r is None:
@@ -725,17 +803,24 @@ def _write_targets(db: Session, batch_id: int, targets: List[dict]) -> None:
              "n": t["name"][:100], "o": i})
 
 
+# What a load does (2026-12-06). None = new deals (any lines). The others
+# change a contract's existing deals, and only take these line actions.
+KIND_ACTIONS = {"EDIT": {"SET"}, "PRICE": {"SET"}, "DATES": {"SET"}, "END": {"END"}, "REMOVE": {"END"}}
+
+
 def create_batch(db: Session, username: str, description: Optional[str], eff: date, exp: date,
-                 incl_excl_mode: str, targets: List[dict]) -> int:
+                 incl_excl_mode: str, targets: List[dict], kind: Optional[str] = None) -> int:
     err = validate_change_dates("SET", eff, exp, date.today())
     if err:
         raise HTTPException(400, f"Default dates: {err}.")
+    if kind is not None and kind not in KIND_ACTIONS:
+        raise HTTPException(400, f"Unknown kind {kind!r}.")
     infos = _validate_targets(db, targets)
     bid = db.execute(text(f"""
-        INSERT INTO {T_BATCH} (cDescription, dEffDate, dExpDate, cInclExcl, cStatus, cCreatedBy)
-        OUTPUT inserted.idBatch VALUES (:d, :e, :x, :ie, 'DRAFT', :u)
+        INSERT INTO {T_BATCH} (cDescription, dEffDate, dExpDate, cInclExcl, cStatus, cCreatedBy, cKind)
+        OUTPUT inserted.idBatch VALUES (:d, :e, :x, :ie, 'DRAFT', :u, :k)
     """), {"d": (description or "").strip()[:200] or None, "e": eff, "x": exp,
-           "ie": "E" if incl_excl_mode == "E" else "I", "u": username}).scalar()
+           "ie": "E" if incl_excl_mode == "E" else "I", "u": username, "k": kind}).scalar()
     _write_targets(db, int(bid), infos)
     db.commit()
     return int(bid)
@@ -759,10 +844,14 @@ def save_batch(db: Session, batch_id: int, username: str, description: Optional[
     if err:
         raise HTTPException(400, f"Default dates: {err}.")
     infos = _validate_targets(db, targets)
+    allowed = KIND_ACTIONS.get(b.get("cKind") or "")
+    if allowed and any((c.get("action") or "SET").upper() not in allowed for c in changes):
+        raise HTTPException(400, "These lines don't fit this deal (it only "
+                                 f"{'changes prices or dates' if 'SET' in allowed else 'ends deals'}).")
     if len(changes) > MAX_LINES:
         raise HTTPException(400, f"At most {MAX_LINES} lines in one load.")
     items = {i["stock_id"]: i for i in _items(db, [int(c["stock_id"]) for c in changes])}
-    rows, per_item, seen = [], {}, set()
+    rows, per_item, seen, seen_lines = [], {}, set(), set()
     for c in changes:
         sid = int(c["stock_id"])
         it = items.get(sid)
@@ -778,12 +867,20 @@ def save_batch(db: Session, batch_id: int, username: str, description: Optional[
         err = validate_change_dates(action, ce, cx, today)
         if err:
             raise HTTPException(400, f"{it['code']}: {err}.")
-        if (sid, ce) in seen:
+        # One line per item and date; a line for ONE existing deal (line_id)
+        # is keyed by that deal too, so several deals of one item can be
+        # changed in one load (2026-12-08) — but each deal only once.
+        ln = int(c["line_id"]) if c.get("line_id") is not None else None
+        if ln is not None and ln in seen_lines:
+            raise HTTPException(400, f"{it['code']}: the same deal is in the load twice.")
+        if (sid, ce, ln or 0) in seen:
             raise HTTPException(400, f"{it['code']} is in the load twice from {ce:%d/%m/%Y}.")
-        seen.add((sid, ce))
+        seen.add((sid, ce, ln or 0))
+        if ln is not None:
+            seen_lines.add(ln)
         row = {"b": batch_id, "s": sid, "code": it["code"][:20], "a": action, "e": ce, "x": cx,
                "as": None, "ie": None, "ep": None, "pack": None, "unit": None,
-               "rate": it["tax_rate"], "pct": c.get("adjust_pct")}
+               "rate": it["tax_rate"], "pct": c.get("adjust_pct"), "ln": ln, "lk": ln or 0}
         if action == "SET":
             mode = (c.get("incl_excl") or incl_excl_mode or "I").upper()
             try:
@@ -799,6 +896,18 @@ def save_batch(db: Session, batch_id: int, username: str, description: Optional[
         if overlapping_sets(chs):
             raise HTTPException(400, f"{items[sid]['code']}: two prices in the load overlap in dates.")
 
+    # Sent back (2026-12-06, as price batches): the drafter must change
+    # something before sending it again. Compare before / after this save.
+    revised = False
+    if b["cStatus"] == "DRAFT" and _last_event(db, batch_id) == "RETURNED":
+        new_print = (
+            _ymd(eff), _ymd(exp), "E" if incl_excl_mode == "E" else "I", (description or "").strip(),
+            frozenset((t["target_type"], int(t["target_id"])) for t in infos),
+            frozenset((r["s"], r["a"], _ymd(r["e"]), _ymd(r["x"]), r["as"], r["ie"],
+                       None if r["ep"] is None else round(float(r["ep"]), 5), r["lk"]) for r in rows),
+        )
+        revised = new_print != _fingerprint(db, batch_id, b)
+
     db.execute(text(f"""
         UPDATE {T_BATCH} SET cDescription = :d, dEffDate = :e, dExpDate = :x, cInclExcl = :ie,
                cAdjustNote = :an, cUpdatedBy = :u, dtUpdatedAt = SYSDATETIME()
@@ -807,15 +916,85 @@ def save_batch(db: Session, batch_id: int, username: str, description: Optional[
          "ie": "E" if incl_excl_mode == "E" else "I", "an": (adjust_note or "").strip()[:400] or None,
          "u": username, "b": batch_id})
     _write_targets(db, batch_id, infos)
+    if b["cStatus"] == "DRAFT" and _is_drafter(db, batch_id, username):
+        _drafter_updates_snapshot(db, batch_id, rows)
     db.execute(text(f"DELETE FROM {T_CHANGE} WHERE idBatch = :b"), {"b": batch_id})
     if rows:
         db.execute(text(f"""
             INSERT INTO {T_CHANGE} (idBatch, iStockID, cStockCode, cAction, dEffDate, dExpDate, cEnteredAs,
-                cInclExcl, fEnteredPrice, fPackSize, fUnitPrice, fTaxRate, fAdjustPct)
-            VALUES (:b, :s, :code, :a, :e, :x, :as, :ie, :ep, :pack, :unit, :rate, :pct)"""), rows)
+                cInclExcl, fEnteredPrice, fPackSize, fUnitPrice, fTaxRate, fAdjustPct, iVDLnID, iLineKey)
+            VALUES (:b, :s, :code, :a, :e, :x, :as, :ie, :ep, :pack, :unit, :rate, :pct, :ln, :lk)"""), rows)
     if b["cStatus"] == "SUBMITTED":
         _event(db, batch_id, "EDITED", username)
+    elif revised:
+        _event(db, batch_id, "REVISED", username)
     db.commit()
+
+
+def _ymd(v) -> Optional[str]:
+    """A date / datetime / ISO string as 'YYYY-MM-DD' (None stays None), to
+    compare a load before / after a save. (Not _d, which makes a date.)"""
+    return None if v is None else str(v)[:10]
+
+
+def _is_drafter(db: Session, batch_id: int, username: str) -> bool:
+    """The user who last sent the load for approval (or, never sent, its creator)."""
+    who = db.execute(text(f"""
+        SELECT COALESCE(
+            (SELECT TOP 1 E.cBy FROM {T_EVENT} E WHERE E.idBatch = :b AND E.cEvent = 'SUBMITTED'
+             ORDER BY E.idEvent DESC),
+            (SELECT cCreatedBy FROM {T_BATCH} WHERE idBatch = :b))"""), {"b": batch_id}).scalar()
+    return (who or "").strip().lower() == (username or "").strip().lower()
+
+
+def _drafter_updates_snapshot(db: Session, batch_id: int, rows: List[dict]) -> None:
+    """A sent-back draft keeps the lines as sent, to show the approver's
+    changes. Lines the drafter changes, adds or removes now take the
+    drafter's values there, so only the approver's changes stay marked."""
+    if not db.execute(text(f"SELECT COUNT(*) FROM {T_SUBMITTED} WHERE idBatch = :b"), {"b": batch_id}).scalar():
+        return
+
+    def sig(action, exp, unit, ie):
+        return (action, _ymd(exp), None if unit is None else round(float(unit), 5), ie or None)
+
+    before = {(int(r[0]), _ymd(r[1]), int(r[6] or 0)): sig(r[2], r[3], r[4], r[5]) for r in db.execute(text(f"""
+        SELECT iStockID, dEffDate, cAction, dExpDate, fUnitPrice, cInclExcl, iLineKey
+        FROM {T_CHANGE} WHERE idBatch = :b"""), {"b": batch_id}).all()}
+    after = {(r["s"], _ymd(r["e"]), r["lk"]): r for r in rows}
+    for k in set(before) | set(after):
+        r = after.get(k)
+        if k in before and r is not None and before[k] == sig(r["a"], r["x"], r["unit"], r["ie"]):
+            continue  # unchanged by the drafter: keep what was sent
+        db.execute(text(f"""DELETE FROM {T_SUBMITTED}
+                            WHERE idBatch = :b AND iStockID = :s AND dEffDate = :e AND iLineKey = :lk"""),
+                   {"b": batch_id, "s": k[0], "e": k[1], "lk": k[2]})
+        if r is not None:
+            db.execute(text(f"""
+                INSERT INTO {T_SUBMITTED} (idBatch, iStockID, dEffDate, iLineKey, cStockCode, cAction, dExpDate,
+                                           fUnitPrice, cInclExcl)
+                VALUES (:b, :s, :e, :lk, :c, :a, :x, :u, :ie)"""),
+                {"b": batch_id, "s": r["s"], "e": r["e"], "lk": r["lk"], "c": r["code"], "a": r["a"],
+                 "x": r["x"], "u": r["unit"], "ie": r["ie"]})
+
+
+def _last_event(db: Session, batch_id: int) -> Optional[str]:
+    return db.execute(text(f"SELECT TOP 1 cEvent FROM {T_EVENT} WHERE idBatch = :b ORDER BY idEvent DESC"),
+                      {"b": batch_id}).scalar()
+
+
+def _fingerprint(db: Session, batch_id: int, b: dict) -> tuple:
+    """What a load holds now (header, customers / groups, lines), to tell
+    whether a save changed anything."""
+    targets = frozenset((r[0], int(r[1])) for r in db.execute(text(
+        f"SELECT cTargetType, iTargetID FROM {T_TARGET} WHERE idBatch = :b"), {"b": batch_id}).all())
+    lines = frozenset(
+        (int(r[0]), r[1], _ymd(r[2]), _ymd(r[3]), r[4], r[5], None if r[6] is None else round(float(r[6]), 5),
+         int(r[7] or 0))
+        for r in db.execute(text(f"""
+            SELECT iStockID, cAction, dEffDate, dExpDate, cEnteredAs, cInclExcl, fEnteredPrice, iLineKey
+            FROM {T_CHANGE} WHERE idBatch = :b"""), {"b": batch_id}).all())
+    return (_ymd(b["dEffDate"]), _ymd(b["dExpDate"]), b["cInclExcl"] or "I", (b["cDescription"] or "").strip(),
+            targets, lines)
 
 
 def _event(db: Session, batch_id: int, event: str, username: str, note: Optional[str] = None) -> None:
@@ -842,14 +1021,16 @@ def submit_batch(db: Session, batch_id: int, username: str) -> None:
     b = _batch_row(db, batch_id)
     if b["cStatus"] != "DRAFT":
         raise HTTPException(409, f"Deal load {batch_id} is {b['cStatus'].lower()}, not a draft.")
+    if _last_event(db, batch_id) == "RETURNED":
+        raise HTTPException(409, "Nothing has changed since it was sent back. Change something first.")
     _require_lines(db, batch_id)
     _require_dates_ok(db, batch_id)
     db.execute(text(f"UPDATE {T_BATCH} SET cStatus = 'SUBMITTED' WHERE idBatch = :b AND cStatus = 'DRAFT'"),
                {"b": batch_id})
     db.execute(text(f"DELETE FROM {T_SUBMITTED} WHERE idBatch = :b"), {"b": batch_id})
     db.execute(text(f"""
-        INSERT INTO {T_SUBMITTED} (idBatch, iStockID, dEffDate, cStockCode, cAction, dExpDate, fUnitPrice, cInclExcl)
-        SELECT idBatch, iStockID, dEffDate, cStockCode, cAction, dExpDate, fUnitPrice, cInclExcl
+        INSERT INTO {T_SUBMITTED} (idBatch, iStockID, dEffDate, iLineKey, cStockCode, cAction, dExpDate, fUnitPrice, cInclExcl)
+        SELECT idBatch, iStockID, dEffDate, iLineKey, cStockCode, cAction, dExpDate, fUnitPrice, cInclExcl
         FROM {T_CHANGE} WHERE idBatch = :b"""), {"b": batch_id})
     _event(db, batch_id, "SUBMITTED", username)
     db.commit()
@@ -859,7 +1040,8 @@ def _back_to_draft(db: Session, batch_id: int, event: str, username: str, note: 
     db.execute(text(f"""
         UPDATE {T_BATCH} SET cStatus = 'DRAFT', cUpdatedBy = :u, dtUpdatedAt = SYSDATETIME()
         WHERE idBatch = :b AND cStatus = 'SUBMITTED'"""), {"u": username, "b": batch_id})
-    db.execute(text(f"DELETE FROM {T_SUBMITTED} WHERE idBatch = :b"), {"b": batch_id})
+    if event != "RETURNED":
+        db.execute(text(f"DELETE FROM {T_SUBMITTED} WHERE idBatch = :b"), {"b": batch_id})
     _event(db, batch_id, event, username, note)
     db.commit()
 
@@ -914,7 +1096,7 @@ def count_sent_back(db: Session, username: str) -> int:
         CROSS APPLY (SELECT TOP 1 E.cEvent FROM {T_EVENT} E WHERE E.idBatch = B.idBatch ORDER BY E.idEvent DESC) LE
         CROSS APPLY (SELECT TOP 1 E.cBy FROM {T_EVENT} E WHERE E.idBatch = B.idBatch AND E.cEvent = 'SUBMITTED'
                      ORDER BY E.idEvent DESC) SE
-        WHERE B.cStatus = 'DRAFT' AND LE.cEvent = 'RETURNED' AND LOWER(SE.cBy) = LOWER(:u)
+        WHERE B.cStatus = 'DRAFT' AND LE.cEvent IN ('RETURNED', 'REVISED') AND LOWER(SE.cBy) = LOWER(:u)
     """), {"u": (username or "").strip()}).scalar() or 0)
 
 
@@ -951,7 +1133,7 @@ def _plan(db: Session, batch_id: int) -> List[dict]:
             plan = plan_item(existing.get((cid, sid), []) if cid else [], [
                 ItemChange(c["action"], date.fromisoformat(c["eff"]),
                            date.fromisoformat(c["exp"]) if c["exp"] else None,
-                           c["unit_price"], c["incl_excl"], c["id"]) for c in chs])
+                           c["unit_price"], c["incl_excl"], c["id"], c["line_id"]) for c in chs])
             items.append({"stock_id": sid, "stock_code": chs[0]["stock_code"], "actions": plan.actions})
         on_hold = bool(db.execute(text("SELECT bOnHold FROM dbo._etblVDAR WHERE IDVD = :c"),
                                   {"c": cid}).scalar()) if cid else False

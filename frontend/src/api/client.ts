@@ -52,6 +52,9 @@ import type {
   OrderIntakeOrder,
   DeliveryCustomer,
   OrderIntakeDrillFilter,
+  OrderChannelSummary,
+  OrderChannelOrder,
+  OrderChannelDrillFilter,
   ParsedOrder,
   ImportPackDecision,
   ImportValidation,
@@ -152,6 +155,11 @@ export type MyBadges = {
   /** Volume discount deal loads awaiting approval / sent back to the caller. */
   deals_to_approve: number;
   deals_sent_back: number;
+  /** Everything on the Price Alerts page (all tabs); remembered on the
+   *  server, refreshed at most every 15 min (services/alert_counts.py). */
+  price_alerts: number;
+  /** A remembered count is being worked out: ask again in a few seconds. */
+  counts_pending?: boolean;
 };
 
 export const auth = {
@@ -658,6 +666,28 @@ export const api = {
           corp_group: filter.corp_group || undefined,
           dist_centre: filter.dist_centre || undefined,
           route: filter.route || undefined,
+        },
+      })
+      .then((r) => r.data),
+
+  /** Orders per corporate group per channel for orders created in
+   *  [from, to] (max 31 days). Screen open / Refresh only — never on a timer. */
+  getOrderChannels: (from: string, to: string) =>
+    http
+      .get<OrderChannelSummary>("/analytics/order-intake/channels", { params: { from, to } })
+      .then((r) => r.data),
+
+  /** The orders behind one Order Channels cell (cut from the backend's cached list). */
+  listOrderChannelOrders: (from: string, to: string, filter: OrderChannelDrillFilter) =>
+    http
+      .get<OrderChannelOrder[]>("/analytics/order-intake/channels/orders", {
+        params: {
+          from,
+          to,
+          corp_group: filter.corp_group || undefined,
+          channel: filter.channel || undefined,
+          account: filter.account || undefined,
+          captured_by: filter.captured_by || undefined,
         },
       })
       .then((r) => r.data),

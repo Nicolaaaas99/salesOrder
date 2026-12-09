@@ -797,3 +797,36 @@ button { font-family: inherit; }
   padding: 5px 10px 7px 10px;
   gap: 4px;
 }
+
+/* Row under the mouse (or holding the cursor) in long grids: a blue tint laid
+   over the row's own colour (so edited / yellow rows stay recognisable) and a
+   blue line above and below. */
+.row-hl:hover > td,
+.row-hl:focus-within > td {
+  background-image: linear-gradient(rgba(37, 99, 235, 0.09), rgba(37, 99, 235, 0.09));
+  box-shadow: inset 0 1px 0 #93c5fd, inset 0 -1px 0 #93c5fd;
+}
+/* Frozen column edge (keeps its right-hand divider while highlighted). */
+.row-hl:hover > td.row-hl-edge,
+.row-hl:focus-within > td.row-hl-edge {
+  box-shadow: inset 0 1px 0 #93c5fd, inset 0 -1px 0 #93c5fd, inset -1px 0 0 #e5e7eb;
+}
+
+/* Small round date box (deal lines' From / To): type dd/mm/yyyy or click the
+   calendar. Blue when the line has its own date. */
+.date-wrap .input.date-pill {
+  border-radius: 9999px;
+  padding: 1px 20px 1px 8px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  height: 22px;
+  background: #f8fafc;
+}
+.date-wrap .input.date-pill:hover { background: #fff; border-color: #93c5fd; }
+.date-wrap .input.date-pill-own {
+  color: #1d4ed8;
+  font-weight: 600;
+  border-color: #93c5fd;
+  background: #eff6ff;
+}
+.date-wrap .input.date-pill ~ .date-picker-btn { right: 2px; width: 18px; }

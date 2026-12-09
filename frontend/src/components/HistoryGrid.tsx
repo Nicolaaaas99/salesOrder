@@ -1,3 +1,4 @@
+import { DEAL_STYLE } from "../utils/dealStyle";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Search,
@@ -522,9 +523,9 @@ function CategoryRow({
           const priceSource = priceSources?.get(product.stockCode);
           const dealBadge =
             priceSource === "Customer Deal"
-              ? { label: "Cust Deal", cls: "bg-emerald-100 text-emerald-700" }
+              ? { label: "Cust Deal", cls: DEAL_STYLE.CUSTOMER.chip }
               : priceSource === "Group Deal"
-              ? { label: "Grp Deal", cls: "bg-sky-100 text-sky-700" }
+              ? { label: "Grp Deal", cls: DEAL_STYLE.GROUP.chip }
               : null;
 
           const drafted = draftQuantities?.get(product.stockCode) ?? 0;

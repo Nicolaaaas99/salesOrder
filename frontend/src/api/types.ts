@@ -642,6 +642,67 @@ export type OrderIntakeDrillFilter = {
   route?: string | null;
 };
 
+// ---------- Order Channels (Order Intake → Order Channels view) ----------
+/** IMPORTED = Order Import (PO PDF), TYPED_IN_APP = Sales Order Entry,
+ *  OTHER_APP = app order from an old client, EVOLUTION = typed straight
+ *  into Evolution by a person, EDI = created in Evolution by an automatic
+ *  process (no app audit row and no agent, e.g. the current Checkers EDI). */
+export type OrderChannel = "IMPORTED" | "TYPED_IN_APP" | "ORDER_ASSISTANT" | "OTHER_APP" | "EVOLUTION" | "EDI";
+
+export type OrderChannelTotals = { orders: number; excl: number; litres: number };
+
+export type OrderChannelDayRow = OrderChannelTotals & {
+  date: string;
+  corp_group: string;
+  channel: OrderChannel;
+};
+
+export type OrderChannelStoreRow = OrderChannelTotals & {
+  corp_group: string;
+  account: string;
+  name: string;
+  channel: OrderChannel;
+};
+
+export type OrderChannelCapturerRow = OrderChannelTotals & {
+  corp_group: string;
+  channel: OrderChannel;
+  captured_by: string;
+};
+
+export type OrderChannelSummary = {
+  from_date: string;
+  to_date: string;
+  importable_groups: string[];
+  days: OrderChannelDayRow[];
+  stores: OrderChannelStoreRow[];
+  capturers: OrderChannelCapturerRow[];
+  pending_reviews: number;
+  oldest_pending_review_at: string | null;
+  pdfs_without_order: number;
+};
+
+export type OrderChannelOrder = {
+  order_no: string;
+  created_at: string | null;
+  corp_group: string;
+  channel: OrderChannel;
+  captured_by: string;
+  customer_account: string;
+  customer_name: string;
+  po_number: string;
+  doc_state: number;
+  excl: number;
+  litres: number;
+};
+
+export type OrderChannelDrillFilter = {
+  corp_group?: string | null;
+  channel?: OrderChannel | null;
+  account?: string | null;
+  captured_by?: string | null;
+};
+
 // ---------------------------------------------------------------------------
 // Order Import (emailed purchase-order PDFs). Mirrors
 // backend/services/order_import/models.py + parsers.py.
@@ -1028,6 +1089,8 @@ export type PriceChange = {
   stock_code: string;
   entered_as: "U" | "P";
   entered_price: number;
+  /** Typed incl or excl VAT (2026-12-07). */
+  incl_excl: "I" | "E";
   pack_size: number;
   new_incl: number;
   new_excl: number;
@@ -1111,6 +1174,7 @@ export type PriceChangeInput = {
   stock_id: number;
   entered_as: "U" | "P";
   entered_price: number;
+  incl_excl: "I" | "E";
   adjust_pct?: number | null;
 };
 
@@ -1142,7 +1206,9 @@ export type PricingStatus = {
 export type PriceAlertLine = {
   /** "batch": differs from the batch price for its delivery date;
    *  "cancelled": took a price from a batch later cancelled / back to draft. */
-  source: "batch" | "cancelled";
+  /** batch: a price batch's price · cancelled: a cancelled batch's price ·
+   *  deal: a volume discount deal (price_list = "Customer Deal" / "Group Deal"). */
+  source: "batch" | "cancelled" | "deal";
   order_id: number;
   order_num: string;
   invoice_num: string | null;

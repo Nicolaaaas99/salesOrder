@@ -54,6 +54,8 @@ Work through these on **dev**, in order, **after** [PRICING_TEST_SCENARIOS.md](P
 | Overlaps made in Evolution | 12 |
 | Late approval | 13 |
 | Imported POs on deal prices | 14 |
+| **Editing a contract's deals:** edit price or dates, stop early, delete from contract | 15 |
+| **Price Alerts:** open and invoiced orders not at the deal price (price claims) | 16 |
 
 ---
 
@@ -71,7 +73,7 @@ Work through these on **dev**, in order, **after** [PRICING_TEST_SCENARIOS.md](P
 
 ## 2. First Deal Load: Two Customers, Unit and Pack, 15% and 0%
 
-**App:** New Deal Load:
+**App:** New Deal:
 - Description **"Deals 1"**
 - Add **SHO24D** and **BOX020**
 - From **T+3** to **T+10**, **Incl VAT**
@@ -87,7 +89,7 @@ Type:
 
 - [ ] vs List and GP fill in.
 - [ ] Click **BOX020** in "Loads into": the List and Current Deal columns switch to the Boxer list.
-- [ ] Save → **Approve & Write to Evolution…**
+- [ ] Save → **Approve**
   - [ ] Preview: both customers say **"new contract will be created"**, each with "Add …" for 120, 305 and 003.
   - [ ] Approve. The notification says **"Written to Evolution: 8 changes (2 contract new, 6 add)"**. The load shows a table of what was written.
 
@@ -126,7 +128,7 @@ Type:
 
 ## 3. Deals Typed Excl, and Rounding
 
-**App:** New Deal Load **"Deals 2"** for **SHO23D**, T+3 to T+10. Set **Excl VAT**, then type:
+**App:** New Deal **"Deals 2"** for **SHO23D**, T+3 to T+10. Set **Excl VAT**, then type:
 
 | Product | Type (excl) | Unit Price | App incl on an order |
 |---|---|---|---|
@@ -149,7 +151,7 @@ Approve.
 - [ ] **Inclusive** order for SHO23D: 020 25.30, 305 32.20.
 - [ ] **Exclusive** order: 020 excl 22.00, 305 excl 28.00, 012 18.50 with no VAT.
 
-**Rounding:** New Deal Load **"Deals 3"** for **BOX005**, T+3 to T+10, Excl VAT: 020 unit **21.73913**. Approve.
+**Rounding:** New Deal **"Deals 3"** for **BOX005**, T+3 to T+10, Excl VAT: 020 unit **21.73913**. Approve.
 - [ ] **App:** BOX005 020 on T+5 = **24.99999** (rounded down).
 - [ ] **Evolution:** an inclusive order for BOX005, 020 on T+5. **Tell me: 24.99999 or 25.00?**
 
@@ -157,7 +159,7 @@ Approve.
 
 ## 4. Customer Deal Beats Group Deal
 
-**App:** New Deal Load **"Deals 4"** for the group **BOXER GROUP (67)**, T+3 to T+10, Incl:
+**App:** New Deal **"Deals 4"** for the group **BOXER GROUP (67)**, T+3 to T+10, Incl:
 - 120 unit **13.99**
 - 012 unit **19.50**
 
@@ -181,7 +183,7 @@ Approve.
 
 SHO24D has 120 11.99 from T+3 to T+10 (scenario 2).
 
-**App:** New Deal Load **"Promo 1"** for SHO24D: 120 unit **10.99**, **T+5 to T+6**. Approve & Write…
+**App:** New Deal **"Promo 1"** for SHO24D: 120 unit **10.99**, **T+5 to T+6**. Approve
 
 The preview for 120 should say:
 - [ ] "End the existing 11.99 (T+3 – T+10) on **T+4**"
@@ -203,7 +205,7 @@ Approve.
 
 ## 6. A Long Deal over Several (Remove)
 
-**App:** New Deal Load **"Long 1"** for SHO24D: 120 unit **9.99**, **T+2 to T+12**. Approve & Write…
+**App:** New Deal **"Long 1"** for SHO24D: 120 unit **9.99**, **T+2 to T+12**. Approve
 - [ ] The preview **removes** all three 120 lines from scenario 5 and adds 9.99 from T+2 to T+12.
 - [ ] Approve.
 
@@ -239,7 +241,7 @@ SHO24D has 003 17.00 from T+3 to T+10 (scenario 2).
 
 **Setup:** Users & Roles → Access → Douglas: tick **"Volume discount contracts: draft"** only.
 
-**As Douglas:** New Deal Load for **SHO23D**, 003 unit 16.50, T+3 to T+10 → Send for Approval.
+**As Douglas:** New Deal for **SHO23D**, 003 unit 16.50, T+3 to T+10 → Send for Approval.
 - [ ] No Approve button.
 - [ ] Can't change it while it waits. Take Back to Draft works. Send it again.
 
@@ -260,14 +262,14 @@ SHO24D has 003 17.00 from T+3 to T+10 (scenario 2).
 ## 9. Ending Deals
 
 **Running deal (needs two days):**
-1. **Day 1:** New Deal Load for **SHO23D**: 120 unit 12.50, **From T (today)** to T+20. Approve.
+1. **Day 1:** New Deal for **SHO23D**: 120 unit 12.50, **From T (today)** to T+20. Approve.
    - [ ] **App:** SHO23D 120 today = 12.50.
-2. **Day 2:** open SHO23D's contract → tick the 120 line → **End Ticked Deals…** → keep **yesterday** (it stops today) → create, then approve.
+2. **Day 2:** open SHO23D's contract → tick the 120 line → **Edit 1 ticked** → **Stop early** → last day **yesterday** (it stops today) → **Create Draft**, then approve.
    - [ ] The preview says "End the existing … on [yesterday]".
    - [ ] **Evolution:** that line's expiry = yesterday (day 1).
    - [ ] **App:** SHO23D 120 today = the list price.
 
-**Future deal:** SHO23D's contract → tick 012 (T+3 to T+10) → End Ticked Deals → yesterday.
+**Future deal:** SHO23D's contract → tick 012 (T+3 to T+10) → **Edit 1 ticked** → **Delete from contract** → **Create Draft** → approve.
 - [ ] The preview says **Remove**.
 - [ ] **Evolution:** the line is gone.
 
@@ -287,7 +289,7 @@ SHO24D has 003 17.00 from T+3 to T+10 (scenario 2).
 - [ ] The contract shows Contract On Hold ticked.
 - [ ] Key an order for SHO24D with 120 on T+5. **Tell me: does Evolution charge the deal or the list price?**
 
-**App:** New Deal Load for SHO24D (any product).
+**App:** New Deal for SHO24D (any product).
 - [ ] The Approve preview warns **"ON HOLD: these deals are written but don't apply"**. Cancel instead of approving.
 
 Take the contract off hold.
@@ -297,7 +299,7 @@ Take the contract off hold.
 
 ## 11. Loading Faster
 
-**App:** New Deal Load for **SHO23D**, T+3 to T+10. It's a draft you'll delete, so it doesn't clash with SHO23D's deals.
+**App:** New Deal for **SHO23D**, T+3 to T+10. It's a draft you'll delete, so it doesn't clash with SHO23D's deals.
 
 **Paste from Excel** (Unit prices). Paste this, replacing the dates with T+4 / T+6 in dd/mm/yyyy:
 ```
@@ -333,7 +335,8 @@ Key an order for SHO23D, 020, on T+16.
 - [ ] **Which price does Evolution charge?**
 
 **App:**
-- [ ] SHO23D 020 on T+16 = the line that **started last**. Both start the same day here, so the **newest** line wins (the one added second). **Tell me if Evolution differs.**
+- [x] Evolution charges the **first** line added (20.00) (checked 2026-12-07).
+- [x] The app takes the **newest** line (21.00). Kept on purpose: the last one loaded should win. Our own deal loads never leave overlaps, so this only happens with lines added by hand in Evolution.
 
 Delete the two lines in Evolution.
 
@@ -342,7 +345,7 @@ Delete the two lines in Evolution.
 ## 13. Late Approval
 
 1. **Day 1:** draft a load for SHO23D, 012 19.00, **From T** (today). Don't approve it.
-2. **Day 2:** Approve & Write…
+2. **Day 2:** Approve
    - [ ] Refused: a deal can't start in the past.
 3. Change the From date to today → approve.
    - [ ] Works.
@@ -362,6 +365,80 @@ BOX020 has customer deals (120 11.99, 305 28.33333, 003 17.00, T+3 to T+10) and 
    - [ ] A draft **deal load** is made for BOX020 (customer deal) or **BOXER GROUP** (group deal), at the PO price, from today to the deal's end.
 5. Approve it under Deal Loads.
    - [ ] Reopen Price Alerts: the line is **Fixed**.
+
+---
+
+## 15. Editing a Contract's Deals
+
+SHO24D has customer deals from scenario 2 (003 17.00, 120 9.99, 305 28.33333 around T+3 to T+10). Open **SHO24D's contract**, tick a deal → **Edit 1 ticked**. The dropdown has three options. Each makes a **draft** that's approved like any deal.
+
+**Edit price or dates**
+1. Tick **120** → **Edit price or dates** → **Create Draft**.
+   - [ ] Chip **Edit deals**. Only 120 is shown, with its current price and its own dates. The Loads into dropdown can't add customers.
+   - [ ] The header **Incl VAT / Excl VAT** switches the line between incl and excl.
+2. Type **8.99** (leave the dates) → **Approve**.
+   - [ ] The preview replaces the 120 deal with 8.99 on the same dates.
+   - [ ] **App:** SHO24D 120 on every day of the deal = 8.99.
+3. Tick **305** → **Edit price or dates** → **Create Draft** → set To = **T+12** (leave the price) → **Approve**.
+   - [ ] **Evolution:** the 305 deal runs to T+12. **App:** SHO24D 305 on T+12 = 28.33333.
+
+**Stop early**
+1. Tick **003** → **Stop early** → Last day **T+5** → **Create Draft**.
+   - [ ] Chip **Stop early**. The price columns show **—** and the amber **End deal** label; only the last day (To) can be changed. The header has **Last day** for every line.
+2. Approve.
+   - [ ] **App:** SHO24D 003 on T+5 = 17.00, on T+6 = the list price.
+
+**Delete from contract**
+1. Tick a deal that hasn't started → **Delete from contract** → **Create Draft**.
+   - [ ] Chip **Delete from contract**, red **Remove** label, every other column **—**, nothing to change.
+2. Approve.
+   - [ ] The preview says **Remove the existing …**. **Evolution:** the line is gone.
+
+**Checks**
+- [ ] Tick an item with two deals (e.g. 003 in SHO23D) → **Edit price or dates**: the draft has a row for **each** ticked deal.
+- [ ] **Several deals of one item** (one draft line per ticked deal, 2026-12-08): SHO24D 120 has 08 Dec, 09–10 Dec, 11–20 Dec, 21 Dec – 10 Jan. Tick 09–10 and 11–20 → **Stop early** on 08 Dec → the draft shows **two 120 rows**; the approve window removes exactly those two; 08 Dec and 21 Dec – 10 Jan stay.
+- [ ] Same with **Delete from contract** and with **Edit price or dates** (type a new price on each 120 row: each deal gets its own price on its own dates).
+- [ ] Tick a deal that already ends by the last day → the window lists it as "left as it is", the others are still in the draft.
+- [ ] Only the **ticked** deal changes: SHO23D has three 003 deals (07–08, 09–18, 19 Dec). Tick the 07–08 one → **Stop early** on 07 Dec → the approve window shows **one** line (End the existing R16,89 … on 07 Dec); the 09–18 and 19 Dec deals stay.
+- [ ] **+ Add lines** (next to the search) adds new items to the contract.
+
+---
+
+## 16. Deal Mistakes in Price Alerts
+
+Price Alerts now also lists order lines **not at the deal price** for their delivery date (a deal beats the price list). They show a green **customer deal** or pink **group deal** label. Differences under half a cent are ignored (Evolution rounds 25.00 where the app has 24.99999). Orders are checked from the day the app first wrote a deal.
+
+**Open order captured before the deal**
+1. Capture an order for **SHO23D**, item **020**, delivery **T+4**, at the list price. Save it.
+2. Load a deal for SHO23D, 020 unit **24.00**, T+3 to T+10 → approve.
+3. Price Alerts → **Open orders**.
+   - [ ] The order's 020 line is listed: charged the list price, right price **24.00**, label **customer deal**.
+4. Open the order → **Update Prices** → save.
+   - [ ] Refresh Price Alerts: the line is gone.
+
+**A deal changed after the order**
+1. Capture an order for **SHO24D**, item **120**, delivery inside its deal (it takes the deal price).
+2. Change that deal's price (scenario 15, **Edit price or dates**) → approve.
+   - [ ] **Open orders** lists the line at the new deal price.
+
+**Group deal**
+1. Capture an order for **BOX005** (BOXER GROUP 67) on an item with a group deal, at the wrong price (e.g. before the group deal is approved).
+   - [ ] Listed with the pink **group deal** label.
+
+**Invoiced**
+1. Take an order from above that's still at the wrong price and process it to an invoice in Evolution.
+2. Price Alerts → **Invoiced at the wrong price** (delivered in the last 90 days).
+   - [ ] The line is listed with the deal label and the amount over / under charged.
+3. Tick it → mark **credited** (credit note number) or **closed** (reason).
+   - [ ] It drops off the list (shows again with "Show dealt with").
+
+**No false alarms** (BOX005 deals on 2026-12-08: 003 customer deal 16.995, 08–10 Dec; 305 customer deal 28.33333, 09–18 Dec; 049 group deal 33.13099, 08–18 Dec)
+- [ ] **Exact deal price:** capture an order in the app for BOX005, item **003**, delivery 09 or 10 Dec. The app prices it 16.995. Save → Price Alerts → Refresh: **not** listed.
+- [ ] **Evolution's rounding:** key an inclusive order **in Evolution** for BOX005, item **305**, delivery inside 09–18 Dec. Evolution shows **28.33** (the app's deal is 28.33333, 0.00333 apart, under half a cent): **not** listed. Same for 049 at **33.13** (0.00099 apart).
+- [ ] **The limit works:** change that 305 line to **28.34** in Evolution (0.00667 apart) → Refresh: **listed**, Expected 28.33333. Change it back afterwards.
+
+**Existing data (restored backup)**
+- [ ] The 04 Dec 2026 invoices for items **610 / 613** (group deal 3.55 running 11 Nov – 17 Jan, charged 4.11, e.g. SHO723 / 01.HOFINV839049) are **not** listed. Deal checks start on the day the app first wrote a deal (07 Dec 2026 on this database), so older invoices are left out on purpose. On the live server, they start on the day deals go live.
 
 ---
 

@@ -36,6 +36,10 @@ export type DealLine = {
   mode: InclExcl;
   warning: string | null;
   list_incl?: number | null;
+  /** Contract screen only (for the incl / excl box). */
+  list_excl?: number | null;
+  tax_rate?: number;
+  pack_size?: number;
 };
 
 export type ContractDetail = ContractSummary & {
@@ -75,8 +79,13 @@ export type DealCatalog = {
   items: DealCatalogItem[];
 };
 
+/** What a deal load does (2026-12-06): NEW = new deals; the others change a
+ *  contract's existing deals. */
+export type LoadKind = "NEW" | "EDIT" | "PRICE" | "DATES" | "END" | "REMOVE";
+
 export type LoadSummary = {
   id: number;
+  kind?: LoadKind;
   description: string;
   status: LoadStatus;
   eff: string;
@@ -100,6 +109,8 @@ export type LoadSummary = {
   sent_back_by: string | null;
   sent_back_at: string | null;
   sent_back_note: string | null;
+  /** Changed since it was sent back, so it may be sent again. */
+  revised?: boolean;
 };
 
 export type LoadChange = {
@@ -118,6 +129,8 @@ export type LoadChange = {
   unit_excl: number | null;
   tax_rate: number;
   adjust_pct: number | null;
+  /** The contract's deal line this change is for (one ticked deal); null = the item's deals. */
+  line_id?: number | null;
   submitted_price: number | null;
   submitted_exp: string | null;
   changed_at_approval: boolean;
@@ -182,6 +195,7 @@ export type LineIn = {
   incl_excl?: InclExcl | null;
   entered_price?: number | null;
   adjust_pct?: number | null;
+  line_id?: number | null;
 };
 
 export type LoadSave = {
@@ -206,7 +220,7 @@ export const dealsApi = {
   catalog: (params: { target_type?: TargetType; target_id?: number; on_date?: string; stock_ids?: number[] }) =>
     http.get<DealCatalog>("/deals/catalog", { params }).then((r) => r.data),
   loads: (status?: string) => http.get<LoadSummary[]>("/deals/loads", { params: { status } }).then((r) => r.data),
-  createLoad: (body: Omit<LoadSave, "changes" | "adjust_note">) => http.post<LoadDetail>("/deals/loads", body).then((r) => r.data),
+  createLoad: (body: Omit<LoadSave, "changes" | "adjust_note"> & { kind?: Exclude<LoadKind, "NEW"> }) => http.post<LoadDetail>("/deals/loads", body).then((r) => r.data),
   load: (id: number) => http.get<LoadDetail>(`/deals/loads/${id}`).then((r) => r.data),
   saveLoad: (id: number, body: LoadSave) => http.put<LoadDetail>(`/deals/loads/${id}`, body).then((r) => r.data),
   preview: (id: number) => http.get<LoadPreview>(`/deals/loads/${id}/preview`).then((r) => r.data),

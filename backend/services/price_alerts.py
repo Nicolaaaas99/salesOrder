@@ -23,6 +23,15 @@ Also listed: lines that took a price from a batch that was later CANCELLED or
 taken back to DRAFT (from _tb_SOPriceScheduledUse) and differ from Evolution's
 price in their warehouse, when no other batch covers them.
 
+DEALS (2026-12-06): lines where a volume discount deal covers the delivery
+date but the order isn't at the deal price (e.g. captured before the deal was
+approved, or the deal changed after). The right deal is picked as the price
+resolver does (customer deal before group deal, then the latest start, then
+the newest line). Checked from the day this app first wrote a deal, so older
+history isn't listed. Differences under half a cent are ignored: Evolution
+rounds a derived deal price half-up (25.00) where the app truncates
+(24.99999), and that isn't a wrong price.
+
 PERFORMANCE: on a supervisor's click only (no timers). The orders are
 collected first (customers on the batches' price lists, delivery date window)
 into a table variable, then one set-based join to their lines.
@@ -40,6 +49,7 @@ from services import price_lists as pl
 
 T_ALERT = "[SOAssistant].dbo._tb_SOPriceInvoiceAlert"
 T_BATCH, T_LIST, T_CHANGE, T_USE = pl.T_BATCH, pl.T_LIST, pl.T_CHANGE, pl.T_USE
+T_DEAL_LOG = "[SOAssistant].dbo._tb_SODealWriteLog"
 
 Kind = Literal["open", "invoiced"]
 DEFAULT_INVOICED_DAYS = 90
@@ -114,6 +124,54 @@ JOIN dbo.StkItem STK ON STK.StockLink = L.iStockCodeID
 LEFT JOIN dbo.WhseMst W ON W.WhseLink = L.iWarehouseID
 LEFT JOIN {T_ALERT} A ON A.iInvoiceLineID = L.idInvoiceLines
 WHERE {{qty}} > 0 {{batch_x}}{_DEAL.format(dc="O.DCLink", dd="O.DeliveryDate")}{_DIFFERS.format(ti="O.TaxInclusive", ei="X.fNewPriceIncl", ee="X.fNewPriceExcl")}
+ORDER BY O.DeliveryDate, O.OrderNum, STK.Code;
+"""
+
+
+# Half a cent: Evolution rounds derived deal prices half-up, the app truncates.
+DEAL_EPS = 0.005
+
+
+def _deal_sql() -> str:
+    """Orders whose price differs from the deal running on their delivery date."""
+    return f"""
+SET NOCOUNT ON;
+DECLARE @from DATE = (SELECT MIN(CAST(G.dtAt AS date)) FROM {T_DEAL_LOG} G
+                      WHERE G.cAction IN ('ADD', 'SPLIT', 'END', 'MOVE', 'SHORTEN', 'DELETE'));
+IF @from IS NULL SET @from = '9999-12-31';
+IF @from < :floor SET @from = :floor;
+DECLARE @orders TABLE (AutoIndex INT PRIMARY KEY, OrderNum VARCHAR(50), InvNumber VARCHAR(50),
+                       InvDate DATE, DeliveryDate DATE, TaxInclusive BIT, DCLink INT,
+                       Account VARCHAR(50), Name VARCHAR(100));
+INSERT INTO @orders
+SELECT N.AutoIndex, N.OrderNum, N.InvNumber, CAST(N.InvDate AS date), CAST(N.DeliveryDate AS date),
+       N.TaxInclusive, CL.DCLink, LTRIM(RTRIM(CL.Account)), CL.Name
+FROM dbo.InvNum N
+JOIN dbo.Client CL ON CL.DCLink = N.AccountID
+WHERE N.DocType = 4 AND {{state}} AND {{scope}}
+  AND EXISTS (SELECT 1 FROM [SOAssistant].dbo._vw_SOActiveDeals AD
+              WHERE AD.DCLink = CL.DCLink AND AD.dExpDate >= @from);
+
+SELECT 'deal' AS source, O.AutoIndex AS order_id, O.OrderNum AS order_num,
+       O.InvNumber AS invoice_num, O.InvDate AS invoice_date, O.DeliveryDate AS delivery_date,
+       O.TaxInclusive AS tax_inclusive, O.Account AS account, O.Name AS customer,
+       X.DealType AS price_list,{_LINE_COLS},
+       X.fPriceDiscIncl AS ex_incl, X.fPriceDiscExcl AS ex_excl,
+       CAST(NULL AS INT) AS change_id, CAST(NULL AS INT) AS batch_id
+FROM @orders O
+JOIN dbo._btblInvoiceLines L ON L.iInvoiceID = O.AutoIndex
+CROSS APPLY (
+    SELECT TOP 1 AD.DealType, AD.fPriceDiscIncl, AD.fPriceDiscExcl
+    FROM [SOAssistant].dbo._vw_SOActiveDeals AD
+    WHERE AD.DCLink = O.DCLink AND AD.iStockID = L.iStockCodeID
+      AND AD.dEffDate <= O.DeliveryDate AND AD.dExpDate >= O.DeliveryDate
+    ORDER BY CASE AD.DealType WHEN 'Customer Deal' THEN 1 ELSE 2 END, AD.dEffDate DESC, AD.iVDLnID DESC) X
+JOIN dbo.StkItem STK ON STK.StockLink = L.iStockCodeID
+LEFT JOIN dbo.WhseMst W ON W.WhseLink = L.iWarehouseID
+LEFT JOIN {T_ALERT} A ON A.iInvoiceLineID = L.idInvoiceLines
+WHERE {{qty}} > 0
+  AND ABS(CASE WHEN O.TaxInclusive = 1 THEN L.fUnitPriceIncl - X.fPriceDiscIncl
+               ELSE L.fUnitPriceExcl - X.fPriceDiscExcl END) >= {DEAL_EPS}
 ORDER BY O.DeliveryDate, O.OrderNum, STK.Code;
 """
 
@@ -221,6 +279,17 @@ def _row_out(r) -> dict:
     }
 
 
+PRICE_ALERT_SECTIONS = ("open", "invoiced", "warehouse", "broken", "po")
+
+
+def order_count(rows: Iterable[dict], open_only: bool = False) -> int:
+    """Orders in an alert list, counted as the page groups them
+    (PriceAlertParts.groupAlertLines: per invoice number, else order number).
+    open_only: invoices with at least one line not credited / closed."""
+    return len({r["invoice_num"] or r["order_num"] for r in rows
+                if not (open_only and r.get("status"))})
+
+
 def order_alerts(db: Session, kind: Kind, batch_id: Optional[int] = None,
                  days: int = DEFAULT_INVOICED_DAYS, order_ids: Optional[Iterable[int]] = None,
                  include_closed: bool = False) -> List[dict]:
@@ -252,6 +321,10 @@ def order_alerts(db: Session, kind: Kind, batch_id: Optional[int] = None,
     sql_b = _cancelled_sql().format(batch_c=f_c, scope=scope_c, **fmt)
     rows = list(db.execute(text(sql_a).bindparams(*bp), params).mappings().all())
     rows += db.execute(text(sql_b).bindparams(*bp), params).mappings().all()
+    if batch_id is None:
+        # Deals aren't part of a price batch: only on the full lists.
+        sql_d = _deal_sql().format(scope=scope_b, **fmt)
+        rows += db.execute(text(sql_d).bindparams(*bp), params).mappings().all()
     out = [_row_out(r) for r in rows]
     if kind == "invoiced" and not include_closed:
         out = [o for o in out if not o["status"]]

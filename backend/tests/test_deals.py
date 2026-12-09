@@ -126,6 +126,47 @@ def test_end_on_date():
     assert by_kind(res, "DELETE")[0]["line_id"] == 8
 
 
+def test_stop_early_whole_item_removes_every_later_deal():
+    """2026-12-08, SHO24D 120: every deal ticked, Stop early with last day
+    08 Dec. One whole-item END (no line number) leaves the 08 Dec deal and
+    removes the 09 Dec, 10-20 Dec and 21 Dec - 08 Jan deals."""
+    dec = lambda n: date(2026, 12, n)  # noqa: E731
+    existing = [line(dec(8), dec(8), lid=118526), line(dec(9), dec(9), lid=118525),
+                line(dec(10), dec(20), lid=118527), line(dec(21), date(2027, 1, 8), lid=118522)]
+    res = d.plan_item(existing, [d.ItemChange("END", dec(8))])
+    assert kinds(res) == ["DELETE", "DELETE", "DELETE"]
+    assert sorted(a["line_id"] for a in res.actions) == [118522, 118525, 118527]
+
+
+def _sho24d_120():
+    dec = lambda n: date(2026, 12, n)  # noqa: E731
+    return dec, [line(dec(8), dec(8), 10.5, lid=118528), line(dec(9), dec(10), 11.50532, lid=118540),
+                 line(dec(11), dec(20), 11.0, lid=118530), line(dec(21), date(2027, 1, 10), 10.99, lid=118527)]
+
+
+def test_stop_early_two_ticked_deals_of_one_item_only():
+    """2026-12-08: one line per ticked deal. SHO24D 120, 09-10 and 11-20 Dec
+    ticked, Stop early on 08 Dec: both removed; 08 Dec and 21 Dec stay."""
+    dec, existing = _sho24d_120()
+    res = d.plan_item(existing, [d.ItemChange("END", dec(8), line_id=118540, change_id=1),
+                                 d.ItemChange("END", dec(8), line_id=118530, change_id=2)])
+    assert kinds(res) == ["DELETE", "DELETE"]
+    assert sorted(a["line_id"] for a in res.actions) == [118530, 118540]
+
+
+def test_edit_two_ticked_deals_of_one_item():
+    """Two adjacent deals re-priced in one load: each replaced on its own
+    dates; the unticked ones untouched."""
+    dec, existing = _sho24d_120()
+    res = d.plan_item(existing, [
+        d.ItemChange("SET", dec(9), dec(10), 11.2, "I", 1, 118540),
+        d.ItemChange("SET", dec(11), dec(20), 10.8, "I", 2, 118530)])
+    assert kinds(res) == ["ADD", "ADD", "DELETE", "DELETE"]
+    adds = sorted((a["new_eff"], a["new_exp"], a["price"]) for a in by_kind(res, "ADD"))
+    assert adds == [(dec(9), dec(10), 11.2), (dec(11), dec(20), 10.8)]
+    assert sorted(a["line_id"] for a in by_kind(res, "DELETE")) == [118530, 118540]
+
+
 def test_end_with_nothing_running_is_noted():
     res = d.plan_item([line(day(-30), day(-1), lid=7)], [d.ItemChange("END", day(0), change_id=5)])
     assert kinds(res) == ["NONE"]
@@ -161,3 +202,46 @@ def test_overlapping_sets_detected():
 
 def test_contract_name_cut_to_evolution_length():
     assert len(d.contract_name("X" * 60)) == 40
+
+
+# -- one ticked deal (line_id), 2026-12-07 -------------------------------------
+
+def _three():
+    # 003 in SHO23D: a running deal, then two later ones
+    return [line(day(-2), day(1), lid=1), line(day(2), day(10), lid=2), line(day(11), day(11), lid=3)]
+
+
+def test_stop_one_running_deal_leaves_the_later_ones():
+    res = d.plan_item(_three(), [d.ItemChange("END", day(0), line_id=1)])
+    assert kinds(res) == ["END"]
+    assert res.actions[0]["line_id"] == 1 and res.actions[0]["new_exp"] == day(0)
+
+
+def test_delete_one_later_deal_leaves_the_others():
+    res = d.plan_item(_three(), [d.ItemChange("END", day(-1), line_id=2)])
+    assert kinds(res) == ["DELETE"]
+    assert res.actions[0]["line_id"] == 2
+
+
+def test_stop_a_deal_that_already_ends_is_noted():
+    res = d.plan_item(_three(), [d.ItemChange("END", day(1), line_id=1)])
+    assert kinds(res) == ["NONE"]
+
+
+def test_edit_price_of_one_running_deal_from_today():
+    # the running deal ends yesterday (past deliveries keep it); the new price runs to its end
+    res = d.plan_item(_three(), [d.ItemChange("SET", day(0), day(1), 8.0, "I", 100, line_id=1)])
+    assert kinds(res) == ["ADD", "END"]
+    assert by_kind(res, "END")[0]["new_exp"] == day(-1)
+    assert by_kind(res, "ADD")[0]["new_eff"] == day(0) and by_kind(res, "ADD")[0]["new_exp"] == day(1)
+
+
+def test_shorten_a_later_deal_replaces_it_and_leaves_no_old_piece():
+    res = d.plan_item(_three(), [d.ItemChange("SET", day(2), day(5), 10.0, "I", 100, line_id=2)])
+    assert kinds(res) == ["ADD", "DELETE"]
+    assert by_kind(res, "DELETE")[0]["line_id"] == 2
+
+
+def test_edit_with_nothing_changed_keeps_it():
+    res = d.plan_item(_three(), [d.ItemChange("SET", day(2), day(10), 10.0, "I", 100, line_id=2)])
+    assert kinds(res) == ["KEEP"]

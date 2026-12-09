@@ -1,3 +1,4 @@
+import { DateInput } from "./DateInput";
 import { useEffect, useState } from "react";
 import { AlertTriangle, XCircle } from "lucide-react";
 import type { ContactOutcomeModal as Outcome } from "../api/types";
@@ -132,12 +133,7 @@ export function ContactOutcomeModal({
             <label className="block text-xs text-gray-600 mb-1">
               Call back on (optional)
             </label>
-            <input
-              type="date"
-              className="w-full border border-gray-300 rounded px-2 py-1 text-sm"
-              value={followUp}
-              onChange={(e) => setFollowUp(e.target.value)}
-            />
+            <DateInput className="input w-full text-sm" value={followUp} onChange={setFollowUp} />
           </div>
         )}
 

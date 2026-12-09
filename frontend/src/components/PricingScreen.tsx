@@ -12,6 +12,7 @@ import { PriceReviewScreen } from "./PriceReviewScreen";
 import { PriceAlertsScreen, type PriceAlertsTab } from "./PriceAlertsScreen";
 import { OrderImportScreen } from "./OrderImportScreen";
 import { DealsScreen } from "./deals/DealsScreen";
+import { DealLoadEditor } from "./deals/DealLoadEditor";
 import { HubCard } from "./SalesOrderTab";
 import { useAuth } from "../context/AuthContext";
 import { backdropClose } from "../utils/backdrop";
@@ -62,6 +63,7 @@ export function PricingScreen({
   // The Price Alerts tab, kept here so Back from a batch opened there
   // (e.g. "Fix in a price batch" on Warehouse Prices) returns to it.
   const [alertsTab, setAlertsTab] = useState<PriceAlertsTab>("open");
+  const [dealLoadId, setDealLoadId] = useState<number | null>(null);
   if (section === "review" && reviewId != null) {
     return (
       <div className="h-full overflow-y-auto">
@@ -71,6 +73,16 @@ export function PricingScreen({
           onBack={() => setReviewId(null)}
         />
       </div>
+    );
+  }
+  // A deal load opened from Price Alerts ("Fix Our Price" / "in deal load
+  // #"): Back returns to the same Price Alerts tab.
+  if (dealLoadId != null && section === "alerts" && canDeals) {
+    return (
+      <DealLoadEditor
+        loadId={dealLoadId}
+        onBack={() => setDealLoadId(null)}
+      />
     );
   }
   if (openId != null && (section === "batches" || section === "alerts")) {
@@ -119,6 +131,7 @@ export function PricingScreen({
           setListKey((k) => k + 1);
           setSection("batches");
         }}
+        onOpenDealLoad={canDeals ? setDealLoadId : undefined}
       />
     );
   }
@@ -170,6 +183,7 @@ export function PricingScreen({
               icon={<Bell className="w-6 h-6" />}
               iconClass="bg-red-100 text-red-700"
               title="Price Alerts"
+              badge={badges?.price_alerts ?? 0}
               description="Wrong prices on orders, invoices and price lists."
               onClick={() => setSection("alerts")}
             />

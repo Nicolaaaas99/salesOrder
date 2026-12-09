@@ -68,11 +68,13 @@ Order matters where noted. Everything else can be done in any order.
       All Branches, but each branch's own row in `StDfTbl` stays at 2 (changing All
       Branches in Evolution only updates row 0). The SDK saves orders using the
       BRANCH row (orders save in 01.HOF), so 18.88525 was saved as 18.89
-      (12 units: R226.68 instead of R226.62). Fixed on dev with (ready to run in `create_views.sql`, block
-      "Pricing module — branch selling-price decimals"):
+      (12 units: R226.68 instead of R226.62). **`create_views.sql` now does this itself**
+      (block "Pricing module — selling-price decimals = 5 in EVERY branch"): every
+      `StDfTbl` row not on 5 is set to 5, Global included (a fresh copy of the live
+      data on 2026-12-04 had Global below 5 too). It prints how many rows it changed;
+      re-running changes nothing. Check after:
       ```sql
-      SELECT StDfTbl_iBranchID, Decimals FROM BA_00_LPD_CON.dbo.StDfTbl;   -- check first
-      UPDATE BA_00_LPD_CON.dbo.StDfTbl SET Decimals = 5 WHERE StDfTbl_iBranchID > 0;
+      SELECT StDfTbl_iBranchID, Decimals FROM BA_00_LPD_CON.dbo.StDfTbl;   -- all 5
       ```
       Then `scripts/test_inclusive_order.py --yes --customer BOX07D --whse 01.HOF_MAK
       --qty 12 --item 003=18.88525 --item 002=33.33333` gave PASS (R226.62 / R400.00).

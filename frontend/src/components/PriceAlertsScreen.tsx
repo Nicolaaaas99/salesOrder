@@ -6,6 +6,7 @@ import type { PriceAlertLine, WarehouseFixChoice, WarehousePriceDiff } from "../
 import { extractErrorMsg, fmtNumber } from "../utils/format";
 import { fmtPrice } from "../utils/price";
 import { backdropClose } from "../utils/backdrop";
+import { notifyReviewsChanged } from "../utils/usePendingReviewCount";
 import { OrderSummaryModal } from "./OrderSummaryModal";
 import { confirmDialog } from "./ConfirmDialog";
 import { BrokenRowsTab, PoDifferencesTab } from "./PriceReviewScreen";
@@ -43,12 +44,15 @@ export function PriceAlertsScreen({
   onOpenOrder,
   onOpenBatch,
   onOpenBatches,
+  onOpenDealLoad,
   tab: tabProp,
   onTabChange,
 }: {
   onBack: () => void;
   onOpenOrder?: (orderNo: string) => void;
   onOpenBatch: (batchId: number) => void;
+  /** Open a deal load (e.g. the one "Fix Our Price" just drafted). */
+  onOpenDealLoad?: (loadId: number) => void;
   /** Go to Price Batches (several draft batches were just created). */
   onOpenBatches?: () => void;
   /** The tab to show; kept by the parent so Back from a batch opened here
@@ -133,6 +137,17 @@ export function PriceAlertsScreen({
 
   const openOrders = open ? groupAlertLines(open).length : null;
   const invoices = invoiced ? groupAlertLines(invoiced.filter((l) => !l.status)).length : null;
+
+  // The server remembers each list's count as it loads (services/
+  // alert_counts.py); re-read the badges once the loads settle so the
+  // Price Alerts card and the Pricing tab show the new total at once.
+  // One cheap /me/badges read, not a query per list.
+  const whseCount = whse?.length ?? null;
+  useEffect(() => {
+    if (openOrders == null && invoices == null && whseCount == null && brokenCount == null && poCount == null) return;
+    const t = window.setTimeout(notifyReviewsChanged, 800);
+    return () => window.clearTimeout(t);
+  }, [openOrders, invoices, whseCount, brokenCount, poCount]);
   const count = (n: number | null) => (n == null ? "…" : String(n));
 
   return (
@@ -159,7 +174,7 @@ export function PriceAlertsScreen({
           Invoiced <Count n={count(invoices)} warn={!!invoices} />
         </TabButton>
         <TabButton active={tab === "warehouse"} onClick={() => setTab("warehouse")}>
-          Warehouse Prices <Count n={count(whse?.length ?? null)} warn={!!whse?.length} />
+          Warehouse Prices <Count n={count(whseCount)} warn={!!whseCount} />
         </TabButton>
         <TabButton active={tab === "broken"} onClick={() => setTab("broken")}>
           Broken Price-List Rows <Count n={count(brokenCount)} warn={!!brokenCount} />
@@ -230,7 +245,12 @@ export function PriceAlertsScreen({
         <BrokenRowsTab onCount={setBrokenCount} />
       </div>
       <div className={tab === "po" ? "contents" : "hidden"}>
-        <PoDifferencesTab onCount={setPoCount} onOpenBatch={onOpenBatch} onOpenBatches={onOpenBatches} />
+        <PoDifferencesTab
+          onCount={setPoCount}
+          onOpenBatch={onOpenBatch}
+          onOpenBatches={onOpenBatches}
+          onOpenDealLoad={onOpenDealLoad}
+        />
       </div>
 
       {viewing && (
@@ -331,7 +351,9 @@ function OpenOrdersTab({
     <>
       <div className="flex items-center gap-3 text-xs text-gray-600">
         <DiffFilterButtons value={filter} onChange={setFilter} />
-        <span>Unprocessed orders not on the right price for their delivery date. Fix them in the order.</span>
+        <span>
+          Unprocessed orders not on the right price for their delivery date (price batch or deal). Fix them in the order.
+        </span>
       </div>
       <div className="border border-gray-200 rounded overflow-auto">
         {orders.length === 0 ? (
@@ -342,7 +364,7 @@ function OpenOrdersTab({
             expanded={expanded}
             onToggleExpand={(k) => setExpanded((p) => toggle(p, k))}
             onView={onView}
-            compareLabel="Right price (Incl)"
+            compareLabel="Expected (Incl)"
             alert
           />
         )}
@@ -433,13 +455,13 @@ function InvoicedTab({
             expanded={expanded}
             onToggleExpand={(k) => setExpanded((p) => toggle(p, k))}
             onView={onView}
-            compareLabel="Right price (Incl)"
+            compareLabel="Expected (Incl)"
             alert
             showInvoice
             renderLines={(o) => (
               <AlertLinesTable
                 lines={o.lines}
-                compareLabel="Right price (Incl)"
+                compareLabel="Expected (Incl)"
                 alert
                 selectable={(l) => !l.status}
                 selected={selected}

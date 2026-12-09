@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, ArrowLeft, Pencil, Plus, RefreshCw, X } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ChevronDown, History, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import {
   dealsApi,
   type ContractDetail,
   type ContractSummary,
   type DealLine,
+  type LineIn,
   type InclExcl,
   type LoadSummary,
   type TargetHit,
@@ -19,8 +20,11 @@ import { CountBadge } from "../CountBadge";
 import { DateInput } from "../DateInput";
 import { StatusPill, fmtWhen } from "../PricingScreen";
 import { Toast } from "../Toast";
+import { confirmDialog } from "../ConfirmDialog";
+import { notifyBatchesChanged } from "../../utils/usePendingReviewCount";
 import { DealLoadEditor } from "./DealLoadEditor";
-import { TargetKind, TargetSearch, WriteLogTable, dayBefore, modeLabel, shortDate, toIso } from "./DealParts";
+import { VatHover, bothVat } from "../VatHover";
+import { OnHoldToggle, TargetKind, TargetSearch, WriteLogTable, dayBefore, modeLabel, shortDate } from "./DealParts";
 
 /**
  * Pricing → Volume Discount Contracts.
@@ -46,7 +50,7 @@ export function DealsScreen({
   const [loadId, setLoadId] = useState<number | null>(null);
   // Where the load editor's Back goes.
   const [loadFrom, setLoadFrom] = useState<"list" | "contract">("list");
-  const [newLoad, setNewLoad] = useState<{ targets: TargetHit[]; endLines?: DealLine[] } | null>(null);
+  const [newLoad, setNewLoad] = useState<{ targets: TargetHit[]; endLines?: DealLine[]; changeLines?: DealLine[] } | null>(null);
   const [newContract, setNewContract] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [listKey, setListKey] = useState(0);
@@ -64,7 +68,8 @@ export function DealsScreen({
     );
   }
 
-  const startLoad = (targets: TargetHit[], endLines?: DealLine[]) => setNewLoad({ targets, endLines });
+  const startLoad = (targets: TargetHit[], endLines?: DealLine[], changeLines?: DealLine[]) =>
+    setNewLoad({ targets, endLines, changeLines });
 
   return (
     <div className="screen h-full overflow-y-auto">
@@ -96,7 +101,7 @@ export function DealsScreen({
                 </button>
               )}
               <button className="btn btn-primary" onClick={() => startLoad([])}>
-                <Plus className="w-4 h-4" /> New Deal Load
+                <Plus className="w-4 h-4" /> New Deal
               </button>
             </div>
           </div>
@@ -126,6 +131,7 @@ export function DealsScreen({
         <NewLoadModal
           initialTargets={newLoad.targets}
           endLines={newLoad.endLines}
+          changeLines={newLoad.changeLines}
           onClose={() => setNewLoad(null)}
           onCreated={(id) => {
             setNewLoad(null);
@@ -281,7 +287,7 @@ function ContractView({
   canApprove: boolean;
   onBack: () => void;
   onOpenLoad: (id: number) => void;
-  onNewLoad: (targets: TargetHit[], endLines?: DealLine[]) => void;
+  onNewLoad: (targets: TargetHit[], endLines?: DealLine[], changeLines?: DealLine[]) => void;
 }) {
   const [c, setC] = useState<ContractDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -289,6 +295,7 @@ function ContractView({
   const [q, setQ] = useState("");
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [editing, setEditing] = useState(false);
+  const [editLines, setEditLines] = useState(false);
   const [log, setLog] = useState<WriteLogRow[] | null>(null);
   const load = useCallback(() => {
     dealsApi
@@ -342,24 +349,20 @@ function ContractView({
             <TargetKind type={c.target_type} /> {c.target_code} — {c.target_name}
           </h1>
         </div>
-        <div className="flex gap-2">
-          <button
-            className="btn btn-secondary"
-            disabled={picked.size === 0}
-            onClick={() => onNewLoad([target], c.deal_lines.filter((l) => picked.has(l.line_id)))}
-            title="A deal load that ends the ticked items' deals (approved like any load)"
-          >
-            End Ticked Deals…
-          </button>
-          <button className="btn btn-primary" onClick={() => onNewLoad([target])}>
-            <Plus className="w-4 h-4" /> Load Deals
-          </button>
-        </div>
       </div>
 
-      <div className="flex flex-wrap items-start gap-x-6 gap-y-1 text-xs text-gray-700 rounded border border-gray-200 bg-white px-3 py-2">
-        <div>
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-1 text-xs text-gray-700 rounded border border-gray-200 bg-white px-3 py-1.5">
+        <div className="inline-flex items-center gap-1">
           Contract <b>#{c.id}</b>: <b>{c.name || "(no name)"}</b>
+          {canApprove && (
+            <button
+              className="rounded p-0.5 text-gray-400 hover:bg-gray-100 hover:text-blue-700"
+              onClick={() => setEditing(true)}
+              title="Edit the contract's name, description and on hold"
+            >
+              <Pencil className="w-3.5 h-3.5" />
+            </button>
+          )}
           {c.on_hold && (
             <span className="ml-1 rounded bg-red-100 px-1 text-[10px] font-semibold text-red-700">
               ON HOLD — no deal on this contract applies
@@ -368,20 +371,18 @@ function ContractView({
         </div>
         <div>Price list: {c.price_list ?? "—"}</div>
         {c.description && <div className="text-gray-600">{c.description}</div>}
-        {canApprove && (
-          <button className="text-blue-700 hover:underline inline-flex items-center gap-1" onClick={() => setEditing(true)}>
-            <Pencil className="w-3 h-3" /> Edit name / on hold / description
-          </button>
-        )}
         <button
-          className="text-blue-700 hover:underline"
+          className="ml-auto inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-blue-700 hover:bg-blue-50"
           onClick={() => (log ? setLog(null) : dealsApi.contractLog(c.id).then(setLog).catch(() => setLog([])))}
+          title={log ? "Hide the change log" : "Show what this app has written to Evolution for this contract"}
+          aria-expanded={!!log}
         >
-          {log ? "Hide changes made from this app" : "Changes made from this app"}
+          <History className="w-3.5 h-3.5" /> Change Log
+          <ChevronDown className={`w-3.5 h-3.5 transition-transform ${log ? "rotate-180" : ""}`} />
         </button>
       </div>
       {c.pending_loads.length > 0 && (
-        <div className="text-xs rounded border border-amber-300 bg-amber-50 px-3 py-1.5 text-amber-900">
+        <div className="self-start w-fit text-xs rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-amber-900">
           Not in Evolution yet:{" "}
           {c.pending_loads.map((p, i) => (
             <span key={p.id}>
@@ -395,12 +396,28 @@ function ContractView({
         </div>
       )}
       {log && (
-        <div className="border border-gray-200 rounded max-h-64 overflow-auto">
-          <WriteLogTable rows={log} />
+        <div className="border border-gray-200 rounded bg-white">
+          <div className="flex items-center gap-2 border-b border-gray-200 bg-gray-50 px-3 py-1 text-xs">
+            <b>Change Log</b>
+            <span className="text-gray-500">changes this app wrote to Evolution for this contract</span>
+          </div>
+          <div className="max-h-64 overflow-auto">
+            <WriteLogTable
+              rows={log}
+              empty="Nothing yet. Approved deal loads and edits to this contract made in this app are listed here."
+            />
+          </div>
         </div>
       )}
 
       <div className="flex flex-wrap items-center gap-2 text-xs">
+        <button
+          className="btn btn-secondary py-0.5 px-2 text-xs"
+          onClick={() => onNewLoad([target])}
+          title="Add lines (items with a deal price) to this contract: a draft, approved like any deal"
+        >
+          <Plus className="w-3.5 h-3.5" /> Add lines
+        </button>
         <input className="input" style={{ width: 220 }} placeholder="Search code / description…" value={q} onChange={(e) => setQ(e.target.value)} />
         {(["current", "expired", "all"] as LineFilter[]).map((f) => (
           <button
@@ -411,7 +428,16 @@ function ContractView({
             {f === "current" ? `Active & Future (${counts.current})` : f === "expired" ? `Expired (${counts.expired})` : "All"}
           </button>
         ))}
-        <span className="ml-auto text-gray-500">{picked.size} ticked</span>
+        {picked.size > 0 ? (
+          <button
+            className="ml-auto inline-flex items-center gap-1 rounded border border-blue-400 bg-blue-50 px-2 py-0.5 text-blue-800 hover:bg-blue-100"
+            onClick={() => setEditLines(true)}
+          >
+            <Pencil className="w-3 h-3" /> Edit {picked.size} ticked
+          </button>
+        ) : (
+          <span className="ml-auto text-gray-400">Tick deals to change, end or remove them</span>
+        )}
       </div>
       <div className="border border-gray-200 rounded overflow-auto">
         <table className="w-full text-xs border-collapse">
@@ -447,7 +473,7 @@ function ContractView({
                 const incl = l.price != null ? (l.mode === "E" ? null : l.price) : null;
                 const vs = incl != null && l.list_incl ? ((incl - l.list_incl) / l.list_incl) * 100 : null;
                 return (
-                  <tr key={l.line_id} className={`border-b border-gray-100 ${l.status === "EXPIRED" ? "text-gray-400" : ""}`}>
+                  <tr key={l.line_id} className={`row-hl border-b border-gray-100 ${l.status === "EXPIRED" ? "text-gray-400" : ""}`}>
                     <td className="px-2 py-1">
                       {l.status !== "EXPIRED" && (
                         <input
@@ -468,14 +494,25 @@ function ContractView({
                     <td className="px-2 py-1 whitespace-nowrap">{shortDate(l.eff)}</td>
                     <td className="px-2 py-1 whitespace-nowrap">{shortDate(l.exp)}</td>
                     <td className="px-2 py-1 text-right font-mono whitespace-nowrap">
-                      {l.price != null ? fmtPrice(l.price) : "—"} <span className="text-gray-400">{modeLabel(l.mode)}</span>
+                      {l.price != null ? (
+                        <VatHover label="Deal price" {...bothVat(l.price, l.mode, l.tax_rate ?? 0)} packSize={l.pack_size ?? 1}>
+                          {fmtPrice(l.price)}
+                        </VatHover>
+                      ) : "—"}{" "}
+                      <span className="text-gray-400">{modeLabel(l.mode)}</span>
                       {l.warning && (
                         <span title={l.warning}>
                           <AlertTriangle className="inline w-3 h-3 ml-1 text-amber-600" />
                         </span>
                       )}
                     </td>
-                    <td className="px-2 py-1 text-right font-mono">{l.list_incl != null ? fmtPrice(l.list_incl) : "—"}</td>
+                    <td className="px-2 py-1 text-right font-mono">
+                      {l.list_incl != null ? (
+                        <VatHover label="Price list (as in Evolution)" incl={l.list_incl} excl={l.list_excl} packSize={l.pack_size ?? 1}>
+                          {fmtPrice(l.list_incl)}
+                        </VatHover>
+                      ) : "—"}
+                    </td>
                     <td className="px-2 py-1 text-right">{vs != null ? `${vs > 0 ? "+" : ""}${vs.toFixed(1)}%` : ""}</td>
                     <td className="px-2 py-1">
                       <LineStatus status={l.status} />
@@ -488,6 +525,17 @@ function ContractView({
           </tbody>
         </table>
       </div>
+      {editLines && (
+        <EditDealsModal
+          target={target}
+          lines={c.deal_lines.filter((l) => picked.has(l.line_id))}
+          onClose={() => setEditLines(false)}
+          onCreated={(id) => {
+            setEditLines(false);
+            onOpenLoad(id);
+          }}
+        />
+      )}
       {editing && (
         <EditContractModal
           contract={c}
@@ -528,21 +576,26 @@ function EditContractModal({
   const [error, setError] = useState<string | null>(null);
   return (
     <div className="modal-backdrop" {...backdropClose(onClose)}>
-      <div className="modal" style={{ minWidth: 460 }} onClick={(e) => e.stopPropagation()}>
+      <div className="modal" style={{ textAlign: "left", width: 460 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2 className="modal-title">Edit Contract #{contract.id}</h2>
         </div>
-        <p className="text-xs text-gray-600">Saved to Evolution straight away (logged).</p>
-        <label className="block text-xs font-semibold mt-2">Contract Name</label>
-        <input className="input" maxLength={40} value={name} onChange={(e) => setName(e.target.value)} />
-        <label className="inline-flex items-center gap-1.5 text-sm mt-2">
-          <input type="checkbox" checked={onHold} onChange={(e) => setOnHold(e.target.checked)} />
-          Contract on hold <span className="text-xs text-gray-500">(none of its deals apply while on hold)</span>
-        </label>
-        <label className="block text-xs font-semibold mt-2">Description</label>
-        <textarea className="input" rows={3} value={descr} onChange={(e) => setDescr(e.target.value)} />
+        <p className="text-xs text-gray-500 -mt-1">
+          {contract.target_code} — {contract.target_name}. Saved to Evolution straight away (shown in the Change Log).
+        </p>
+        <div className="space-y-3 mt-3">
+          <div>
+            <label className="block text-xs font-semibold mb-1">Contract Name</label>
+            <input className="input" maxLength={40} value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold mb-1">Description</label>
+            <textarea className="input" rows={3} value={descr} onChange={(e) => setDescr(e.target.value)} />
+          </div>
+          <OnHoldToggle value={onHold} onChange={setOnHold} />
+        </div>
         {error && <div className="text-sm text-red-700 mt-2">{error}</div>}
-        <div className="flex justify-end gap-2 mt-3">
+        <div className="flex justify-end gap-2 mt-4">
           <button className="btn btn-secondary" onClick={onClose} disabled={busy}>
             Cancel
           </button>
@@ -585,48 +638,56 @@ function NewContractModal({
   const [error, setError] = useState<string | null>(null);
   return (
     <div className="modal-backdrop" {...backdropClose(onClose)}>
-      <div className="modal" style={{ minWidth: 480 }} onClick={(e) => e.stopPropagation()}>
+      <div className="modal" style={{ textAlign: "left", width: 500 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2 className="modal-title">New Contract</h2>
         </div>
-        <p className="text-xs text-gray-600">
-          One contract per customer or customer group, as in Evolution. You don't need this to load deals: a deal load
-          creates the contract when it's approved.
+        <p className="text-xs text-gray-500 -mt-1">
+          One contract per customer or group, as in Evolution. Not needed to load deals: approving a deal creates the
+          contract.
         </p>
-        <label className="block text-xs font-semibold mt-2">Customer or Group</label>
-        {target ? (
-          <div className="flex items-center gap-2 text-sm">
-            <TargetKind type={target.target_type} /> <span className="font-mono">{target.code}</span> {target.name}
-            <button className="text-gray-500" onClick={() => setTarget(null)} title="Change">
-              <X className="w-3.5 h-3.5" />
-            </button>
+        <div className="space-y-3 mt-3">
+          <div>
+            <label className="block text-xs font-semibold mb-1">Customer or Group</label>
+            {target ? (
+              <div className="flex items-center gap-2 text-sm rounded border border-gray-300 bg-gray-50 px-2 py-1">
+                <TargetKind type={target.target_type} /> <span className="font-mono">{target.code}</span>
+                <span className="truncate flex-1">{target.name}</span>
+                <button className="text-gray-500 hover:text-gray-800" onClick={() => setTarget(null)} title="Choose another">
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : (
+              <TargetSearch
+                width="100%"
+                autoFocus
+                onPick={(t) => {
+                  setTarget(t);
+                  setName(t.name.slice(0, 40));
+                }}
+              />
+            )}
+            {target?.contract_id && (
+              <div className="text-xs text-amber-800 mt-1">
+                {target.code} already has contract #{target.contract_id}.{" "}
+                <button className="underline" onClick={() => onOpenExisting(target.contract_id!)}>
+                  Open it
+                </button>
+              </div>
+            )}
           </div>
-        ) : (
-          <TargetSearch
-            width={420}
-            onPick={(t) => {
-              setTarget(t);
-              setName(t.name.slice(0, 40));
-            }}
-          />
-        )}
-        {target?.contract_id && (
-          <div className="text-xs text-amber-800 mt-1">
-            {target.code} already has contract #{target.contract_id}.{" "}
-            <button className="underline" onClick={() => onOpenExisting(target.contract_id!)}>
-              Open it
-            </button>
+          <div>
+            <label className="block text-xs font-semibold mb-1">Contract Name</label>
+            <input className="input" maxLength={40} value={name} onChange={(e) => setName(e.target.value)} />
           </div>
-        )}
-        <label className="block text-xs font-semibold mt-2">Contract Name</label>
-        <input className="input" maxLength={40} value={name} onChange={(e) => setName(e.target.value)} />
-        <label className="inline-flex items-center gap-1.5 text-sm mt-2">
-          <input type="checkbox" checked={onHold} onChange={(e) => setOnHold(e.target.checked)} /> Contract on hold
-        </label>
-        <label className="block text-xs font-semibold mt-2">Description</label>
-        <textarea className="input" rows={2} value={descr} onChange={(e) => setDescr(e.target.value)} />
+          <div>
+            <label className="block text-xs font-semibold mb-1">Description</label>
+            <textarea className="input" rows={2} value={descr} onChange={(e) => setDescr(e.target.value)} />
+          </div>
+          <OnHoldToggle value={onHold} onChange={setOnHold} />
+        </div>
         {error && <div className="text-sm text-red-700 mt-2">{error}</div>}
-        <div className="flex justify-end gap-2 mt-3">
+        <div className="flex justify-end gap-2 mt-4">
           <button className="btn btn-secondary" onClick={onClose} disabled={busy}>
             Cancel
           </button>
@@ -661,6 +722,178 @@ function NewContractModal({
   );
 }
 
+// -- Edit ticked deals ----------------------------------------------------------------
+
+type EditKind = "EDIT" | "END" | "REMOVE";
+
+const EDIT_OPTIONS: { kind: EditKind; title: string; text: string }[] = [
+  {
+    kind: "EDIT",
+    title: "Edit price or dates",
+    text: "Change the price, the dates or both. A deal already running changes from today.",
+  },
+  { kind: "END", title: "Stop early", text: "The deals stop after the last day below." },
+  { kind: "REMOVE", title: "Delete from contract", text: "A running deal stops today. A deal still to start is deleted." },
+];
+
+/** Change a contract's ticked deals: pick what to do, and a draft deal load is
+ *  created with just those lines, set up for that change (approved like any
+ *  deal, every change logged). */
+function EditDealsModal({
+  target,
+  lines,
+  onClose,
+  onCreated,
+}: {
+  target: TargetHit;
+  lines: DealLine[];
+  onClose: () => void;
+  onCreated: (loadId: number) => void;
+}) {
+  const [kind, setKind] = useState<EditKind>("EDIT");
+  const [lastDay, setLastDay] = useState(today());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // One draft line per ticked deal (2026-12-08): each carries its Evolution
+  // line number, so exactly the ticked deals change and nothing else — also
+  // several deals of the same item. A ticked deal this change can't touch
+  // (already over, or already ending by the last day) is listed, not changed.
+  const start = today();
+  const touchable = (l: DealLine) =>
+    kind === "EDIT" ? l.price != null && l.exp >= start : kind === "END" ? l.exp > lastDay : l.exp >= start;
+  const sorted = [...lines].sort((a, b) => a.stock_code.localeCompare(b.stock_code) || a.eff.localeCompare(b.eff));
+  const sets = sorted.filter(touchable);
+  const skipped = sorted.filter((l) => !touchable(l));
+  const items = [...new Set(lines.map((l) => l.stock_id))];
+  const usable = sets.length;
+
+  async function create() {
+    setBusy(true);
+    setError(null);
+    try {
+      const t0 = today();
+      const max = (a: string, b: string) => (a > b ? a : b);
+      const changes: LineIn[] =
+        kind === "EDIT"
+          ? sets.map((l) => ({
+              stock_id: l.stock_id,
+              action: "SET",
+              eff: max(l.eff, start),
+              exp: l.exp,
+              entered_as: "U",
+              incl_excl: l.mode === "E" ? "E" : "I",
+              entered_price: l.price!,
+              line_id: l.line_id,
+            }))
+          : sets.map((l) => ({
+              stock_id: l.stock_id,
+              action: "END",
+              eff: kind === "END" ? lastDay : dayBefore(t0),
+              line_id: l.line_id,
+            }));
+      const eff = t0;
+      const exp = sets.reduce((m, l) => max(m, l.exp), eff);
+      const body = {
+        description: `${EDIT_OPTIONS.find((o) => o.kind === kind)!.title}: ${target.code}`,
+        eff,
+        exp,
+        // The header Incl / Excl starts as the ticked deals are (all excl = Excl).
+        incl_excl: (sets.length && sets.every((l) => l.mode === "E") ? "E" : "I") as InclExcl,
+        targets: [{ target_type: target.target_type, target_id: target.target_id }],
+      };
+      const d = await dealsApi.createLoad({ ...body, kind });
+      await dealsApi.saveLoad(d.id, { ...body, changes });
+      onCreated(d.id);
+    } catch (e) {
+      setError(extractErrorMsg(e, "Could not create the draft"));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" {...backdropClose(onClose)}>
+      <div className="modal" style={{ textAlign: "left", width: 560 }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <h2 className="modal-title">
+            Edit {items.length} Ticked Item{items.length === 1 ? "" : "s"}
+          </h2>
+        </div>
+        <div className="max-h-32 overflow-auto rounded border border-gray-200 text-xs">
+          <table className="w-full">
+            <tbody>
+              {lines.map((l) => (
+                <tr key={l.line_id} className="border-b border-gray-100 last:border-b-0">
+                  <td className="px-2 py-0.5 font-mono">{l.stock_code}</td>
+                  <td className="px-2 py-0.5 truncate max-w-[200px]">{l.description}</td>
+                  <td className="px-2 py-0.5 text-right font-mono">{l.price != null ? fmtPrice(l.price) : "—"}</td>
+                  <td className="px-2 py-0.5 text-gray-500">{modeLabel(l.mode)}</td>
+                  <td className="px-2 py-0.5 whitespace-nowrap text-gray-600">
+                    {shortDate(l.eff)} – {shortDate(l.exp)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        <label className="mt-3 block text-xs font-semibold text-gray-700">What do you want to do?</label>
+        <select className="input mt-1" style={{ width: 240 }} value={kind} onChange={(e) => setKind(e.target.value as EditKind)}>
+          {EDIT_OPTIONS.map((o) => (
+            <option key={o.kind} value={o.kind}>
+              {o.title}
+            </option>
+          ))}
+        </select>
+        <p className="mt-1 text-xs text-gray-600">{EDIT_OPTIONS.find((o) => o.kind === kind)!.text}</p>
+
+        {kind === "END" && (
+          <div className="mt-3 flex items-center gap-2 text-sm">
+            <span>Last day they apply</span>
+            <div style={{ width: 140 }}>
+              <DateInput value={lastDay} onChange={setLastDay} />
+            </div>
+          </div>
+        )}
+        {skipped.length > 0 && usable > 0 && (
+          <div className="mt-2 rounded border border-gray-200 bg-gray-50 px-2 py-1 text-xs text-gray-700">
+            <div className="font-semibold">
+              {skipped.length === 1 ? "1 ticked deal is" : `${skipped.length} ticked deals are`} left as{" "}
+              {skipped.length === 1 ? "it is" : "they are"}:{" "}
+              {kind === "END" ? "already ending by the last day." : "already over."}
+            </div>
+            <ul className="mt-0.5">
+              {skipped.map((l) => (
+                <li key={l.line_id}>
+                  <span className="font-mono">{l.stock_code}</span> {l.price != null ? fmtPrice(l.price) : "—"}{" "}
+                  {modeLabel(l.mode)} ({shortDate(l.eff)} – {shortDate(l.exp)})
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {usable === 0 && (
+          <p className="mt-2 text-xs text-red-700">
+            {kind === "END" ? "None of the ticked deals run after that day." : "None of the ticked deals are still running."}
+          </p>
+        )}
+        <p className="mt-2 text-[11px] text-gray-500">
+          Creates a draft with just these deals, approved as usual. Use + Add lines for other items.
+        </p>
+        {error && <div className="mt-2 text-sm text-red-700">{error}</div>}
+        <div className="mt-3 flex justify-end gap-2">
+          <button className="btn btn-secondary" onClick={onClose} disabled={busy}>
+            Cancel
+          </button>
+          <button className="btn btn-primary" onClick={create} disabled={busy || usable === 0}>
+            {busy ? "Creating" : "Create Draft"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // -- Deal loads list ---------------------------------------------------------------
 
 function LoadList({ onOpen }: { onOpen: (id: number) => void }) {
@@ -680,7 +913,7 @@ function LoadList({ onOpen }: { onOpen: (id: number) => void }) {
       <div className="flex items-center gap-2 text-xs">
         <label className="inline-flex items-center gap-1">
           <input type="checkbox" checked={showDone} onChange={(e) => setShowDone(e.target.checked)} />
-          Show approved and cancelled loads
+          Show approved and cancelled deal loads
         </label>
         <button className="btn btn-ghost py-1 ml-auto" onClick={load} title="Refresh">
           <RefreshCw className="w-4 h-4" />
@@ -698,19 +931,20 @@ function LoadList({ onOpen }: { onOpen: (id: number) => void }) {
               <th className="px-2 py-1.5 text-right">Lines</th>
               <th className="px-2 py-1.5">Dates</th>
               <th className="px-2 py-1.5">By</th>
+              <th className="px-1 py-1.5 w-8" />
             </tr>
           </thead>
           <tbody>
             {rows == null ? (
               <tr>
-                <td colSpan={7} className="px-2 py-6 text-center text-gray-500">
+                <td colSpan={8} className="px-2 py-6 text-center text-gray-500">
                   Loading…
                 </td>
               </tr>
             ) : shown.length === 0 ? (
               <tr>
-                <td colSpan={7} className="px-2 py-6 text-center text-gray-500">
-                  No deal loads{showDone ? "" : " open"}. Start one with New Deal Load.
+                <td colSpan={8} className="px-2 py-6 text-center text-gray-500">
+                  No deal loads{showDone ? "" : " open"}. Start one with New Deal.
                 </td>
               </tr>
             ) : (
@@ -741,6 +975,33 @@ function LoadList({ onOpen }: { onOpen: (id: number) => void }) {
                         ? `sent by ${r.submitted_by} ${fmtWhen(r.submitted_at)}`
                         : `${r.updated_by ?? r.created_by} ${fmtWhen(r.updated_at ?? r.created_at)}`}
                   </td>
+                  <td className="px-1 py-1 text-center">
+                    {r.status === "DRAFT" && (
+                      <button
+                        className="rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-600"
+                        title="Delete this draft"
+                        onClick={async (ev) => {
+                          ev.stopPropagation(); // not the row's "open"
+                          const ok = await confirmDialog({
+                            title: "Delete This Draft?",
+                            message: `Deal load #${r.id}${r.description ? ` (${r.description})` : ""} and its lines are deleted. Nothing was written to Evolution.`,
+                            confirmLabel: "Delete",
+                            tone: "danger",
+                          });
+                          if (!ok) return;
+                          try {
+                            await dealsApi.deleteLoad(r.id);
+                            setRows((prev) => (prev ?? []).filter((x) => x.id !== r.id));
+                            notifyBatchesChanged(); // a sent-back draft counted in the badge
+                          } catch (e) {
+                            setError(extractErrorMsg(e, "Could not delete the draft"));
+                          }
+                        }}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </td>
                 </tr>
               ))
             )}
@@ -756,24 +1017,27 @@ function LoadList({ onOpen }: { onOpen: (id: number) => void }) {
 function NewLoadModal({
   initialTargets,
   endLines,
+  changeLines,
   onClose,
   onCreated,
 }: {
   initialTargets: TargetHit[];
   /** "End ticked deals" from a contract: the load starts with END lines. */
   endLines?: DealLine[];
+  /** "Change ticked deals" from a contract: the load starts with those items
+   *  at their current prices (from the chosen date to their own end date),
+   *  ready for the new prices to be typed. */
+  changeLines?: DealLine[];
   onClose: () => void;
   onCreated: (id: number) => void;
 }) {
   const ending = !!endLines?.length;
   const [targets, setTargets] = useState<TargetHit[]>(initialTargets);
-  const [description, setDescription] = useState(ending ? "End deals" : "");
+  const changing = !ending && !!changeLines?.length;
+  const [description, setDescription] = useState(ending ? "End deals" : changing ? "Change deals" : "");
   const [eff, setEff] = useState(nextBusinessDay());
-  const [exp, setExp] = useState(() => {
-    const d = new Date(`${nextBusinessDay()}T00:00:00`);
-    d.setMonth(d.getMonth() + 1);
-    return toIso(d);
-  });
+  // To starts on the same day as From (2026-12-08; was a month later).
+  const [exp, setExp] = useState(nextBusinessDay());
   // END lines: the last day the deal is valid ("yesterday" = stops today).
   const [endOn, setEndOn] = useState(dayBefore(today()));
   const [mode, setMode] = useState<InclExcl>("I");
@@ -799,6 +1063,27 @@ function NewLoadModal({
           ...body,
           changes: ids.map((sid) => ({ stock_id: sid, action: "END", eff: endOn })),
         });
+      } else if (changing) {
+        // One line per item: its first ticked deal still running on the new
+        // start date, at its price and incl / excl, to its own end date.
+        const first = new Map<number, DealLine>();
+        for (const l of [...changeLines!].sort((a, b) => a.eff.localeCompare(b.eff))) {
+          if (l.price != null && l.exp >= eff && !first.has(l.stock_id)) first.set(l.stock_id, l);
+        }
+        if (first.size) {
+          await dealsApi.saveLoad(d.id, {
+            ...body,
+            changes: [...first.values()].map((l) => ({
+              stock_id: l.stock_id,
+              action: "SET" as const,
+              eff,
+              exp: l.exp,
+              entered_as: "U" as const,
+              incl_excl: (l.mode === "E" ? "E" : "I") as InclExcl,
+              entered_price: l.price!,
+            })),
+          });
+        }
       }
       onCreated(d.id);
     } catch (e) {
@@ -809,21 +1094,13 @@ function NewLoadModal({
 
   return (
     <div className="modal-backdrop" {...backdropClose(onClose)}>
-      <div className="modal" style={{ minWidth: 520, maxWidth: 640 }} onClick={(e) => e.stopPropagation()}>
+      <div className="modal" style={{ textAlign: "left", width: 560 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <h2 className="modal-title">{ending ? "End Deals" : "New Deal Load"}</h2>
+          <h2 className="modal-title">{ending ? "End Deals" : changing ? "Change Deals" : "New Deal"}</h2>
         </div>
-        <label className="block text-xs font-semibold">Description</label>
-        <input
-          className="input"
-          maxLength={200}
-          placeholder="e.g. December yoghurt promo"
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
-          autoFocus
-        />
-        <label className="block text-xs font-semibold mt-2">Customers and Groups</label>
-        <div className="flex flex-wrap gap-1 mb-1">
+        <label className="block text-xs font-semibold mb-1">Customers and Groups</label>
+        {targets.length > 0 && (
+        <div className="flex flex-wrap gap-1 mb-1.5">
           {targets.map((t) => (
             <span key={key(t)} className="inline-flex items-center gap-1 rounded border border-gray-300 bg-gray-50 px-1.5 py-0.5 text-xs">
               <TargetKind type={t.target_type} /> <span className="font-mono">{t.code}</span>
@@ -836,35 +1113,61 @@ function NewLoadModal({
             </span>
           ))}
         </div>
-        {!ending && <TargetSearch width={420} exclude={targets.map(key)} onPick={(t) => setTargets((p) => [...p, t])} />}
+        )}
+        {!ending && (
+          <TargetSearch
+            width="100%"
+            autoFocus={targets.length === 0}
+            placeholder={targets.length ? "Add another customer or group…" : "Choose a customer or group…"}
+            exclude={targets.map(key)}
+            onPick={(t) => setTargets((p) => [...p, t])}
+          />
+        )}
         <p className="text-[11px] text-gray-500 mt-1">
-          Every line goes to every customer / group here. A customer or group without a contract gets one when the load is
-          approved.
+          All lines apply to everyone listed. Missing contracts are created on approval.
         </p>
+        <label className="block text-xs font-semibold mt-3 mb-1">Description</label>
+        <input
+          className="input"
+          style={{ width: 320 }}
+          maxLength={200}
+          placeholder="e.g. December yoghurt promo"
+          value={description}
+          onChange={(e) => setDescription(e.target.value)}
+          autoFocus={targets.length > 0}
+        />
         {ending ? (
-          <div className="mt-2 text-sm">
+          <div className="mt-3 text-sm">
             <div className="text-xs text-gray-600 mb-1">
               {endLines!.length} deal{endLines!.length === 1 ? "" : "s"} ticked. Last day they apply:
             </div>
             <div className="flex items-center gap-2">
               <div style={{ width: 150 }}>
-                <DateInput value={endOn} onChange={setEndOn} />
+                <DateInput value={endOn} onChange={setEndOn} selectOnFocus />
               </div>
               <span className="text-xs text-gray-500">(yesterday = they stop today; deals that start later are removed)</span>
             </div>
           </div>
         ) : (
-          <div className="flex flex-wrap items-end gap-3 mt-2">
+          <div className="flex flex-wrap items-end gap-3 mt-3">
             <div>
               <label className="block text-xs font-semibold">Deals From</label>
               <div style={{ width: 140 }}>
-                <DateInput value={eff} onChange={setEff} />
+                <DateInput
+                  value={eff}
+                  onChange={(v) => {
+                    setEff(v);
+                    // Never let To fall before From.
+                    if (v && exp < v) setExp(v);
+                  }}
+                  selectOnFocus
+                />
               </div>
             </div>
             <div>
               <label className="block text-xs font-semibold">To (Last Day)</label>
               <div style={{ width: 140 }}>
-                <DateInput value={exp} onChange={setExp} />
+                <DateInput value={exp} onChange={setExp} selectOnFocus />
               </div>
             </div>
             <div>
@@ -881,16 +1184,23 @@ function NewLoadModal({
                 ))}
               </div>
             </div>
-            <span className="text-[11px] text-gray-500 pb-1">Each line can have its own dates in the load.</span>
           </div>
         )}
+        {changing ? (
+          <p className="text-[11px] text-gray-500 mt-1">
+            The {changeLines!.length} ticked deal{changeLines!.length === 1 ? " is" : "s are"} added at today's price, from Deals From to
+            their own end date. Type the new prices in the deal.
+          </p>
+        ) : (
+          !ending && <p className="text-[11px] text-gray-500 mt-1">Each item can have its own dates once the deal is open.</p>
+        )}
         {error && <div className="text-sm text-red-700 mt-2">{error}</div>}
-        <div className="flex justify-end gap-2 mt-3">
+        <div className="flex justify-end gap-2 mt-4">
           <button className="btn btn-secondary" onClick={onClose} disabled={busy}>
             Cancel
           </button>
           <button className="btn btn-primary" disabled={busy || targets.length === 0} onClick={create}>
-            {busy ? "Creating…" : ending ? "Create the End Load" : "Create and Add Deals"}
+            {busy ? "Creating…" : ending || changing ? "Create & Review" : "Create and Add Deals"}
           </button>
         </div>
       </div>

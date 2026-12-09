@@ -16,6 +16,9 @@ Thumbs.db
 .vscode/
 .idea/
 
+# Leftover backup copies (e.g. .claude/settings.local.json.bak)
+*.bak
+
 # TypeScript incremental build cache — rewritten by every `npm run build`.
 # Must NOT be tracked: a tracked copy made `git pull` refuse on the server.
 *.tsbuildinfo

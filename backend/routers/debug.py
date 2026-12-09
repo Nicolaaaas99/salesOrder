@@ -3,17 +3,19 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 import config
-from auth import get_current_user
+from auth import get_current_user, require_min_role
 from database import get_db
 from services.sales_order_service import (
     dump_salesorder_properties,
     dump_orderdetail_properties,
 )
 
+# ADMIN only: these expose server / login details and run heavy SDK
+# introspection, so agents and supervisors must not reach them.
 router = APIRouter(
     prefix="/debug",
     tags=["debug"],
-    dependencies=[Depends(get_current_user)],
+    dependencies=[Depends(get_current_user), Depends(require_min_role("ADMIN"))],
 )
 
 

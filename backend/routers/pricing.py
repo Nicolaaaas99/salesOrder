@@ -42,6 +42,8 @@ class ChangeIn(BaseModel):
     stock_id: int
     entered_as: Literal["U", "P"]
     entered_price: float = Field(gt=0)
+    # Typed incl or excl VAT (2026-12-07).
+    incl_excl: Literal["I", "E"] = "I"
     adjust_pct: Optional[float] = None
 
 

@@ -1,3 +1,4 @@
+import logging
 import sys
 import os
 import threading
@@ -58,7 +59,7 @@ def connect():
         False,
     )
     _local.connected = True
-    print(f"Evolution connected on thread {threading.get_ident()}.")
+    logging.getLogger(__name__).info("Evolution connected on thread %s.", threading.get_ident())
     return SDK
 
 

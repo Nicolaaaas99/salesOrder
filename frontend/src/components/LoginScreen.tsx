@@ -36,7 +36,7 @@ export function LoginScreen() {
         <div className="flex items-center gap-2 mb-2">
           <LogIn className="w-5 h-5 text-blue-600" />
           <h1 className="text-base font-semibold text-gray-900">
-            Sign in to Sales Orders
+            Sign in to Order Assistant
           </h1>
         </div>
         <p className="text-xs text-gray-500 -mt-1 mb-1">

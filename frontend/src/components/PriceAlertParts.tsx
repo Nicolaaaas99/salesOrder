@@ -1,3 +1,4 @@
+import { DEAL_STYLE, dealKindOf } from "../utils/dealStyle";
 import { Fragment } from "react";
 import { ChevronDown, ChevronRight, ExternalLink } from "lucide-react";
 import { fmtNumber } from "../utils/format";
@@ -29,7 +30,7 @@ export type AlertLineLike = {
   compare: number | null;
   line_difference: number | null;
   batch_id?: number | null;
-  source?: "batch" | "cancelled";
+  source?: "batch" | "cancelled" | "deal";
   line_id?: number;
   status?: string | null;
   credit_note_no?: string | null;
@@ -150,7 +151,12 @@ export function AlertLinesTable<L extends AlertLineLike>({
           <th className={`text-left ${th}`}>Whse</th>
           <th className={`text-right ${th}`}>Qty</th>
           <th className={`text-right ${th}`}>Charged (Incl)</th>
-          <th className={`text-right ${th}`}>{compareLabel}</th>
+          <th
+            className={`text-right ${th}`}
+            title={alert ? "The unit price this customer should pay on the delivery date, from the source tagged on the right (price list, customer deal or group deal). 5 decimals, as Evolution stores it." : undefined}
+          >
+            {compareLabel}
+          </th>
           <th className={`text-right ${th}`}>Difference (Incl)</th>
           <th className={`text-left ${th}`}></th>
         </tr>
@@ -187,6 +193,17 @@ export function AlertLinesTable<L extends AlertLineLike>({
                   </span>
                 )}
                 {l.source !== "cancelled" && l.batch_id != null && <span>batch #{l.batch_id}</span>}
+                {l.source === "deal" && (() => {
+                  const k = dealKindOf(l.price_list);
+                  return k ? (
+                    <span
+                      className={`rounded border px-1 text-[10px] font-semibold ${DEAL_STYLE[k].chip}`}
+                      title="A volume discount deal covers this delivery date: the right price is the deal price"
+                    >
+                      {DEAL_STYLE[k].label.toLowerCase()}
+                    </span>
+                  ) : null;
+                })()}
                 {l.status && (
                   <span className="ml-2 rounded border border-gray-300 bg-gray-100 px-1 text-[10px] uppercase">
                     {l.status === "CREDITED" ? `credited ${l.credit_note_no ?? ""}` : l.status.toLowerCase()}

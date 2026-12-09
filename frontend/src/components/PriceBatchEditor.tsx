@@ -28,12 +28,15 @@ import type {
   OtherBatchPrice,
 } from "../api/types";
 import { extractErrorMsg, fmtNumber } from "../utils/format";
-import { fmtPrice } from "../utils/price";
+import { fmtPrice, floor5 } from "../utils/price";
+import { IncExToggle, vatLabel, type VatMode } from "./IncExToggle";
+import { VatHover, bothVat } from "./VatHover";
 import { today } from "../utils/date";
 import {
   ROUND_STEP_LABELS,
   adjustPrice,
   inMode,
+  cut5,
   parsePrice,
   pctChange,
   gpPct,
@@ -59,7 +62,8 @@ import { announceOpen, newPopoverId, onOtherOpen } from "../utils/dotPopover";
  * price on save (this screen's numbers are a preview of the same maths).
  */
 
-type Entry = { text: string; pct: number | null };
+// ie: typed incl or excl VAT (2026-12-07); none = the batch's Incl / Excl switch.
+type Entry = { text: string; pct: number | null; ie?: VatMode };
 type Entries = Record<string, Entry>;
 
 const BIG_CHANGE_PCT = 20;
@@ -97,6 +101,7 @@ export function PriceBatchEditor({
     cellMode: Record<string, EntryMode>;
     rowMode: Record<number, EntryMode>;
     adjustNote: string;
+    vat: VatMode;
   };
   const [undoStack, setUndoStack] = useState<Snapshot[]>([]);
   // The pop-up message that offers Undo (only that message, not a later one).
@@ -108,6 +113,9 @@ export function PriceBatchEditor({
   // Default for Paste From Excel / % Change (the grid has both columns).
   const [defaultMode] = useState<EntryMode>("P");
   const [entries, setEntries] = useState<Entries>({});
+  // New prices typed incl or excl VAT (2026-12-07): the header switch, like a
+  // deal load's. Switching it switches every line; each line shows its own.
+  const [vat, setVat] = useState<VatMode>("I");
   const [dirty, setDirty] = useState(false);
 
   const [search, setSearch] = useState("");
@@ -149,8 +157,9 @@ export function PriceBatchEditor({
     d.changes.forEach((c) => {
       if (!(c.stock_id in modes)) modes[c.stock_id] = c.entered_as;
       cells[key(c.price_list_id, c.stock_id)] = c.entered_as;
-      ents[key(c.price_list_id, c.stock_id)] = { text: String(c.entered_price), pct: c.adjust_pct };
+      ents[key(c.price_list_id, c.stock_id)] = { text: String(c.entered_price), pct: c.adjust_pct, ie: c.incl_excl ?? "I" };
     });
+    setVat(d.changes.length > 0 && d.changes.every((c) => c.incl_excl === "E") ? "E" : "I");
     setRowMode(modes);
     setCellMode(cells);
     setUndoStack([]);
@@ -276,16 +285,27 @@ export function PriceBatchEditor({
   function cellCalc(it: CatalogItem, listId: number) {
     const cur = it.prices[String(listId)];
     const mode = modeOf(it.stock_id, listId);
-    const entered = parsePrice(entries[key(listId, it.stock_id)]?.text ?? "");
-    const newUnit = entered != null ? unitFromEntry(mode, entered, it.pack_size) : null;
+    const entry = entries[key(listId, it.stock_id)];
+    const ie: VatMode = entry?.ie ?? vat;
+    const entered = parsePrice(entry?.text ?? "");
+    // The unit price as typed (incl or excl), then its incl: excl + VAT,
+    // rounded down (the server's maths, services/price_lists.new_prices).
+    const typedUnit = entered != null ? unitFromEntry(mode, entered, it.pack_size) : null;
+    const newUnit = typedUnit == null ? null : ie === "E" ? floor5(typedUnit * (1 + it.tax_rate / 100)) : typedUnit;
+    const newExcl = typedUnit == null ? null : ie === "E" ? typedUnit : floor5((typedUnit * 100) / (100 + it.tax_rate));
+    // The current price on the same side as the typed one.
+    const curSide = ie === "E" ? (cur?.excl ?? null) : (cur?.incl ?? null);
     return {
       cur,
       hasRow: !!cur?.has_row,
       mode,
-      curUnit: cur?.incl ?? null,
+      ie,
+      curUnit: curSide,
       entered,
+      typedUnit,
       newUnit,
-      pct: pctChange(cur?.incl, newUnit),
+      newExcl,
+      pct: pctChange(curSide, typedUnit),
       // GP on the MAK average cost (POL when MAK has none): at the new
       // price when one is entered, else at the current price.
       gpNow: gpPct(cur?.incl, it.tax_rate, it.cost_mak ?? it.cost_pol),
@@ -311,7 +331,7 @@ export function PriceBatchEditor({
     );
     return { prices, big };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [items, listIds, entries, rowMode, cellMode, defaultMode]);
+  }, [items, listIds, entries, rowMode, cellMode, defaultMode, vat]);
 
   // -- editing -----------------------------------------------------------------
 
@@ -337,7 +357,7 @@ export function PriceBatchEditor({
 
   /** Remember the grid before a bulk change, so it can be undone. */
   function remember(label: string) {
-    setUndoStack((prev) => [...prev.slice(-19), { label, entries, cellMode, rowMode, adjustNote }]);
+    setUndoStack((prev) => [...prev.slice(-19), { label, entries, cellMode, rowMode, adjustNote, vat }]);
   }
 
   function undo() {
@@ -348,6 +368,7 @@ export function PriceBatchEditor({
     setCellMode(last.cellMode);
     setRowMode(last.rowMode);
     setAdjustNote(last.adjustNote);
+    setVat(last.vat);
     setUndoStack((prev) => prev.slice(0, -1));
     setDirty(true);
     setUndoNotice(null);
@@ -392,7 +413,8 @@ export function PriceBatchEditor({
 
   /** Type a cell's new price (as the cell's unit / pack choice). Clearing
    *  it removes the cell's new price. */
-  function setEntryAs(listId: number, stockId: number, kind: EntryMode, text: string) {
+  function setEntryAs(listId: number, stockId: number, kind: EntryMode, typed: string) {
+    const text = cut5(typed); // never more than 5 decimals
     const k = key(listId, stockId);
     if (typingSnap.current === k || typingSnap.current === "*") {
       const code = items.find((i) => i.stock_id === stockId)?.code ?? "";
@@ -406,7 +428,7 @@ export function PriceBatchEditor({
         return next;
       });
     } else {
-      setEntries((prev) => ({ ...prev, [k]: { text, pct: null } }));
+      setEntries((prev) => ({ ...prev, [k]: { text, pct: null, ie: prev[k]?.ie ?? vat } }));
     }
     setCellMode((prev) => ({ ...prev, [k]: kind }));
     setDirty(true);
@@ -430,7 +452,7 @@ export function PriceBatchEditor({
         line.split("\t").forEach((cellText, j) => {
           const listId = gridLists[col + j];
           if (listId == null || !it.prices[String(listId)]?.has_row) return;
-          next[key(listId, it.stock_id)] = { text: cellText.trim(), pct: null };
+          next[key(listId, it.stock_id)] = { text: cut5(cellText.trim()), pct: null, ie: vat };
         });
       });
       return next;
@@ -507,6 +529,7 @@ export function PriceBatchEditor({
           stock_id: it.stock_id,
           entered_as: c.mode,
           entered_price: c.entered,
+          incl_excl: c.ie,
           adjust_pct: entries[key(l, it.stock_id)]?.pct ?? null,
         });
       }),
@@ -607,13 +630,8 @@ export function PriceBatchEditor({
       message: (
         <div className="text-left space-y-2">
           <p>
-            From now on this app charges these prices for every order <b>delivered on or after {fmtDate(effective)}</b> —
-            including orders captured today for that date.
-          </p>
-          <p>
-            {isToday
-              ? "The effective date is today, so the price lists are updated immediately."
-              : `Price lists are updated on ${fmtDate(effective)} at 00:05.`}
+            Orders delivered from <b>{fmtDate(effective)}</b> get these prices, including ones captured now.{" "}
+            {isToday ? "Evolution's price lists update now." : "Evolution's price lists update that day at 00:05."}
           </p>
           <ClashNote clashes={clashes} effective={effective} approving />
           {stats.big > 0 && (
@@ -889,7 +907,7 @@ export function PriceBatchEditor({
         }}
         action={notice != null && notice === undoNotice && undoStack.length > 0 && editable ? { label: "Undo", onClick: undo } : undefined}
       />
-      {error && <div className="rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800">{error}</div>}
+      {error && <div className="w-fit max-w-full self-start rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800">{error}</div>}
 
       <div className="flex flex-wrap items-center gap-2 text-xs">
         {/* The batch: effective date and description */}
@@ -920,6 +938,19 @@ export function PriceBatchEditor({
         ) : (
           batch.description && <span className="text-gray-700 truncate max-w-[220px]">{batch.description}</span>
         )}
+        <span title="New prices are typed incl or excl VAT. Switching changes every line: the numbers stay, their meaning changes.">
+          <IncExToggle
+            value={vat}
+            disabled={!editable}
+            onChange={(m) => {
+              if (m === vat) return;
+              remember(`switch to ${m === "E" ? "excl" : "incl"} VAT`);
+              setVat(m);
+              setEntries((prev) => Object.fromEntries(Object.entries(prev).map(([k, e]) => [k, { ...e, ie: m }])));
+              setDirty(true);
+            }}
+          />
+        </span>
 
         <span className="mx-1 h-5 w-px bg-gray-200" />
 
@@ -1096,6 +1127,7 @@ export function PriceBatchEditor({
           lists={listIds.map((id) => ({ id, name: listNames[id] ?? String(id) }))}
           defaultBasis={defaultMode}
           modeOf={modeOf}
+          vat={vat}
           onClose={() => setAdjustOpen(false)}
           onApply={({ pct, step, dir, scope, listIds: targetLists, basis, clear }) => {
             const rows = scope === "selected" ? visible.filter((i) => selected.has(i.stock_id)) : visible;
@@ -1118,10 +1150,11 @@ export function PriceBatchEditor({
             rows.forEach((it) =>
               targetLists.forEach((l) => {
                 const cur = it.prices[String(l)];
-                if (!cur?.has_row || !cur.incl) return;
+                const curSide = vat === "E" ? cur?.excl : cur?.incl;
+                if (!cur?.has_row || !curSide) return;
                 const m = basis === "row" ? modeOf(it.stock_id, l) : basis;
-                const base = inMode(m, cur.incl, it.pack_size);
-                upd[key(l, it.stock_id)] = { text: String(adjustPrice(base, pct, step, dir)), pct };
+                const base = inMode(m, curSide, it.pack_size);
+                upd[key(l, it.stock_id)] = { text: String(adjustPrice(base, pct, step, dir)), pct, ie: vat };
               }),
             );
             const n = Object.keys(upd).length;
@@ -1216,7 +1249,9 @@ export function PriceBatchEditor({
                   <th className={`px-2 py-1 text-center border-l-4 ${colorOf(l).border} border-b`} title="Enter this line's price as a unit or a pack price">
                     As
                   </th>
-                  <th className="px-2 py-1 text-right border-b">Current</th>
+                  <th className="px-2 py-1 text-right border-b whitespace-nowrap" title={`Evolution's price now, ${vat === "E" ? "excl" : "incl"} VAT`}>
+                    Current <span className="font-normal text-gray-500">{vat === "E" ? "excl" : "incl"}</span>
+                  </th>
                   <th className="px-2 py-1 text-right border-b">New</th>
                   <th className="px-2 py-1 text-right border-b" title="The new price the other way round: the unit price a pack price gives, or a pack at the unit price">
                     Gives
@@ -1234,7 +1269,7 @@ export function PriceBatchEditor({
           </thead>
           <tbody>
             {visible.map((it, rowIdx) => (
-              <tr key={it.stock_id} className="border-b border-gray-100 hover:bg-blue-50/40">
+              <tr key={it.stock_id} className="row-hl border-b border-gray-100">
                 <td className="px-1 py-1 text-center sticky z-[5] bg-white" style={{ left: 0 }}>
                   {editable && (
                     <input
@@ -1252,7 +1287,7 @@ export function PriceBatchEditor({
                 </td>
                 <td className="px-2 py-1 font-mono sticky z-[5] bg-white" style={{ left: stickyLeft[1] }}>{it.code}</td>
                 <td
-                  className="px-2 py-1 truncate sticky z-[5] bg-white shadow-[inset_-1px_0_0_#e5e7eb]"
+                  className="row-hl-edge px-2 py-1 truncate sticky z-[5] bg-white shadow-[inset_-1px_0_0_#e5e7eb]"
                   style={{ left: stickyLeft[2] }}
                   title={it.description}
                 >
@@ -1269,6 +1304,8 @@ export function PriceBatchEditor({
                   const big = c.pct != null && Math.abs(c.pct) > BIG_CHANGE_PCT;
                   const polDiffers =
                     c.cur?.pol_incl != null && c.cur.incl != null && Math.abs(c.cur.pol_incl - c.cur.incl) > 0.000005;
+                  const polSide =
+                    c.cur?.pol_incl == null ? null : c.ie === "E" ? floor5((c.cur.pol_incl * 100) / (100 + it.tax_rate)) : c.cur.pol_incl;
                   if (!c.hasRow) {
                     return (
                       <td
@@ -1292,10 +1329,17 @@ export function PriceBatchEditor({
                         )}
                       </td>
                       <td className="px-2 py-1 text-right whitespace-nowrap overflow-hidden">
-                        {c.curUnit != null ? fmtPrice(inMode(c.mode, c.curUnit, it.pack_size)) : "—"}
+                        {c.curUnit != null ? (
+                          <VatHover label="Current (as in Evolution)" incl={c.cur?.incl} excl={c.cur?.excl} packSize={it.pack_size}>
+                            {fmtPrice(inMode(c.mode, c.curUnit, it.pack_size))}
+                          </VatHover>
+                        ) : "—"}
                         {polDiffers && (
                           <div className="text-[10px] text-amber-700 truncate" title="01.HOF_POL has a different price; both get the new price">
-                            01.HOF_POL {fmtPrice(inMode(c.mode, c.cur!.pol_incl!, it.pack_size))}
+                            01.HOF_POL{" "}
+                            <VatHover label="Current in 01.HOF_POL" {...bothVat(c.cur!.pol_incl!, "I", it.tax_rate)} packSize={it.pack_size}>
+                              {fmtPrice(inMode(c.mode, polSide!, it.pack_size))}
+                            </VatHover>
                           </div>
                         )}
                       </td>
@@ -1305,7 +1349,7 @@ export function PriceBatchEditor({
                           <DotPopover dotClass="bg-violet-500" ariaLabel="Changed by the approver">
                             {ch.submitted_incl == null
                               ? "Added by the approver."
-                              : <>Approver changed this price · was <b>{fmtPrice(inMode(c.mode, ch.submitted_incl, it.pack_size))}</b></>}
+                              : <>Approver changed this price · was <b>{fmtPrice(inMode(c.mode, ch.submitted_incl, it.pack_size))}</b> incl VAT</>}
                           </DotPopover>
                         )}
                         <OtherBatchFlag
@@ -1360,6 +1404,13 @@ export function PriceBatchEditor({
                         ) : (
                           <span className="font-semibold">{c.entered != null ? fmtPrice(c.entered) : ""}</span>
                         )}
+                        <span className="inline-block w-5 text-left text-[10px] font-normal text-gray-500">
+                          {c.entered != null ? (
+                            <VatHover label="New" incl={c.newUnit} excl={c.newExcl} packSize={it.pack_size}>
+                              {vatLabel(c.ie)}
+                            </VatHover>
+                          ) : ""}
+                        </span>
                         </div>
                         {pct != null && c.entered != null && (
                           <div className="text-[10px] text-gray-500">
@@ -1369,12 +1420,11 @@ export function PriceBatchEditor({
                         )}
                       </td>
                       <td className="px-2 py-1 text-right whitespace-nowrap overflow-hidden text-ellipsis text-gray-700">
-                        {c.newUnit != null &&
-                          (c.mode === "P" ? (
-                            <span title="Unit price incl written to Evolution">unit {fmtPrice(c.newUnit)}</span>
-                          ) : (
-                            <span title="A pack at this unit price">pack {fmtPrice(inMode("P", c.newUnit, it.pack_size))}</span>
-                          ))}
+                        {c.newUnit != null && (
+                          <VatHover label="New" incl={c.newUnit} excl={c.newExcl} packSize={it.pack_size}>
+                            {c.mode === "P" ? `unit ${fmtPrice(c.typedUnit!)}` : `pack ${fmtPrice(inMode("P", c.typedUnit!, it.pack_size))}`}
+                          </VatHover>
+                        )}
                         {ch && <ApplyBadge change={ch} />}
                       </td>
                       <td
@@ -1417,7 +1467,7 @@ export function PriceBatchEditor({
             switchMode(rows.map((r) => r.stockId), mode, listId);
             setEntries((prev) => {
               const next = { ...prev };
-              rows.forEach((r) => (next[key(listId, r.stockId)] = { text: String(r.price), pct: null }));
+              rows.forEach((r) => (next[key(listId, r.stockId)] = { text: String(r.price), pct: null, ie: vat }));
               return next;
             });
             setDirty(true);
@@ -1433,34 +1483,46 @@ export function PriceBatchEditor({
 /** A small button that opens a pop-up below it on click (menus, details).
  *  Same rules as the dots: one open at a time; closes on x, Escape,
  *  scrolling or clicking elsewhere. */
-function MenuPopover({
+export function MenuPopover({
   trigger,
   triggerClass = "",
   ariaLabel,
   width = 220,
+  fit = false,
   onOpen,
   children,
 }: {
   trigger: React.ReactNode;
   triggerClass?: string;
   ariaLabel: string;
+  /** Fixed width; with `fit` it is the maximum width instead. */
   width?: number;
+  /** Size to the content (up to `width`) and hang off the button's right
+   *  edge, for buttons near the right of the screen (2026-12-08). */
+  fit?: boolean;
   onOpen?: () => void;
   children: React.ReactNode;
 }) {
-  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  // top for a pop-up below the button; bottom when it opens upwards (the
+  // button is in the lower part of the screen). left, or right with `fit`.
+  const [pos, setPos] = useState<{ top?: number; bottom?: number; left?: number; right?: number } | null>(null);
   const [id] = useState(newPopoverId);
+  const boxRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!pos) return;
     const close = () => setPos(null);
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
+    // Scrolling the page closes it; scrolling a list inside it doesn't.
+    const onScroll = (e: Event) => {
+      if (!(e.target instanceof Node && boxRef.current?.contains(e.target))) close();
+    };
     window.addEventListener("mousedown", close);
-    window.addEventListener("scroll", close, true);
+    window.addEventListener("scroll", onScroll, true);
     window.addEventListener("keydown", onKey);
     const offOther = onOtherOpen(id, close);
     return () => {
       window.removeEventListener("mousedown", close);
-      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("keydown", onKey);
       offOther();
     };
@@ -1478,15 +1540,24 @@ function MenuPopover({
             announceOpen(id);
             onOpen?.();
           }
-          setPos(pos ? null : { top: r.bottom + 6, left: Math.max(8, Math.min(r.left, window.innerWidth - width - 8)) });
+          const x = fit
+            ? { right: Math.max(8, window.innerWidth - r.right) }
+            : { left: Math.max(8, Math.min(r.left, window.innerWidth - width - 8)) };
+          const up = r.bottom > window.innerHeight * 0.6;
+          setPos(pos ? null : up ? { bottom: window.innerHeight - r.top + 6, ...x } : { top: r.bottom + 6, ...x });
         }}
       >
         {trigger}
       </button>
       {pos && (
         <div
-          className="fixed z-50 rounded border border-gray-200 bg-white px-2.5 py-2 text-left text-xs leading-snug text-gray-700 shadow-md"
-          style={{ top: pos.top, left: pos.left, width }}
+          ref={boxRef}
+          className="fixed z-50 max-h-[60vh] overflow-y-auto rounded border border-gray-200 bg-white px-2.5 py-2 text-left text-xs leading-snug text-gray-700 shadow-md"
+          style={
+            fit
+              ? { top: pos.top, bottom: pos.bottom, right: pos.right, width: "max-content", maxWidth: Math.min(width, window.innerWidth - 16) }
+              : { top: pos.top, bottom: pos.bottom, left: pos.left, width }
+          }
           onMouseDown={(e) => e.stopPropagation()}
         >
           <button type="button" className="float-right ml-2 text-gray-400 hover:text-gray-700" onClick={() => setPos(null)} aria-label="Close">
@@ -1505,7 +1576,7 @@ function MenuPopover({
 // Column widths in px: tick, Code, Description, Group, Pack, Cost; then per
 // price list As, Current, New, Gives, Δ%, GP%.
 const ITEM_COLS = [28, 64, 220, 90, 44, 80];
-const LIST_COLS = [56, 80, 96, 96, 54, 58];
+const LIST_COLS = [56, 84, 116, 96, 54, 58];
 const LIST_W = LIST_COLS.reduce((t, w) => t + w, 0);
 
 const LIST_COLORS = [
@@ -1527,7 +1598,7 @@ function ModeToggle({ mode, onChange, small }: { mode: EntryMode | null; onChang
         <button
           key={m}
           className={`${pad} text-xs ${mode === m ? "bg-blue-600 text-white" : "bg-white text-gray-700 hover:bg-gray-100"}`}
-          title={m === "U" ? "Unit price incl VAT" : "Pack price incl VAT (converted to a unit price)"}
+          title={m === "U" ? "Unit price" : "Pack price (converted to a unit price)"}
           onClick={() => onChange(m)}
         >
           {small ? m : m === "U" ? "Unit" : "Pack"}
@@ -1620,6 +1691,7 @@ function AdjustModal({
   lists,
   defaultBasis,
   modeOf,
+  vat,
   onApply,
   onClose,
 }: {
@@ -1628,6 +1700,8 @@ function AdjustModal({
   lists: { id: number; name: string }[];
   defaultBasis: EntryMode;
   modeOf: (stockId: number, listId?: number) => EntryMode;
+  /** Prices incl or excl VAT: the % is on the current price on that side. */
+  vat: VatMode;
   onApply: (a: {
     pct: number;
     step: RoundStep;
@@ -1653,10 +1727,10 @@ function AdjustModal({
   const previewList = picked[0];
   const preview = valid
     ? rows
-        .filter((it) => it.prices[String(previewList)]?.has_row && it.prices[String(previewList)]?.incl)
+        .filter((it) => it.prices[String(previewList)]?.has_row && it.prices[String(previewList)]?.[vat === "E" ? "excl" : "incl"])
         .slice(0, 4)
         .map((it) => {
-          const curUnit = it.prices[String(previewList)]!.incl!;
+          const curUnit = it.prices[String(previewList)]![vat === "E" ? "excl" : "incl"]!;
           const m = basis === "row" ? modeOf(it.stock_id, previewList) : basis;
           const cur = inMode(m, curUnit, it.pack_size);
           const next = adjustPrice(cur, pct, step, dir);
@@ -1826,7 +1900,7 @@ function PasteModal({
         const parts = line.split(/\t|;/).map((p) => p.trim()).filter(Boolean);
         const tokens = parts.length >= 2 ? parts : line.split(/\s+/);
         const code = (tokens[0] ?? "").toUpperCase();
-        const price = parsePrice(tokens[tokens.length - 1] ?? "");
+        const price = parsePrice(cut5(tokens[tokens.length - 1] ?? ""));
         const it = byCode.get(code) ?? (/^\d+$/.test(code) ? byCode.get(code.padStart(3, "0")) : undefined);
         if (!it) return void unknown.push(code);
         if (price == null) return void bad.push(line);
@@ -1843,7 +1917,7 @@ function PasteModal({
           <h2 className="modal-title">Paste Prices from Excel</h2>
         </div>
         <ul className="text-xs text-gray-600 mb-2 space-y-0.5 list-disc pl-4">
-          <li>Copy two Excel columns, <b>stock code</b> and <b>price incl VAT</b>, and paste them below.</li>
+          <li>Copy two Excel columns, <b>stock code</b> and <b>price</b> (incl or excl VAT, as the switch at the top), and paste them below.</li>
           <li>For one column of prices, click the first <b>New</b> cell in the grid and paste. It fills down.</li>
         </ul>
         <div className="flex items-center gap-2 text-sm mb-2">
@@ -1918,15 +1992,41 @@ function CostCell({ item, mode }: { item: CatalogItem; mode: EntryMode | null })
     );
   }
   const polDiffers = mak != null && pol != null && Math.abs(pol - mak) / mak > 0.005;
+  const unitWord = mode === "P" ? "per pack" : "per unit";
+  // One cost on the line; when the warehouses differ (or 01.HOF_MAK has no
+  // cost) a small amber dot before it, clicked for the details (2026-12-06,
+  // like the GP column) so the line stays one short number.
+  const flag = polDiffers || mak == null;
   return (
-    <>
-      {mak != null ? fmtPrice(inMode(mode, mak, item.pack_size)) : <span title="No 01.HOF_MAK cost; 01.HOF_POL's">01.HOF_POL {fmtPrice(inMode(mode, pol!, item.pack_size))}</span>}
-      {polDiffers && (
-        <div className="text-[10px] text-amber-700" title="01.HOF_POL's average cost">
-          01.HOF_POL {fmtPrice(inMode(mode, pol!, item.pack_size))}
-        </div>
+    <span className="inline-flex items-center justify-end gap-1 whitespace-nowrap">
+      {flag && (
+        <MenuPopover
+          ariaLabel="Cost differs between warehouses"
+          width={230}
+          triggerClass="inline-block w-1.5 h-1.5 rounded-full bg-amber-500 hover:ring-2 hover:ring-amber-200"
+          trigger={null}
+        >
+          <div className="mb-1 font-semibold text-gray-800">Average Cost (Excl VAT, {unitWord})</div>
+          <div className="flex justify-between gap-3">
+            <span className="text-gray-600">01.HOF_MAK</span>
+            <span className="font-mono">{mak != null ? fmtPrice(inMode(mode, mak, item.pack_size)) : "none"}</span>
+          </div>
+          <div className="flex justify-between gap-3">
+            <span className="text-gray-600">01.HOF_POL</span>
+            <span className="font-mono">{pol != null ? fmtPrice(inMode(mode, pol, item.pack_size)) : "none"}</span>
+          </div>
+          {mak != null && pol != null && (
+            <div className="mt-1 text-amber-800">
+              01.HOF_POL is {Math.abs(((pol - mak) / mak) * 100).toFixed(1)}% {pol > mak ? "higher" : "lower"}.
+            </div>
+          )}
+          <div className="mt-1 text-[10px] text-gray-500">
+            {mak != null ? "The grid shows 01.HOF_MAK's cost; GP uses it too." : "No 01.HOF_MAK cost, so the grid shows 01.HOF_POL's."}
+          </div>
+        </MenuPopover>
       )}
-    </>
+      <span>{fmtPrice(inMode(mode, (mak ?? pol)!, item.pack_size))}</span>
+    </span>
   );
 }
 
@@ -2027,14 +2127,14 @@ const PANEL_TEXT: Record<PanelKind, { title: string; hint: string; none: string;
     title: "Open orders on the wrong price",
     hint: "Unprocessed orders not on this batch's price. Fix them in the order.",
     none: "None",
-    compare: "Right price (Incl)",
+    compare: "Expected (Incl)",
     alert: true,
   },
   invoiced: {
     title: "Invoiced at the wrong price",
     hint: "Invoiced in the last 90 days. Credit or close them in Price alerts.",
     none: "None",
-    compare: "Right price (Incl)",
+    compare: "Expected (Incl)",
     alert: true,
   },
   use: {
@@ -2256,7 +2356,7 @@ function ClashNote({ clashes, effective, approving = false }: { clashes: Clash[]
 /** A small dot (optionally with a label beside it) that opens a pop-up on
  *  click, with an x; closes on Escape, scrolling or clicking elsewhere.
  *  No hover. Used for every "there's something to know" mark here. */
-function DotPopover({
+export function DotPopover({
   dotClass,
   ariaLabel,
   label,

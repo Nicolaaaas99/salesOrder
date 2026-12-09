@@ -586,15 +586,18 @@ def _resolve_line_price(
         return evo_incl, None
     if po <= 0:
         lr.needs_review = True
-        return evo_incl, f"No PO price; ours is R{evo_incl:,.2f}."
+        return evo_incl, "No PO price."
     if 0 < diff <= PO_ABOVE_OURS_TOL + 1e-6:
         lr.price_choice, lr.price_auto = "EVOLUTION", True
         return evo_incl, None
 
     lr.needs_review = True
+    # Short, one line in the Status column: both prices are in their own
+    # columns. Says when "ours" is a deal (2026-12-07).
+    ours = {"Customer Deal": "cust deal", "Group Deal": "group deal"}.get(lr.price_source or "", "ours")
     if diff < 0:
-        return evo_incl, f"Ours R{evo_incl:,.2f} is R{-diff:,.2f} above the PO's R{po:,.2f}."
-    return evo_incl, f"PO R{po:,.2f} is R{diff:,.2f} above ours R{evo_incl:,.2f}."
+        return evo_incl, f"{ours.capitalize()} R{-diff:,.2f} above the PO."
+    return evo_incl, f"PO R{diff:,.2f} above {ours}."
 
 
 def _pending_reviews(db: Session, account: str, po_number: str) -> List[int]:
@@ -869,8 +872,8 @@ def validate_import(
                     # Blocks until someone picks our pack or off-pack.
                     lr.pack_blocks = True
                     line_issues.append(
-                        f"{pl.qty:g} units is less than our crate of {our_pack}: "
-                        "pick Ours or Off-pack."
+                        # Short, one line in the Status column (2026-12-07).
+                        f"{pl.qty:g} units, our crate is {our_pack}: pick one."
                     )
                 elif lr.qty_before_pack is not None:
                     lr.notes = lr.notes + [

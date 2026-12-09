@@ -7,7 +7,6 @@ scripts/run_forecast_smoke_test.py (manual integration test).
 """
 from datetime import date, timedelta
 
-import pytest
 
 from services.forecasting import config
 from services.forecasting.classifier import Classification
