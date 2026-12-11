@@ -46,6 +46,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
 
 from services import price_lists as pl
+from services import proposals
 from services.pricing import floor5, price5
 
 logger = logging.getLogger(__name__)
@@ -499,22 +500,25 @@ def _list_prices(db: Session, list_id: Optional[int], stock_ids: Optional[List[i
     return out
 
 
-def _vat_and_pack(db: Session, stock_ids: Iterable[int]) -> Dict[int, Tuple[float, float]]:
-    """(VAT rate, pack size) per item, as the catalog reads them."""
+def _vat_and_pack(db: Session, stock_ids: Iterable[int]) -> Dict[int, Tuple[float, float, str]]:
+    """(VAT rate, pack size, item group) per item, as the catalog reads them."""
     sids = sorted({int(s) for s in stock_ids})
     if not sids:
         return {}
     rows = db.execute(text("""
         SELECT STK.StockLink AS sid,
                CAST(ISNULL(NULLIF(STK.ulIIPerCrate, 0), 1) AS float) AS pack_size,
-               CAST(ISNULL(MAX(TAX.TaxRate), 0) AS float) AS tax_rate
+               CAST(ISNULL(MAX(TAX.TaxRate), 0) AS float) AS tax_rate,
+               MAX(GRP.StGroup) AS item_group
         FROM dbo.StkItem STK
         LEFT JOIN dbo._etblStockDetails DET ON DET.StockID = STK.StockLink AND DET.WhseID < 1
         LEFT JOIN dbo.TaxRate TAX ON TAX.idTaxRate = DET.TTInvID
+        LEFT JOIN dbo.GrpTbl GRP ON GRP.idGrpTbl = DET.GroupID
         WHERE STK.StockLink IN :sids
         GROUP BY STK.StockLink, STK.ulIIPerCrate
     """).bindparams(bindparam("sids", expanding=True)), {"sids": sids}).mappings().all()
-    return {int(r["sid"]): (float(r["tax_rate"] or 0), float(r["pack_size"] or 1)) for r in rows}
+    return {int(r["sid"]): (float(r["tax_rate"] or 0), float(r["pack_size"] or 1), r["item_group"] or "")
+            for r in rows}
 
 
 def _price_list_name(db: Session, list_id: Optional[int]) -> Optional[str]:
@@ -532,12 +536,14 @@ def contract_detail(db: Session, contract_id: int) -> dict:
     sids = [l["stock_id"] for l in lines]
     prices = _list_prices(db, info["price_list_id"], sids)
     vat_pack = _vat_and_pack(db, sids)
+    docs = proposals.for_deal_lines(db, [l["line_id"] for l in lines])
     for l in lines:
+        l["prop_docs"] = docs.get(l["line_id"], [])
         lp = prices.get(l["stock_id"])
         l["list_incl"] = lp["incl"] if lp else None
         l["list_excl"] = lp["excl"] if lp else None
         # For the click-to-see incl / excl box on the contract screen (2026-12-08).
-        l["tax_rate"], l["pack_size"] = vat_pack.get(l["stock_id"], (0.0, 1.0))
+        l["tax_rate"], l["pack_size"], l["item_group"] = vat_pack.get(l["stock_id"], (0.0, 1.0, ""))
     pending = db.execute(text(f"""
         SELECT B.idBatch, B.cStatus, B.cDescription
         FROM {T_BATCH} B JOIN {T_TARGET} T ON T.idBatch = B.idBatch
@@ -664,6 +670,7 @@ def batch_summaries(db: Session, status: Optional[str] = None, batch_id: Optiona
         {where}
         ORDER BY CASE B.cStatus WHEN 'SUBMITTED' THEN 0 WHEN 'DRAFT' THEN 1 ELSE 2 END, B.idBatch DESC
     """), params).mappings().all()
+    nums = proposals.numbers_for_batches(db, "DEAL", [int(r["idBatch"]) for r in rows])
     return [{
         "id": int(r["idBatch"]), "description": r["cDescription"] or "", "status": r["cStatus"],
         "kind": r.get("cKind") or "NEW",
@@ -684,6 +691,9 @@ def batch_summaries(db: Session, status: Optional[str] = None, batch_id: Optiona
         "sent_back_note": r["ReturnedNote"] if r["LastEvent"] in ("RETURNED", "REVISED") else None,
         # Changed since it was sent back: it may be sent again.
         "revised": r["cStatus"] == "DRAFT" and r["LastEvent"] == "REVISED",
+        # Prop Doc (2026-12-10): the numbers linked, or the app's own reason.
+        "prop_docs": nums.get(int(r["idBatch"]), ""),
+        "no_proposal_reason": r.get("cNoProposalReason"),
     } for r in rows]
 
 
@@ -773,7 +783,8 @@ def batch_detail(db: Session, batch_id: int) -> dict:
     return {**s, "target_list": targets, "changes": changes, "removed_at_approval": removed,
             "history": [{"event": h["cEvent"], "by": h["cBy"], "at": _iso(h["dtAt"]), "note": h["cNote"]}
                         for h in history],
-            "write_log": log}
+            "write_log": log,
+            "proposals": proposals.for_batch(db, "DEAL", batch_id)}
 
 
 def _validate_targets(db: Session, targets: List[dict]) -> List[dict]:
@@ -1025,6 +1036,7 @@ def submit_batch(db: Session, batch_id: int, username: str) -> None:
         raise HTTPException(409, "Nothing has changed since it was sent back. Change something first.")
     _require_lines(db, batch_id)
     _require_dates_ok(db, batch_id)
+    proposals.require_proposal(db, "DEAL", batch_id)     # Prop Doc (2026-12-10)
     db.execute(text(f"UPDATE {T_BATCH} SET cStatus = 'SUBMITTED' WHERE idBatch = :b AND cStatus = 'DRAFT'"),
                {"b": batch_id})
     db.execute(text(f"DELETE FROM {T_SUBMITTED} WHERE idBatch = :b"), {"b": batch_id})
@@ -1254,6 +1266,7 @@ def approve_batch(db: Session, batch_id: int, username: str) -> dict:
         raise HTTPException(409, f"Deal load {batch_id} is {b['cStatus'].lower()}.")
     _require_lines(db, batch_id)
     _require_dates_ok(db, batch_id)
+    proposals.require_proposal(db, "DEAL", batch_id)     # Prop Doc (2026-12-10)
     agent = _agent_id(db, username)
     counts: Dict[str, int] = {}
 

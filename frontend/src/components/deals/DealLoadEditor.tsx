@@ -40,6 +40,8 @@ import { DotPopover, MenuPopover } from "../PriceBatchEditor";
 import { Toast } from "../Toast";
 import { IncExToggle } from "../IncExToggle";
 import { VatHover, bothVat } from "../VatHover";
+import { GroupFilter } from "../GroupFilter";
+import { BatchPropDocs } from "../proposals/PropDocParts";
 import {
   ACTION_CLS,
   EVENT_TEXT,
@@ -114,6 +116,7 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
   const [defaultAs, setDefaultAs] = useState<EntryMode>("P");
   const [catalog, setCatalog] = useState<DealCatalog | null>(null);
   const [search, setSearch] = useState("");
+  const [groups, setGroups] = useState<Set<string>>(new Set());
   const [onlyLoad, setOnlyLoad] = useState(false);
   const loadedOnce = useRef(false);
   const [picked, setPicked] = useState<Set<string>>(new Set());
@@ -208,7 +211,8 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
 
   const q = search.trim().toLowerCase();
   const matches = (i: DealCatalogItem) =>
-    !q || i.code.toLowerCase().includes(q) || i.description.toLowerCase().includes(q) || i.item_group.toLowerCase().includes(q);
+    (groups.size === 0 || groups.has(i.item_group)) &&
+    (!q || i.code.toLowerCase().includes(q) || i.description.toLowerCase().includes(q) || i.item_group.toLowerCase().includes(q));
   // New deals: one row per catalog item. A change to existing deals
   // (2026-12-08): one row per line, so two ticked deals of one item are two
   // rows (sorted by code, then the deal's date).
@@ -578,6 +582,25 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
         </div>
       )}
 
+      {/* The customer's proposal behind this load (2026-12-10): needed before
+          it can be sent for approval or approved. */}
+      {d && (
+        <div className="self-start">
+          <BatchPropDocs
+            kind="DEAL"
+            batchId={loadId}
+            editable={editable}
+            noProposalReason={d.no_proposal_reason}
+            newDefaults={{
+              title: description || undefined,
+              date_from: eff || undefined,
+              date_to: exp || undefined,
+              target_code: targets.map((t) => t.code).join(", ") || undefined,
+            }}
+          />
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center gap-2 text-xs">
         {kind === "NEW" ? (
           <>
@@ -668,6 +691,7 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
         )}
 
         <input className="input" style={{ width: 150 }} placeholder="Search item…" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <GroupFilter groups={items.map((i) => i.item_group)} value={groups} onChange={setGroups} />
         {/* Totals and tools */}
         <span className="ml-auto text-gray-600">
           <b>{lineCount}</b> line{lineCount === 1 ? "" : "s"}
@@ -868,7 +892,7 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
                     {/* Now */}
                     <td className="px-2 py-0.5 text-right font-mono border-l border-gray-100">
                       {it.list_incl != null ? (
-                        <VatHover label="Price list (as in Evolution)" incl={it.list_incl} excl={it.list_excl} packSize={it.pack_size}>
+                        <VatHover label="Price list" incl={it.list_incl} excl={it.list_excl} packSize={it.pack_size}>
                           {show(it.list_incl)}
                         </VatHover>
                       ) : <span className="text-gray-400">—</span>}

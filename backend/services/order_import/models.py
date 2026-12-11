@@ -19,6 +19,7 @@ LineStatus = Literal[
     "VAT_MISMATCH",     # order VAT rate differs from the item's tax type
     "PARSE_ERROR",      # the line couldn't be read reliably from the PDF
     "EXCLUDED",         # crates (999000): not charged — left off the order and the PO total
+    "REMOVED",          # a supervisor took a line with a price problem off the order
 ]
 
 # What a line whose PO price differs from ours is charged at:
@@ -122,6 +123,17 @@ class ImportLineResult(BaseModel):
     # Not charged (crates). Left off the order; its PO amount comes off the
     # PO total the order is compared with.
     excluded: bool = False
+    # A supervisor removed this line from the order because of its price
+    # problem (PO price vs ours: claim risk / undercharge, 2026-12-10). Like
+    # crates it's left off the order and its PO amount comes off the PO total
+    # (excluded is also True).
+    removed: bool = False
+    # The line's prices are a real problem, the kind that needs a supervisor:
+    # ours ABOVE the PO, or the PO more than 5c above ours (or no PO price).
+    # Only these can be removed; "differs" lines charged at ours
+    # automatically (PO up to 5c above) can't (user, 2026-12-10). Stays True
+    # after a supervisor has picked a price for the line.
+    removable: bool = False
     # Informational (not a problem): e.g. which price is charged and why.
     notes: List[str] = []
     # Our line amounts (charged price x qty)
@@ -156,6 +168,9 @@ class ImportTotals(BaseModel):
     #    price) move it by the difference (price_adjust_incl).
     excluded_qty: float = 0.0
     excluded_incl: float = 0.0
+    # Lines a supervisor removed (price problem): their PO units / amount.
+    removed_qty: float = 0.0
+    removed_incl: float = 0.0
     price_adjust_incl: float = 0.0
     # Lines charged the PO's own price, rounded DOWN to the cent per unit
     # (Pick n Pay line totals / OK Foods excl prices are fractions of a
@@ -251,6 +266,9 @@ class ImportValidateRequest(BaseModel):
     # Supervisor decisions per line_no on lines that round down to 0 crates.
     # Ignored for agents.
     pack_decisions: Dict[int, PackDecision] = {}
+    # Lines (line_no) a supervisor removes from the order because of their
+    # price problem. Ignored for agents and for lines whose prices agree.
+    removed_lines: List[int] = []
     # Set when a supervisor works on an order submitted for review.
     review_id: Optional[int] = None
 

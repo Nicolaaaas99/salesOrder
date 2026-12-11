@@ -139,6 +139,7 @@ _CREATE_RIGHTS = {
     "ORDER_ASSISTANT": ("orders.assistant",),
     "SALES_ORDER_ENTRY": ("orders.entry",),
     "ORDER_IMPORT": ("orders.import", "pricereview.approve"),
+    "SHOPRITE_EDI": ("orders.edi",),
 }
 # Editing / cancelling / rescheduling an order: either order screen.
 _EDIT = Depends(require_right("orders.assistant", "orders.entry"))
@@ -183,7 +184,7 @@ def place_order(
     # to corporate customers (the picker only offers those); re-check here so
     # a stale or hand-crafted request can't bypass it. Only on CREATE —
     # editing an existing order is unaffected.
-    if payload.source in ("SALES_ORDER_ENTRY", "ORDER_IMPORT") and not is_corporate_customer(
+    if payload.source in ("SALES_ORDER_ENTRY", "ORDER_IMPORT", "SHOPRITE_EDI") and not is_corporate_customer(
         db, payload.customer_account
     ):
         raise HTTPException(

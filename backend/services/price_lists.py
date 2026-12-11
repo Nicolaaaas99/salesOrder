@@ -24,7 +24,7 @@ open-orders check collects the open orders first, then joins their lines.
 from __future__ import annotations
 
 import logging
-from datetime import date
+from datetime import date, timedelta
 from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal
 from typing import Dict, Iterable, List, Optional
 
@@ -32,6 +32,7 @@ from fastapi import HTTPException
 from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
 
+from services import proposals
 from services.pricing import floor5, price5
 
 logger = logging.getLogger(__name__)
@@ -265,9 +266,9 @@ def batch_summaries(db: Session, status: Optional[str] = None,
         where, params = "WHERE B.cStatus = :status", {"status": status}
     rows = db.execute(text(
         f"""
-        SELECT B.idBatch, B.cDescription, B.dEffectiveDate, B.cStatus, B.cCreatedBy,
+        SELECT B.idBatch, B.cDescription, B.dEffectiveDate, B.dEvoDate, B.cStatus, B.cCreatedBy,
                B.dtCreatedAt, B.cUpdatedBy, B.dtUpdatedAt, B.cScheduledBy, B.dtScheduledAt,
-               B.cAppliedBy, B.dtAppliedAt, B.cCancelledBy, B.dtCancelledAt, B.cAdjustNote,
+               B.cAppliedBy, B.dtAppliedAt, B.cCancelledBy, B.dtCancelledAt, B.cAdjustNote, B.cNoProposalReason,
                Lists = STUFF((SELECT ', ' + L.cPriceListName FROM {T_LIST} L
                               WHERE L.idBatch = B.idBatch ORDER BY L.iSortOrder
                               FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 2, ''),
@@ -296,21 +297,27 @@ def batch_summaries(db: Session, status: Optional[str] = None,
         """
     ), params).mappings().all()
     today = date.today()
-    return [_summary(r, today) for r in rows]
+    nums = proposals.numbers_for_batches(db, "PRICE", [int(r["idBatch"]) for r in rows])
+    return [{**_summary(r, today), "prop_docs": nums.get(int(r["idBatch"]), "")} for r in rows]
 
 
 def _summary(r, today: date) -> dict:
     eff = r["dEffectiveDate"]
+    evo = r["dEvoDate"] or eff     # older batches: on the effective date
     return {
         "id": int(r["idBatch"]), "description": r["cDescription"] or "",
         "effective_date": _iso(eff), "status": r["cStatus"],
+        # "Update Evolution on" (2026-12-10).
+        "evo_date": _iso(evo),
         "lists": r["Lists"] or "", "changes": int(r["Changes"] or 0),
         "no_rows": int(r["NoRows"] or 0),
         # Scheduled, due and still not in Evolution: the job / start-up
         # run hasn't happened (or failed) -> the overdue warning.
-        "overdue": r["cStatus"] == "SCHEDULED" and eff is not None and eff <= today
+        "overdue": r["cStatus"] == "SCHEDULED" and evo is not None and evo <= today
                    and int(r["Pending"] or 0) > 0,
         "adjust_note": r["cAdjustNote"] or "",
+        # Made by the app itself (warehouse / PO fix): no Prop Doc needed.
+        "no_proposal_reason": r["cNoProposalReason"],
         "created_by": r["cCreatedBy"], "created_at": _iso(r["dtCreatedAt"]),
         "updated_by": r["cUpdatedBy"], "updated_at": _iso(r["dtUpdatedAt"]),
         "scheduled_by": r["cScheduledBy"], "scheduled_at": _iso(r["dtScheduledAt"]),
@@ -396,6 +403,7 @@ def batch_detail(db: Session, batch_id: int) -> dict:
         "history": [{"event": h["cEvent"], "by": h["cBy"], "at": _iso(h["dtAt"]), "note": h["cNote"]}
                     for h in history],
         "items": catalog,
+        "proposals": proposals.for_batch(db, "PRICE", batch_id),
     }
 
 
@@ -469,6 +477,30 @@ def _change_out(c) -> dict:
     }
 
 
+def default_evo_date(eff: date, today: Optional[date] = None) -> date:
+    """"Update Evolution on" (2026-12-10): the last working day (Mon-Fri)
+    before the effective date, so orders keyed in Evolution the day before
+    (Friday for Saturday and Monday) are already on the new price. Never
+    before today: already past = as soon as it's approved."""
+    today = today or date.today()
+    d = eff - timedelta(days=1)
+    while d.weekday() >= 5:      # Sat / Sun -> back to Friday
+        d -= timedelta(days=1)
+    return max(d, min(today, eff))
+
+
+def resolve_evo_date(evo: Optional[date], eff: date, today: Optional[date] = None) -> date:
+    """The date to store: the one given (not after the effective date, not
+    before today), else the default."""
+    today = today or date.today()
+    if evo is None:
+        return default_evo_date(eff, today)
+    if evo > eff:
+        raise HTTPException(400, "Update Evolution on can't be after the effective date: orders keyed in "
+                                 "Evolution from the effective date would still get the old price.")
+    return max(evo, min(today, eff))
+
+
 def _check_effective(eff: date) -> None:
     if eff < date.today():
         raise HTTPException(
@@ -477,16 +509,17 @@ def _check_effective(eff: date) -> None:
 
 
 def create_batch(db: Session, username: str, description: Optional[str],
-                 effective_date: date, price_list_ids: List[int]) -> int:
+                 effective_date: date, price_list_ids: List[int], evo_date: Optional[date] = None) -> int:
     _check_effective(effective_date)
     names = _validate_lists(db, price_list_ids)
     bid = db.execute(text(
         f"""
-        INSERT INTO {T_BATCH} (cDescription, dEffectiveDate, cStatus, cCreatedBy)
+        INSERT INTO {T_BATCH} (cDescription, dEffectiveDate, dEvoDate, cStatus, cCreatedBy)
         OUTPUT inserted.idBatch
-        VALUES (:d, :eff, 'DRAFT', :u)
+        VALUES (:d, :eff, :evo, 'DRAFT', :u)
         """
-    ), {"d": (description or "").strip()[:200] or None, "eff": effective_date, "u": username}).scalar()
+    ), {"d": (description or "").strip()[:200] or None, "eff": effective_date,
+        "evo": resolve_evo_date(evo_date, effective_date), "u": username}).scalar()
     _write_lists(db, int(bid), price_list_ids, names)
     db.commit()
     return int(bid)
@@ -517,7 +550,8 @@ def _write_lists(db: Session, batch_id: int, ids: List[int], names: Dict[int, st
 
 def save_batch(db: Session, batch_id: int, username: str, description: Optional[str],
                effective_date: date, price_list_ids: List[int],
-               adjust_note: Optional[str], changes: List[dict], can_approve: bool = False) -> None:
+               adjust_note: Optional[str], changes: List[dict], can_approve: bool = False,
+               evo_date: Optional[date] = None) -> None:
     """Replace a batch's header, lists and changes: a DRAFT, or one awaiting
     approval when the user may approve (the approver's changes are marked
     against the prices as sent). Every price is recalculated here from what
@@ -577,11 +611,12 @@ def save_batch(db: Session, batch_id: int, username: str, description: Optional[
     db.execute(text(
         f"""
         UPDATE {T_BATCH}
-        SET cDescription = :d, dEffectiveDate = :eff, cAdjustNote = :an,
+        SET cDescription = :d, dEffectiveDate = :eff, dEvoDate = :evo, cAdjustNote = :an,
             cUpdatedBy = :u, dtUpdatedAt = SYSDATETIME()
         WHERE idBatch = :b
         """
     ), {"d": (description or "").strip()[:200] or None, "eff": effective_date,
+        "evo": resolve_evo_date(evo_date, effective_date),
         "an": (adjust_note or "").strip()[:400] or None, "u": username, "b": batch_id})
     _write_lists(db, batch_id, price_list_ids, names)
     last_event = db.execute(text(
@@ -666,6 +701,7 @@ def schedule_batch(db: Session, batch_id: int, username: str) -> dict:
     n = db.execute(text(f"SELECT COUNT(*) FROM {T_CHANGE} WHERE idBatch = :b"), {"b": batch_id}).scalar()
     if not n:
         raise HTTPException(400, "The batch has no prices yet.")
+    proposals.require_proposal(db, "PRICE", batch_id)    # Prop Doc (2026-12-10)
     db.execute(text(
         f"""
         UPDATE {T_BATCH} SET cStatus = 'SCHEDULED', cScheduledBy = :u, dtScheduledAt = SYSDATETIME()
@@ -675,7 +711,8 @@ def schedule_batch(db: Session, batch_id: int, username: str) -> dict:
     _event(db, batch_id, "APPROVED", username)
     db.commit()
     result = None
-    if b["dEffectiveDate"] <= date.today():
+    # Its "Update Evolution on" day has come (or the effective date, older batches).
+    if (b.get("dEvoDate") or b["dEffectiveDate"]) <= date.today():
         result = apply_due(db, username)
     return {"applied_now": result}
 
@@ -741,6 +778,7 @@ def submit_batch(db: Session, batch_id: int, username: str) -> None:
     ), {"b": batch_id}).scalar()
     if last == "RETURNED":
         raise HTTPException(409, "Nothing has changed since it was sent back. Change something first.")
+    proposals.require_proposal(db, "PRICE", batch_id)    # Prop Doc (2026-12-10)
     db.execute(text(
         f"UPDATE {T_BATCH} SET cStatus = 'SUBMITTED' WHERE idBatch = :b AND cStatus = 'DRAFT'"
     ), {"b": batch_id})
@@ -865,7 +903,8 @@ def status(db: Session) -> dict:
         f"""
         SELECT COUNT(DISTINCT B.idBatch) AS batches, COUNT(*) AS changes
         FROM {T_BATCH} B JOIN {T_CHANGE} C ON C.idBatch = B.idBatch
-        WHERE B.cStatus = 'SCHEDULED' AND B.dEffectiveDate <= :today AND C.dtAppliedAt IS NULL
+        WHERE B.cStatus = 'SCHEDULED' AND COALESCE(B.dEvoDate, B.dEffectiveDate) <= :today
+          AND C.dtAppliedAt IS NULL
         """
     ), {"today": date.today()}).mappings().first()
     decimals = branch_price_decimals(db)

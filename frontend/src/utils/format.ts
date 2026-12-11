@@ -23,6 +23,11 @@ export function extractErrorMsg(err: any, fallback = "Unknown error"): string {
       })
       .join("; ");
   }
-  if (err?.message) return String(err.message);
+  // No message from the server (a crash, the server not running): the
+  // screen's own short text, never "Request failed with status code 500".
+  const status = err?.response?.status;
+  if (status >= 500) return `${fallback}. Try again in a moment.`;
+  if (!err?.response && err?.message === "Network Error") return `${fallback}: the server isn't answering.`;
+  if (err?.message && !/^Request failed with status code/.test(err.message)) return String(err.message);
   return fallback;
 }

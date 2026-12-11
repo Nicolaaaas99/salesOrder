@@ -212,7 +212,10 @@ def my_badges(
     from services import price_lists as pl
     from services.order_import import store
 
-    reviews = store.count_pending_reviews(db) if "pricereview.approve" in rights else 0
+    reviews = (
+        store.count_pending_reviews(db, include_edi="orders.edi" in rights)
+        if "pricereview.approve" in rights else 0
+    )
     to_approve = sent_back = 0
     if "pricing.approve" in rights:
         to_approve = pl.count_awaiting_approval(db)

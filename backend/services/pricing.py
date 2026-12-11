@@ -120,7 +120,7 @@ def resolve_customer_prices(
     sql = text(
         """
         SELECT P.StockCode, P.WhseCode, P.ExclPrice, P.InclPrice, P.PriceSource,
-               P.ScheduledChangeID, P.ScheduledFrom,
+               P.ScheduledChangeID, P.ScheduledFrom, P.EvoAheadBatchID, P.EvoAheadFrom,
                ItemTaxRate = TX.TaxRate
         FROM [SOAssistant].dbo._fn_SOCustomerPriceAsOf(:as_of) P
         -- Item's own VAT rate (master stock-details row, the same source the
@@ -157,6 +157,8 @@ def resolve_customer_prices(
         sched = dict(
             scheduled_change_id=r["ScheduledChangeID"],
             scheduled_from=r["ScheduledFrom"],
+            evo_ahead_batch_id=r["EvoAheadBatchID"],
+            evo_ahead_from=r["EvoAheadFrom"],
         )
 
         if normalized_whse:

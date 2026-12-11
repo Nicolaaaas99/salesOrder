@@ -477,6 +477,16 @@ IF COL_LENGTH('[SOAssistant].dbo._tb_SOPriceChange', 'cInclExcl') IS NULL
         CONSTRAINT CK__tb_SOPriceChange_IE CHECK (cInclExcl IN ('I', 'E'));
 GO
 
+-- 2026-12-10: "Update Evolution on" — the day the batch is written to
+-- Evolution, normally the last working day before the effective date, so
+-- orders keyed in Evolution today for tomorrow's delivery are already on the
+-- new price. NULL (batches before this) = the effective date. Until the
+-- effective date the app keeps charging the OLD price for earlier deliveries
+-- (from the apply log, per warehouse — _fn_SOCustomerPriceAsOf).
+IF COL_LENGTH('[SOAssistant].dbo._tb_SOPriceBatch', 'dEvoDate') IS NULL
+    ALTER TABLE [SOAssistant].dbo._tb_SOPriceBatch ADD dEvoDate DATE NULL;
+GO
+
 IF OBJECT_ID('[SOAssistant].dbo._tb_SOPriceApplyLog', 'U') IS NULL
 BEGIN
     CREATE TABLE [SOAssistant].dbo._tb_SOPriceApplyLog (
@@ -853,6 +863,120 @@ BEGIN
 END;
 GO
 
+-- =============================================================================
+-- Prop Docs (2026-12-10): the customer's Proposal Document behind a deal load
+-- or price batch — a number and its PDFs (the worksheet, the signed copy, a
+-- correction, an extension). Loads / batches LINK to a proposal (one
+-- agreement often spans several loads); existing deal lines / list prices
+-- can be linked later. A load / batch can't be sent for approval or approved
+-- without one (services/proposals.require_proposal), except fixes the app
+-- makes itself (cNoProposalReason). Files are never deleted: "removed" with
+-- a reason, kept for the record.
+-- =============================================================================
+IF OBJECT_ID('[SOAssistant].dbo._tb_SOProposal', 'U') IS NULL
+BEGIN
+    CREATE TABLE [SOAssistant].dbo._tb_SOProposal (
+        idProposal   INT IDENTITY(1,1) NOT NULL,
+        cNumber      NVARCHAR(50)   NOT NULL,   -- the Prop Doc No
+        cTitle       NVARCHAR(200)  NULL,
+        cTargetType  VARCHAR(10)    NULL,       -- CUSTOMER / GROUP / PRICELIST (optional, for search)
+        iTargetID    INT            NULL,
+        cTargetCode  NVARCHAR(60)   NULL,
+        dFrom        DATE           NULL,       -- the period agreed (optional)
+        dTo          DATE           NULL,
+        cNotes       NVARCHAR(1000) NULL,
+        cCreatedBy   VARCHAR(50)    NOT NULL,
+        dtCreatedAt  DATETIME2(0)   NOT NULL CONSTRAINT DF__tb_SOProposal_At DEFAULT (SYSDATETIME()),
+        cUpdatedBy   VARCHAR(50)    NULL,
+        dtUpdatedAt  DATETIME2(0)   NULL,
+        CONSTRAINT PK__tb_SOProposal PRIMARY KEY CLUSTERED (idProposal)
+    );
+    CREATE INDEX IX__tb_SOProposal_Number ON [SOAssistant].dbo._tb_SOProposal (cNumber);
+END;
+GO
+
+IF OBJECT_ID('[SOAssistant].dbo._tb_SOProposalFile', 'U') IS NULL
+BEGIN
+    CREATE TABLE [SOAssistant].dbo._tb_SOProposalFile (
+        idFile          INT IDENTITY(1,1) NOT NULL,
+        idProposal      INT            NOT NULL,
+        cFileName       NVARCHAR(260)  NOT NULL,
+        iSizeBytes      INT            NOT NULL,
+        cSha256         CHAR(64)       NOT NULL,
+        bData           VARBINARY(MAX) NOT NULL,   -- PDF only (checked on upload)
+        cNote           NVARCHAR(200)  NULL,       -- e.g. "signed", "extension to 08/01/2027"
+        cUploadedBy     VARCHAR(50)    NOT NULL,
+        dtUploadedAt    DATETIME2(0)   NOT NULL CONSTRAINT DF__tb_SOProposalFile_At DEFAULT (SYSDATETIME()),
+        bRemoved        BIT            NOT NULL CONSTRAINT DF__tb_SOProposalFile_Rem DEFAULT (0),
+        cRemovedBy      VARCHAR(50)    NULL,
+        dtRemovedAt     DATETIME2(0)   NULL,
+        cRemovedReason  NVARCHAR(200)  NULL,
+        CONSTRAINT PK__tb_SOProposalFile PRIMARY KEY CLUSTERED (idFile),
+        CONSTRAINT FK__tb_SOProposalFile_P FOREIGN KEY (idProposal)
+            REFERENCES [SOAssistant].dbo._tb_SOProposal (idProposal),
+        CONSTRAINT UQ__tb_SOProposalFile_Sha UNIQUE (idProposal, cSha256)
+    );
+END;
+GO
+
+-- What a proposal backs: a deal load, a price batch, or (linked later) an
+-- existing Evolution deal line / list price. Exactly one target per row.
+IF OBJECT_ID('[SOAssistant].dbo._tb_SOProposalLink', 'U') IS NULL
+BEGIN
+    CREATE TABLE [SOAssistant].dbo._tb_SOProposalLink (
+        idLink        INT IDENTITY(1,1) NOT NULL,
+        idProposal    INT           NOT NULL,
+        idDealBatch   INT           NULL,
+        idPriceBatch  INT           NULL,
+        iVDLnID       INT           NULL,       -- _etblVDLnAR.IDVDLn
+        iPriceListID  INT           NULL,       -- with iStockID: a list price
+        iStockID      INT           NULL,
+        cLinkedBy     VARCHAR(50)   NOT NULL,
+        dtLinkedAt    DATETIME2(0)  NOT NULL CONSTRAINT DF__tb_SOProposalLink_At DEFAULT (SYSDATETIME()),
+        CONSTRAINT PK__tb_SOProposalLink PRIMARY KEY CLUSTERED (idLink),
+        CONSTRAINT FK__tb_SOProposalLink_P FOREIGN KEY (idProposal)
+            REFERENCES [SOAssistant].dbo._tb_SOProposal (idProposal),
+        CONSTRAINT CK__tb_SOProposalLink_One CHECK (
+            (CASE WHEN idDealBatch IS NULL THEN 0 ELSE 1 END)
+          + (CASE WHEN idPriceBatch IS NULL THEN 0 ELSE 1 END)
+          + (CASE WHEN iVDLnID IS NULL THEN 0 ELSE 1 END)
+          + (CASE WHEN iPriceListID IS NULL THEN 0 ELSE 1 END) = 1
+          AND (iPriceListID IS NULL OR iStockID IS NOT NULL))
+    );
+    CREATE INDEX IX__tb_SOProposalLink_P ON [SOAssistant].dbo._tb_SOProposalLink (idProposal);
+    CREATE INDEX IX__tb_SOProposalLink_Deal ON [SOAssistant].dbo._tb_SOProposalLink (idDealBatch) WHERE idDealBatch IS NOT NULL;
+    CREATE INDEX IX__tb_SOProposalLink_Price ON [SOAssistant].dbo._tb_SOProposalLink (idPriceBatch) WHERE idPriceBatch IS NOT NULL;
+    CREATE INDEX IX__tb_SOProposalLink_Line ON [SOAssistant].dbo._tb_SOProposalLink (iVDLnID) WHERE iVDLnID IS NOT NULL;
+    CREATE INDEX IX__tb_SOProposalLink_ListPrice ON [SOAssistant].dbo._tb_SOProposalLink (iPriceListID, iStockID) WHERE iPriceListID IS NOT NULL;
+END;
+GO
+
+-- 2026-12-10: a link made by mistake can be taken off — with a reason, kept
+-- on record (never deleted), by someone with the "proposals.unlink" right
+-- (supervisors). Only a draft's link is simply deleted (nothing happened yet).
+IF COL_LENGTH('[SOAssistant].dbo._tb_SOProposalLink', 'bRemoved') IS NULL
+    ALTER TABLE [SOAssistant].dbo._tb_SOProposalLink ADD
+        bRemoved        BIT            NOT NULL CONSTRAINT DF__tb_SOProposalLink_Rem DEFAULT (0),
+        cRemovedBy      VARCHAR(50)    NULL,
+        dtRemovedAt     DATETIME2(0)   NULL,
+        cRemovedReason  NVARCHAR(200)  NULL;
+GO
+
+-- A load / batch made by the app itself (warehouse fix, PO fix) needs no
+-- proposal: the reason is recorded instead.
+IF COL_LENGTH('[SOAssistant].dbo._tb_SODealBatch', 'cNoProposalReason') IS NULL
+    ALTER TABLE [SOAssistant].dbo._tb_SODealBatch ADD cNoProposalReason NVARCHAR(200) NULL;
+GO
+IF COL_LENGTH('[SOAssistant].dbo._tb_SOPriceBatch', 'cNoProposalReason') IS NULL
+    ALTER TABLE [SOAssistant].dbo._tb_SOPriceBatch ADD cNoProposalReason NVARCHAR(200) NULL;
+GO
+-- Deal line -> the load that wrote it (Prop Doc lookup, item 6).
+IF NOT EXISTS (SELECT 1 FROM [SOAssistant].sys.indexes WHERE name = 'IX__tb_SODealWriteLog_Line'
+               AND object_id = OBJECT_ID('[SOAssistant].dbo._tb_SODealWriteLog'))
+    CREATE INDEX IX__tb_SODealWriteLog_Line ON [SOAssistant].dbo._tb_SODealWriteLog (iVDLnID)
+        INCLUDE (idBatch, cAction) WHERE iVDLnID IS NOT NULL;
+GO
+
 -- Price Alerts -> Broken Price-List Rows -> Fix (2026-11-18): a row whose
 -- stored incl doesn't equal excl + VAT corrected straight in Evolution
 -- (keep the excl and correct the incl, or the reverse). Old + new kept here.
@@ -945,7 +1069,8 @@ BEGIN
     FROM dbo._tb_SOPriceChange C
     JOIN dbo._tb_SOPriceBatch B ON B.idBatch = C.idBatch
     WHERE B.cStatus = 'SCHEDULED'
-      AND B.dEffectiveDate <= @today
+      -- Due on its "Update Evolution on" day (2026-12-10), else its effective date.
+      AND COALESCE(B.dEvoDate, B.dEffectiveDate) <= @today
       AND C.dtAppliedAt IS NULL;
 
     -- Superseded: a later change for the same item + list wins.
@@ -1020,7 +1145,7 @@ BEGIN
     SET cStatus = 'APPLIED', dtAppliedAt = @now, cAppliedBy = @AppliedBy
     FROM dbo._tb_SOPriceBatch B
     WHERE B.cStatus = 'SCHEDULED'
-      AND B.dEffectiveDate <= @today
+      AND COALESCE(B.dEvoDate, B.dEffectiveDate) <= @today
       AND NOT EXISTS (SELECT 1 FROM dbo._tb_SOPriceChange C
                       WHERE C.idBatch = B.idBatch AND C.dtAppliedAt IS NULL);
 
@@ -1058,8 +1183,8 @@ AS RETURN (
         PR.iStockID,
         PR.StockCode,
         PR.WhseCode,
-        ExclPrice   = COALESCE(VD.fPriceDiscExcl, SP.fNewPriceExcl, PR.fExclPrice),
-        InclPrice   = COALESCE(VD.fPriceDiscIncl, SP.fNewPriceIncl, PR.fInclPrice),
+        ExclPrice   = COALESCE(VD.fPriceDiscExcl, SP.fNewPriceExcl, PV.fNewPriceExcl, EA.fOldPriceExcl, PR.fExclPrice),
+        InclPrice   = COALESCE(VD.fPriceDiscIncl, SP.fNewPriceIncl, PV.fNewPriceIncl, EA.fOldPriceIncl, PR.fInclPrice),
         PriceSource = CASE WHEN VD.StockCode IS NOT NULL
                            THEN VD.DealType ELSE 'Price List' END,
         -- Set when the price list price is a SCHEDULED change (Pricing tab)
@@ -1067,10 +1192,53 @@ AS RETURN (
         -- the order recorded in _tb_SOPriceScheduledUse. NULL for deals.
         ScheduledChangeID = CASE WHEN VD.StockCode IS NULL THEN SP.idChange END,
         ScheduledBatchID  = CASE WHEN VD.StockCode IS NULL THEN SP.idBatch END,
-        ScheduledFrom     = CASE WHEN VD.StockCode IS NULL THEN SP.dEffectiveDate END
+        ScheduledFrom     = CASE WHEN VD.StockCode IS NULL THEN SP.dEffectiveDate END,
+        -- Evolution already has a LATER price (written on its "Update
+        -- Evolution on" day): this delivery gets the price before it; the
+        -- batch and the date the new one starts (2026-12-10). NULL otherwise.
+        EvoAheadBatchID = CASE WHEN VD.StockCode IS NULL AND SP.idChange IS NULL AND EA.idBatch IS NOT NULL
+                               THEN EA.idBatch END,
+        EvoAheadFrom    = CASE WHEN VD.StockCode IS NULL AND SP.idChange IS NULL AND EA.idBatch IS NOT NULL
+                               THEN EA.dEffectiveDate END
     FROM [BA_00_LPD_CON].dbo.Client CL
     JOIN [SOAssistant].dbo._vw_SOPriceListPrices PR
           ON PR.iPriceListNameID = CL.iARPriceListNameID
+    -- 2026-12-10: a batch written to Evolution BEFORE its effective date
+    -- (its "Update Evolution on" day) that starts after this delivery date:
+    -- Evolution is ahead. The first such batch's OLD price in this
+    -- warehouse (logged just before the update) is the price for this
+    -- delivery... (EA). Only batches with an earlier update day; the status
+    -- index seeks (cStatus, dEffectiveDate), then the change and its log by key.
+    OUTER APPLY (
+        SELECT TOP 1 B.idBatch, B.dEffectiveDate, C.dtAppliedAt,
+               CAST(L.fOldPriceExcl AS DECIMAL(19, 5)) AS fOldPriceExcl,
+               CAST(L.fOldPriceIncl AS DECIMAL(19, 5)) AS fOldPriceIncl
+        FROM [SOAssistant].dbo._tb_SOPriceBatch B
+        JOIN [SOAssistant].dbo._tb_SOPriceChange C
+             ON C.idBatch = B.idBatch AND C.iPriceListID = PR.iPriceListNameID AND C.iStockID = PR.iStockID
+        JOIN [SOAssistant].dbo._tb_SOPriceApplyLog L
+             ON L.idChange = C.idChange AND L.cWhseCode = PR.WhseCode COLLATE DATABASE_DEFAULT
+        WHERE B.cStatus IN ('SCHEDULED', 'APPLIED')
+          AND B.dEffectiveDate > @asOf
+          AND B.dEvoDate < B.dEffectiveDate
+          AND C.cApplyResult = 'APPLIED'
+        ORDER BY B.dEffectiveDate, C.idChange
+    ) EA
+    -- ...unless another batch's price starts on or before this delivery and
+    -- was due in the same update (or later) — e.g. a Friday price replaced in
+    -- Evolution by Monday's on the same Friday run (SUPERSEDED): that one (PV).
+    OUTER APPLY (
+        SELECT TOP 1 C.fNewPriceExcl, C.fNewPriceIncl
+        FROM [SOAssistant].dbo._tb_SOPriceChange C
+        JOIN [SOAssistant].dbo._tb_SOPriceBatch B ON B.idBatch = C.idBatch
+        WHERE EA.idBatch IS NOT NULL
+          AND C.iPriceListID = PR.iPriceListNameID AND C.iStockID = PR.iStockID
+          AND B.cStatus IN ('SCHEDULED', 'APPLIED')
+          AND B.dEffectiveDate <= @asOf
+          AND C.cApplyResult IN ('APPLIED', 'SUPERSEDED')
+          AND C.dtAppliedAt >= EA.dtAppliedAt
+        ORDER BY B.dEffectiveDate DESC, B.dtScheduledAt DESC, C.idChange DESC
+    ) PV
     -- A scheduled price-list change effective on or before the DELIVERY
     -- date (@asOf) but not yet written to Evolution (that happens on the
     -- effective date): an order captured on the 13th for delivery on the
@@ -2040,26 +2208,28 @@ BEGIN
         bAuto             BIT            NOT NULL,
         CONSTRAINT PK_SOImportPriceDecision PRIMARY KEY CLUSTERED (idPriceDecision),
         CONSTRAINT CK_SOImportPriceDecision_Choice
-            CHECK (cChoice IN ('PO', 'EVOLUTION', 'OVERRIDE'))
+            CHECK (cChoice IN ('PO', 'EVOLUTION', 'OVERRIDE', 'REMOVED'))
     );
     CREATE INDEX IX_SOImportPriceDecision_Item
         ON [SOAssistant].dbo._tb_SOImportPriceDecision (cScope, cStockCode, dtCreatedAt);
 END;
 GO
 
--- Rebuild the choice constraint on tables created before 'OVERRIDE' existed.
+-- Rebuild the choice constraint on tables created before 'OVERRIDE' /
+-- 'REMOVED' existed. REMOVED (2026-12-10): a supervisor took the line off the
+-- order because of its price problem; fChargedIncl = 0.
 IF EXISTS (
     SELECT 1 FROM sys.check_constraints
     WHERE name = 'CK_SOImportPriceDecision_Choice'
       AND parent_object_id = OBJECT_ID('[SOAssistant].dbo._tb_SOImportPriceDecision')
-      AND OBJECT_DEFINITION(object_id) NOT LIKE '%OVERRIDE%'
+      AND OBJECT_DEFINITION(object_id) NOT LIKE '%REMOVED%'
 )
 BEGIN
     ALTER TABLE [SOAssistant].dbo._tb_SOImportPriceDecision
         DROP CONSTRAINT CK_SOImportPriceDecision_Choice;
     ALTER TABLE [SOAssistant].dbo._tb_SOImportPriceDecision
         ADD CONSTRAINT CK_SOImportPriceDecision_Choice
-            CHECK (cChoice IN ('PO', 'EVOLUTION', 'OVERRIDE'));
+            CHECK (cChoice IN ('PO', 'EVOLUTION', 'OVERRIDE', 'REMOVED'));
 END;
 GO
 
@@ -2190,6 +2360,268 @@ IF NOT EXISTS (
 )
     CREATE INDEX IX_SOImportDocument_Order
         ON [SOAssistant].dbo._tb_SOImportDocument (cOrderNum);
+GO
+
+-- -----------------------------------------------------------------------------
+-- Shoprite (Checkers) EDI order download (services/shoprite_edi, 2026-12-09).
+--
+-- An admin clicks "Fetch Shoprite orders": the raw API response is stored in
+-- _tb_SOEdiBatch FIRST, then each order's own JSON goes into
+-- _tb_SOImportDocument (like an uploaded PDF, "Source document") and gets an
+-- inbox row in _tb_SOEdiOrder. Opening an inbox order runs the normal Order
+-- Import checks. Acknowledging (admin only, QA only for now) is a separate
+-- click. Every API call and admin action is logged in _tb_SOEdiLog. A login
+-- error blocks further calls (_tb_SOEdiState) until an admin clears it.
+-- All small tables, read on button clicks / screen open only.
+-- -----------------------------------------------------------------------------
+IF OBJECT_ID('[SOAssistant].dbo._tb_SOEdiBatch', 'U') IS NULL
+BEGIN
+    CREATE TABLE [SOAssistant].dbo._tb_SOEdiBatch (
+        idBatch        INT IDENTITY(1,1) NOT NULL,
+        cSource        VARCHAR(20)    NOT NULL,   -- SHOPRITE
+        cEnv           VARCHAR(10)    NOT NULL,   -- QA / PROD
+        cFetchedBy     VARCHAR(50)    NOT NULL,
+        dtFetchedAt    DATETIME2(7)   NOT NULL
+            CONSTRAINT DF_SOEdiBatch_dt DEFAULT (sysdatetime()),
+        iOrders        INT            NOT NULL,
+        cSha256        CHAR(64)       NOT NULL,
+        cRawJson       NVARCHAR(MAX)  NOT NULL,   -- the response exactly as received
+        CONSTRAINT PK_SOEdiBatch PRIMARY KEY CLUSTERED (idBatch)
+    );
+END;
+GO
+
+-- 2026-12-10: the download is kept forever, but compressed and only once.
+-- bRawGzip = the response exactly as received, UTF-8 + gzip (~10x smaller
+-- than the NVARCHAR text); iRawBytes its size before; a fetch whose response
+-- is byte-for-byte one already stored (same cSha256) keeps no copy and points
+-- to it (iSameAsBatchID). cRawJson is only left on rows stored before this;
+-- they are compacted by the next fetch (services/shoprite_edi/inbox.py).
+IF COL_LENGTH('[SOAssistant].dbo._tb_SOEdiBatch', 'bRawGzip') IS NULL
+BEGIN
+    ALTER TABLE [SOAssistant].dbo._tb_SOEdiBatch ALTER COLUMN cRawJson NVARCHAR(MAX) NULL;
+    ALTER TABLE [SOAssistant].dbo._tb_SOEdiBatch ADD
+        bRawGzip        VARBINARY(MAX) NULL,
+        iRawBytes       INT            NULL,
+        iSameAsBatchID  INT            NULL;
+END;
+GO
+IF NOT EXISTS (SELECT 1 FROM [SOAssistant].sys.indexes WHERE name = 'IX_SOEdiBatch_Sha'
+               AND object_id = OBJECT_ID('[SOAssistant].dbo._tb_SOEdiBatch'))
+    CREATE INDEX IX_SOEdiBatch_Sha ON [SOAssistant].dbo._tb_SOEdiBatch (cEnv, cSha256);
+GO
+
+IF OBJECT_ID('[SOAssistant].dbo._tb_SOEdiOrder', 'U') IS NULL
+BEGIN
+    CREATE TABLE [SOAssistant].dbo._tb_SOEdiOrder (
+        idEdiOrder        INT IDENTITY(1,1) NOT NULL,
+        cSource           VARCHAR(20)    NOT NULL,
+        cEnv              VARCHAR(10)    NOT NULL,
+        cOrderNumber      VARCHAR(30)    NOT NULL,   -- Shoprite's order number (= ExtOrderNum)
+        cOrderHeaderId    VARCHAR(30)    NULL,
+        cDepot            VARCHAR(20)    NULL,       -- 9515875 DIRECT / 9515876 DC
+        cOrderType        VARCHAR(30)    NULL,
+        cStoreCode        VARCHAR(20)    NULL,
+        cStoreName        NVARCHAR(100)  NULL,
+        dOrderDate        DATE           NULL,
+        dDeliveryDate     DATE           NULL,
+        iLines            INT            NOT NULL,
+        fTotalIncl        FLOAT          NULL,
+        iDocumentID       INT            NOT NULL,   -- _tb_SOImportDocument (latest copy)
+        -- Our generated PO PDF of that JSON (_tb_SOImportDocument), opened as
+        -- the "Source document". NULL until made (orders fetched before
+        -- 2026-12-10 get it the first time they're opened).
+        iPdfDocumentID    INT            NULL,
+        iBatchID          INT            NOT NULL,   -- _tb_SOEdiBatch it first came in
+        dtFirstSeen       DATETIME2(7)   NOT NULL
+            CONSTRAINT DF_SOEdiOrder_first DEFAULT (sysdatetime()),
+        dtLastSeen        DATETIME2(7)   NOT NULL
+            CONSTRAINT DF_SOEdiOrder_last DEFAULT (sysdatetime()),
+        iTimesSeen        INT            NOT NULL
+            CONSTRAINT DF_SOEdiOrder_seen DEFAULT (1),
+        -- A later download of the same order number had different content.
+        bChanged          BIT            NOT NULL
+            CONSTRAINT DF_SOEdiOrder_changed DEFAULT (0),
+        cStatus           VARCHAR(12)    NOT NULL
+            CONSTRAINT DF_SOEdiOrder_status DEFAULT ('NEW'),   -- NEW / DISMISSED
+        cStatusBy         VARCHAR(50)    NULL,
+        dtStatusAt        DATETIME2(7)   NULL,
+        cStatusNote       NVARCHAR(400)  NULL,
+        dtAcknowledgedAt  DATETIME2(7)   NULL,
+        cAcknowledgedBy   VARCHAR(50)    NULL,
+        cAckResponse      NVARCHAR(400)  NULL,
+        CONSTRAINT PK_SOEdiOrder PRIMARY KEY CLUSTERED (idEdiOrder),
+        CONSTRAINT UX_SOEdiOrder_Number UNIQUE (cSource, cEnv, cOrderNumber),
+        CONSTRAINT CK_SOEdiOrder_Status CHECK (cStatus IN ('NEW', 'DISMISSED'))
+    );
+END;
+GO
+
+-- Idempotent migration (2026-12-10): the generated PO PDF next to the JSON.
+IF COL_LENGTH('[SOAssistant].dbo._tb_SOEdiOrder', 'iPdfDocumentID') IS NULL
+    ALTER TABLE [SOAssistant].dbo._tb_SOEdiOrder ADD iPdfDocumentID INT NULL;
+GO
+
+-- Idempotent migration (2026-12-10): the stored result of checking the order
+-- (the Order Import checks, run at fetch and on "Re-check"), so the inbox
+-- shows each open order's problem lines without opening it.
+--   cCheckAccount  the customer it was checked for (picked by store code, or
+--                  chosen by a user); cCheckWhse the warehouse (customer's DC)
+--   cCheckJson     summary: order issues + the lines needing attention
+--   iProblemLines / bCanCreate / dtCheckedAt  for the list
+IF COL_LENGTH('[SOAssistant].dbo._tb_SOEdiOrder', 'cCheckJson') IS NULL
+    ALTER TABLE [SOAssistant].dbo._tb_SOEdiOrder ADD
+        cCheckAccount  VARCHAR(20)   NULL,
+        cCheckWhse     VARCHAR(20)   NULL,
+        cCheckJson     NVARCHAR(MAX) NULL,
+        iProblemLines  INT           NULL,
+        bCanCreate     BIT           NULL,
+        dtCheckedAt    DATETIME2(7)  NULL;
+GO
+
+-- Find Orders searches by order / delivery date.
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_SOEdiOrder_OrderDate'
+               AND object_id = OBJECT_ID('[SOAssistant].dbo._tb_SOEdiOrder'))
+    CREATE INDEX IX_SOEdiOrder_OrderDate
+        ON [SOAssistant].dbo._tb_SOEdiOrder (cSource, cEnv, dOrderDate);
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_SOEdiOrder_DeliveryDate'
+               AND object_id = OBJECT_ID('[SOAssistant].dbo._tb_SOEdiOrder'))
+    CREATE INDEX IX_SOEdiOrder_DeliveryDate
+        ON [SOAssistant].dbo._tb_SOEdiOrder (cSource, cEnv, dDeliveryDate);
+GO
+
+IF OBJECT_ID('[SOAssistant].dbo._tb_SOEdiLog', 'U') IS NULL
+BEGIN
+    CREATE TABLE [SOAssistant].dbo._tb_SOEdiLog (
+        idLog          INT IDENTITY(1,1) NOT NULL,
+        dtAt           DATETIME2(7)   NOT NULL
+            CONSTRAINT DF_SOEdiLog_dt DEFAULT (sysdatetime()),
+        cSource        VARCHAR(20)    NOT NULL,
+        cEnv           VARCHAR(10)    NOT NULL,
+        cUsername      VARCHAR(50)    NOT NULL,
+        -- FETCH / ACK / LOGIN_BLOCK / CLEAR_BLOCK / DISMISS / REOPEN
+        cAction        VARCHAR(20)    NOT NULL,
+        bOk            BIT            NOT NULL,
+        iBatchID       INT            NULL,
+        cOrderNumbers  NVARCHAR(MAX)  NULL,
+        cDetail        NVARCHAR(2000) NULL,       -- never holds the password / token
+        CONSTRAINT PK_SOEdiLog PRIMARY KEY CLUSTERED (idLog)
+    );
+END;
+GO
+
+IF OBJECT_ID('[SOAssistant].dbo._tb_SOEdiState', 'U') IS NULL
+BEGIN
+    CREATE TABLE [SOAssistant].dbo._tb_SOEdiState (
+        cSource        VARCHAR(20)    NOT NULL,
+        cEnv           VARCHAR(10)    NOT NULL,
+        -- Set by a login error (HTTP 401/403, Shoprite 301/302/303/308/312):
+        -- every call is refused until an admin clears it.
+        bLoginBlocked  BIT            NOT NULL
+            CONSTRAINT DF_SOEdiState_blocked DEFAULT (0),
+        cBlockReason   NVARCHAR(400)  NULL,
+        dtBlockedAt    DATETIME2(7)   NULL,
+        cClearedBy     VARCHAR(50)    NULL,
+        dtClearedAt    DATETIME2(7)   NULL,
+        CONSTRAINT PK_SOEdiState PRIMARY KEY CLUSTERED (cSource, cEnv)
+    );
+END;
+GO
+
+-- -----------------------------------------------------------------------------
+-- _vw_SOEdiOrderLine  (Shoprite EDI: the downloaded orders' lines as rows).
+--
+-- Each fetched Shoprite order is stored as its own JSON document in
+-- _tb_SOImportDocument (cFileName 'Shoprite <order no>.json', cPONumber =
+-- Shoprite's order number = InvNum.ExtOrderNum of the order the current EDI
+-- creates). This unpacks it: one row per order line, Shoprite's figures as
+-- sent (Packs, per-PACK prices, line totals) plus the derived Units /
+-- UnitExcl / UnitIncl the Order Import works with, and our stock code when
+-- the article is mapped (_tb_SOCustomerItemMap, GROUP:Checkers).
+--
+-- Parses JSON on every read: for ad-hoc queries and mapping work, not for
+-- screens. Join to Evolution with COLLATE DATABASE_DEFAULT, e.g.
+--   ... JOIN dbo.InvNum N ON N.ExtOrderNum = V.OrderNo COLLATE DATABASE_DEFAULT
+-- -----------------------------------------------------------------------------
+CREATE OR ALTER VIEW dbo._vw_SOEdiOrderLine AS
+SELECT  D.idDocument                                             AS DocumentID,
+        D.cPONumber                                              AS OrderNo,
+        -- Padded to 5 with leading zeros like Client.ucARStoreCode
+        -- ("1030" -> "01030", "G717" -> "0G717"; mapping.store_code).
+        CASE WHEN LEN(H.StoreCode) BETWEEN 1 AND 4
+             THEN RIGHT('00000' + H.StoreCode, 5) ELSE H.StoreCode END AS StoreCode,
+        H.StoreName,
+        TRY_CAST(LEFT(H.OrderDate, 10) AS DATE)                  AS OrderDate,
+        L.LineNumber,
+        A.Article,
+        B.SupplierCode,
+        CASE WHEN LEN(L.Gtin) = 14 AND LEFT(L.Gtin, 1) = '0'
+             THEN SUBSTRING(L.Gtin, 2, 13) ELSE L.Gtin END       AS Barcode,
+        L.Description,
+        L.Packs,
+        TRY_CAST(L.SizeTxt AS FLOAT)                             AS CaseSize,
+        L.Packs * TRY_CAST(L.SizeTxt AS FLOAT)                   AS Units,
+        L.PackExcl,
+        L.PackIncl,
+        L.LineExcl,
+        L.LineIncl,
+        ROUND(L.LineExcl / NULLIF(L.Packs * TRY_CAST(L.SizeTxt AS FLOAT), 0), 4) AS UnitExcl,
+        ROUND(L.LineIncl / NULLIF(L.Packs * TRY_CAST(L.SizeTxt AS FLOAT), 0), 4) AS UnitIncl,
+        TRY_CAST(LEFT(DL.DeliveryDate, 10) AS DATE)              AS DeliveryDate,
+        LTRIM(RTRIM(M.cStockCode))                               AS MappedStockCode
+FROM    dbo._tb_SOImportDocument D
+CROSS APPLY OPENJSON(CAST(D.bData AS VARCHAR(MAX)))
+        WITH (
+            OrderDate  NVARCHAR(30)  '$.creationDateTimeField',
+            BuyerIds   NVARCHAR(MAX) '$.buyerField.additionalPartyIdentificationField' AS JSON
+        ) HJ
+CROSS APPLY (
+        SELECT MAX(CASE WHEN t = 'BUYER_ASSIGNED_IDENTIFIER_FOR_A_PARTY' THEN v END) AS StoreCode,
+               MAX(CASE WHEN t = 'BUYER_ASSIGNED_DESCRIPTION_FOR_A_PARTY' THEN v END) AS StoreName,
+               HJ.OrderDate AS OrderDate
+        FROM OPENJSON(HJ.BuyerIds) WITH (
+                t NVARCHAR(60)  '$.additionalPartyIdentificationTypeCodeField',
+                v NVARCHAR(100) '$.valueField')
+        ) H
+CROSS APPLY OPENJSON(CAST(D.bData AS VARCHAR(MAX)), '$.orderLineItemField')
+        WITH (
+            LineNumber  INT           '$.lineItemNumberField',
+            Packs       FLOAT         '$.requestedQuantityField.valueField',
+            PackExcl    FLOAT         '$.monetaryAmountExcludingTaxesField.valueField',
+            PackIncl    FLOAT         '$.monetaryAmountIncludingTaxesField.valueField',
+            LineExcl    FLOAT         '$.netAmountField.valueField',
+            LineIncl    FLOAT         '$.netPriceField.valueField',
+            Gtin        VARCHAR(20)   '$.transactionalTradeItemField.gtinField',
+            Description NVARCHAR(200) '$.transactionalTradeItemField.tradeItemDescriptionField.valueField',
+            SizeTxt     NVARCHAR(20)  '$.transactionalTradeItemField.sizeField[0].descriptiveSizeField.valueField',
+            ItemIds     NVARCHAR(MAX) '$.transactionalTradeItemField.additionalTradeItemIdentificationField' AS JSON,
+            Details     NVARCHAR(MAX) '$.orderLineItemDetailField' AS JSON
+        ) L
+OUTER APPLY (
+        SELECT TOP 1 v AS Article
+        FROM OPENJSON(L.ItemIds) WITH (
+                t NVARCHAR(60) '$.additionalTradeItemIdentificationTypeCodeField',
+                v NVARCHAR(40) '$.valueField')
+        WHERE t = 'BUYER_ASSIGNED_ITEMID'
+        ) A
+OUTER APPLY (
+        SELECT TOP 1 NULLIF(v, '') AS SupplierCode
+        FROM OPENJSON(L.ItemIds) WITH (
+                t NVARCHAR(60) '$.additionalTradeItemIdentificationTypeCodeField',
+                v NVARCHAR(40) '$.valueField')
+        WHERE t = 'SUPPLIER_ASSIGNED_ITEMID'
+        ) B
+OUTER APPLY (
+        SELECT TOP 1 DeliveryDate
+        FROM OPENJSON(L.Details) WITH (
+                DeliveryDate NVARCHAR(30)
+                '$.orderLogisticalInformationField.orderLogisticalDateInformationField.requestedDeliveryDateTimeField.dateField')
+        ) DL
+LEFT JOIN dbo._tb_SOCustomerItemMap M
+       ON M.cScope = 'GROUP:Checkers' AND M.cCustCode = '' AND M.cCustItemCode = A.Article
+WHERE   D.cFileName LIKE 'Shoprite %.json'
+  AND   ISJSON(CAST(D.bData AS VARCHAR(MAX))) = 1;
 GO
 
 -- -----------------------------------------------------------------------------
@@ -2747,6 +3179,15 @@ EXEC sp_executesql @sql;
 SET @sql = N'GRANT INSERT, UPDATE, DELETE ON OBJECT :: dbo._tb_SOImportPackFix TO ' + QUOTENAME(@login) + N';';
 EXEC sp_executesql @sql;
 SET @sql = N'GRANT INSERT ON OBJECT :: dbo._tb_SOPackSizeAudit TO ' + QUOTENAME(@login) + N';';
+EXEC sp_executesql @sql;
+-- Shoprite EDI: downloaded batches, the inbox, its log and the login block.
+SET @sql = N'GRANT INSERT ON OBJECT :: dbo._tb_SOEdiBatch TO ' + QUOTENAME(@login) + N';';
+EXEC sp_executesql @sql;
+SET @sql = N'GRANT INSERT, UPDATE ON OBJECT :: dbo._tb_SOEdiOrder TO ' + QUOTENAME(@login) + N';';
+EXEC sp_executesql @sql;
+SET @sql = N'GRANT INSERT ON OBJECT :: dbo._tb_SOEdiLog TO ' + QUOTENAME(@login) + N';';
+EXEC sp_executesql @sql;
+SET @sql = N'GRANT INSERT, UPDATE ON OBJECT :: dbo._tb_SOEdiState TO ' + QUOTENAME(@login) + N';';
 EXEC sp_executesql @sql;
 -- Draft orders: saved, re-saved and deleted (incl. the 3-day purge).
 SET @sql = N'GRANT INSERT, UPDATE, DELETE ON OBJECT :: dbo._tb_SODraftOrder TO ' + QUOTENAME(@login) + N';';

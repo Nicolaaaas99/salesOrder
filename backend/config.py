@@ -30,6 +30,18 @@ SLOW_REQUEST_SECONDS     = float(os.getenv("SLOW_REQUEST_SECONDS", "2.0"))
 # lines (e.g. 50 x R12.26 excl = R613.00 vs the PO's R613.04).
 ORDER_IMPORT_TOTAL_TOLERANCE = float(os.getenv("ORDER_IMPORT_TOTAL_TOLERANCE", "1.00"))
 
+# Shoprite (Checkers) EDI order download (services/shoprite_edi). The
+# credentials are read by services.shoprite_edi.client.Config only when an
+# admin fetches; they are never logged or returned. QA only by default: PROD
+# is refused unless SHOPRITE_ALLOW_PROD=1 (and acknowledging is refused on
+# PROD regardless; see routers/shoprite_edi.py).
+# Switched OFF unless SHOPRITE_EDI_ENABLED=1 (2026-12-11): the code ships,
+# but the EDI Orders card and API are hidden from everyone, admins too.
+SHOPRITE_EDI_ENABLED = os.getenv("SHOPRITE_EDI_ENABLED") == "1"
+SHOPRITE_ENV         = (os.getenv("SHOPRITE_ENV") or "QA").strip().upper()
+SHOPRITE_ALLOW_PROD  = os.getenv("SHOPRITE_ALLOW_PROD") == "1"
+SHOPRITE_SUPPLIER_ID = (os.getenv("SHOPRITE_SUPPLIER_ID") or "441501").strip()
+
 # Login sessions expire after this many hours with no request at all. An app
 # that is open and visible stays signed in (its 60 s heartbeat counts as
 # activity); a forgotten or closed session dies instead of living until the

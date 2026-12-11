@@ -46,6 +46,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
 
 from services import price_lists as pl
+from services import proposals
 
 T_ALERT = "[SOAssistant].dbo._tb_SOPriceInvoiceAlert"
 T_BATCH, T_LIST, T_CHANGE, T_USE = pl.T_BATCH, pl.T_LIST, pl.T_CHANGE, pl.T_USE
@@ -208,6 +209,56 @@ ORDER BY N.DeliveryDate, N.OrderNum, STK.Code;
 """
 
 
+def _early_sql() -> str:
+    """2026-12-10: a batch written to Evolution on its "Update Evolution on"
+    day, BEFORE its effective date. An order keyed in Evolution in between
+    for a delivery before the effective date took the new price too early:
+    the right price is the old one (logged per warehouse just before the
+    update). Only lines with no earlier batch for that delivery (those are
+    checked against the batch) and no deal. Orders delivered in the window
+    only (:wf .. :wt), so the scan stays small."""
+    return f"""
+SELECT 'early' AS source, N.AutoIndex AS order_id, N.OrderNum AS order_num,
+       N.InvNumber AS invoice_num, CAST(N.InvDate AS date) AS invoice_date,
+       CAST(N.DeliveryDate AS date) AS delivery_date, N.TaxInclusive AS tax_inclusive,
+       LTRIM(RTRIM(CL.Account)) AS account, CL.Name AS customer,
+       PN.cName AS price_list,{_LINE_COLS},
+       EA.fOldPriceIncl AS ex_incl, EA.fOldPriceExcl AS ex_excl, EA.idChange AS change_id, EA.idBatch AS batch_id
+FROM dbo.InvNum N
+JOIN dbo.Client CL ON CL.DCLink = N.AccountID
+JOIN dbo._btblInvoiceLines L ON L.iInvoiceID = N.AutoIndex
+JOIN dbo.StkItem STK ON STK.StockLink = L.iStockCodeID
+JOIN dbo.WhseMst W ON W.WhseLink = L.iWarehouseID
+LEFT JOIN dbo._etblPriceListName PN ON PN.IDPriceListName = CL.iARPriceListNameID
+LEFT JOIN {T_ALERT} A ON A.iInvoiceLineID = L.idInvoiceLines
+CROSS APPLY (
+    SELECT TOP 1 C.idChange, C.idBatch, G.fOldPriceIncl, G.fOldPriceExcl
+    FROM {T_BATCH} B
+    JOIN {T_CHANGE} C ON C.idBatch = B.idBatch AND C.iPriceListID = CL.iARPriceListNameID
+                     AND C.iStockID = L.iStockCodeID
+    JOIN {pl.T_LOG} G ON G.idChange = C.idChange AND G.cWhseCode = W.Code COLLATE DATABASE_DEFAULT
+    WHERE B.cStatus IN ('SCHEDULED', 'APPLIED') AND B.dEvoDate < B.dEffectiveDate
+      AND B.dEffectiveDate > CAST(N.DeliveryDate AS date) AND C.cApplyResult = 'APPLIED'
+    ORDER BY B.dEffectiveDate, C.idChange) EA
+WHERE N.DocType = 4 AND {{state}} AND {{qty}} > 0 AND {{scope}}
+  AND N.DeliveryDate >= :wf AND N.DeliveryDate < :wt
+  AND NOT EXISTS ({_APPLICABLE.format(pl="CL.iARPriceListNameID", dd="N.DeliveryDate")}){_DEAL.format(dc="CL.DCLink", dd="N.DeliveryDate")}{_DIFFERS.format(ti="N.TaxInclusive", ei="EA.fOldPriceIncl", ee="EA.fOldPriceExcl")}
+ORDER BY N.DeliveryDate, N.OrderNum, STK.Code;
+"""
+
+
+def _early_window(db: Session, floor: date):
+    """(first update day, last effective date) of batches written to
+    Evolution early, or None — then there's nothing to check."""
+    r = db.execute(text(
+        f"""
+        SELECT MIN(dEvoDate), MAX(dEffectiveDate) FROM {T_BATCH}
+        WHERE cStatus IN ('SCHEDULED', 'APPLIED') AND dEvoDate < dEffectiveDate AND dEffectiveDate > :f
+          AND EXISTS (SELECT 1 FROM {T_CHANGE} C WHERE C.idBatch = {T_BATCH}.idBatch AND C.cApplyResult = 'APPLIED')
+        """), {"f": floor}).first()
+    return (r[0], r[1]) if r and r[0] else None
+
+
 # ---------------------------------------------------------------------------
 # Pure helpers (unit-tested)
 # ---------------------------------------------------------------------------
@@ -325,6 +376,13 @@ def order_alerts(db: Session, kind: Kind, batch_id: Optional[int] = None,
         # Deals aren't part of a price batch: only on the full lists.
         sql_d = _deal_sql().format(scope=scope_b, **fmt)
         rows += db.execute(text(sql_d).bindparams(*bp), params).mappings().all()
+    # Taken the new price before its effective date (written to Evolution
+    # early, 2026-12-10). Skipped unless such a batch exists.
+    win = _early_window(db, floor if kind == "invoiced" else date(1900, 1, 1))
+    if win is not None:
+        sql_e = _early_sql().format(scope=scope_c, **fmt)
+        early = db.execute(text(sql_e).bindparams(*bp), {**params, "wf": win[0], "wt": win[1]}).mappings().all()
+        rows += [r for r in early if batch_id is None or int(r["batch_id"]) == int(batch_id)]
     out = [_row_out(r) for r in rows]
     if kind == "invoiced" and not include_closed:
         out = [o for o in out if not o["status"]]
@@ -493,5 +551,8 @@ def create_fix_batches(db: Session, username: str, pairs: List[dict], use: str) 
                       [{"price_list_id": r["price_list_id"], "stock_id": r["stock_id"],
                         "entered_as": "U", "entered_price": fix_price(r["mak_incl"], r["pol_incl"], use),
                         "adjust_pct": None} for r in chunk])
+        # The app's own correction: no customer Prop Doc (2026-12-10).
+        proposals.set_no_proposal_reason(
+            db, "PRICE", bid, f"Warehouse price fix: 01.HOF_MAK and 01.HOF_POL made the same ({use.lower()})")
         batch_ids.append(bid)
     return batch_ids

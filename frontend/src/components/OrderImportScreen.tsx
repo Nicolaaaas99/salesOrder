@@ -8,6 +8,7 @@ import { confirmDialog } from "./ConfirmDialog";
 import { api } from "../api/client";
 import type {
   CustomerDetail,
+  EdiOrderDetail,
   ImportLineResult,
   ImportLineStatus,
   ImportPackDecision,
@@ -18,6 +19,7 @@ import type {
   ParsedOrder,
 } from "../api/types";
 import { CustomerPicker } from "./CustomerPicker";
+import { EdiInbox } from "./EdiInbox";
 import { ScheduledPriceFlag, type LineRow } from "./LineItemsGrid";
 import { CreditStatus } from "./CreditStatus";
 import { DateInput } from "./DateInput";
@@ -28,6 +30,8 @@ import { extractErrorMsg, fmtCurrency, fmtNumber } from "../utils/format";
 import { fmtPrice, price5 } from "../utils/price";
 import { backdropClose } from "../utils/backdrop";
 import { DEAL_STYLE, dealKindOf } from "../utils/dealStyle";
+import { PropDocChips } from "./proposals/PropDocParts";
+import type { PropDocRef } from "../api/proposals";
 
 /**
  * Order Import — turn an emailed purchase order (PDF) into a sales order.
@@ -45,12 +49,30 @@ import { DEAL_STYLE, dealKindOf } from "../utils/dealStyle";
  *    saved (per corporate group) so the next order matches by itself.
  * 4. Confirm the dates, then Create Order. The backend re-runs every check
  *    and refuses if anything is still open.
+ *
+ * Shoprite (Checkers) EDI orders come from the inbox below the customer /
+ * PDF panels instead of a PDF ("Open"): the order is loaded as the document,
+ * the customer carrying its store code is picked, and from there it's the
+ * same flow and the same checks (EdiInbox.tsx).
  */
 
 type Props = {
   onBack: () => void;
   /** Open an order submitted for review (supervisor: approve / reject). */
   reviewId?: number | null;
+  /** Where orders come from (2026-12-10): "pdf" = Import an Emailed Order
+   *  (upload a PO PDF); "edi" = EDI Orders (the inbox). Same
+   *  checks, review and create either way; only the way in differs. */
+  source?: "pdf" | "edi";
+  /** Embedded in the EDI inbox ("Fix here", 2026-12-10): this screen opens
+   *  that one EDI order in a compact layout, showing only the lines needing
+   *  attention, with the same fixes, review and create. */
+  embeddedEdiId?: number | null;
+  /** Embedded: the order was created / submitted / closed. */
+  onEmbeddedDone?: () => void;
+  /** Embedded: the problem line clicked in the inbox, scrolled to and
+   *  flashed once the order is checked. */
+  focusLine?: number | null;
 };
 
 const STATUS_LABEL: Record<ImportLineStatus, string> = {
@@ -63,6 +85,7 @@ const STATUS_LABEL: Record<ImportLineStatus, string> = {
   VAT_MISMATCH: "VAT differs",
   PARSE_ERROR: "Unreadable",
   EXCLUDED: "Not charged",
+  REMOVED: "Removed",
 };
 
 /** The PO number when the document doesn't print one (OK Foods): typed
@@ -280,7 +303,11 @@ function isoToDmy(iso: string | null | undefined): string {
   return `${d}/${m}/${y}`;
 }
 
-export function OrderImportScreen({ onBack, reviewId = null }: Props) {
+export function OrderImportScreen({
+  onBack, reviewId = null, source = "pdf", embeddedEdiId = null, onEmbeddedDone, focusLine = null,
+}: Props) {
+  const embedded = embeddedEdiId != null;
+  const isEdi = source === "edi" || embedded;
   const { sessionDate } = useAuth();
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -288,6 +315,8 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
   const [file, setFile] = useState<File | null>(null);
   const [doc, setDoc] = useState<ParsedOrder | null>(null);
   const [result, setResult] = useState<ImportValidation | null>(null);
+  // The Shoprite EDI order being imported (instead of a PDF), if any.
+  const [edi, setEdi] = useState<EdiOrderDetail | null>(null);
 
   const [orderDate, setOrderDate] = useState(today());
   const [deliveryDate, setDeliveryDate] = useState(sessionDate ?? nextBusinessDay());
@@ -296,7 +325,8 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
   const [busy, setBusy] = useState<null | "reading" | "checking" | "creating">(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [createdOrderNo, setCreatedOrderNo] = useState<string | null>(null);
-  const [onlyProblems, setOnlyProblems] = useState(false);
+  // Embedded in the inbox: only the lines needing attention, to start with.
+  const [onlyProblems, setOnlyProblems] = useState(embeddedEdiId != null);
   const [editingLine, setEditingLine] = useState<number | null>(null);
   // Item just picked for a line, shown straight away while the mapping is
   // saved and the order re-checked (so the pick doesn't look ignored).
@@ -309,10 +339,17 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
   // Pack picks on lines that round down to 0 crates (anyone; sent with
   // every re-check / create / review submit).
   const packDecisionsRef = useRef<Record<number, ImportPackDecision>>({});
+  // Lines a supervisor removes because of their price problem (line_no).
+  // The server ignores them for agents and for lines whose prices agree.
+  const removedRef = useRef<number[]>([]);
   function setOverrides(next: Record<number, number>) {
     overridesRef.current = next;
-    // A fresh start (new PO / customer) clears the pack decisions too.
-    if (Object.keys(next).length === 0) packDecisionsRef.current = {};
+    // A fresh start (new PO / customer) clears the pack decisions and
+    // removed lines too.
+    if (Object.keys(next).length === 0) {
+      packDecisionsRef.current = {};
+      removedRef.current = [];
+    }
   }
   const [description, setDescription] = useState("Sales Order");
   const [review, setReview] = useState<ImportReviewDetail | null>(null);
@@ -323,12 +360,33 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
   const [rejectNote, setRejectNote] = useState("");
   const [rejected, setRejected] = useState(false);
 
+  // The Proposal Document behind each line's price (2026-12-10): asked for
+  // after every check (its own small call, so the check stays as fast).
+  const [propDocs, setPropDocs] = useState<Record<string, PropDocRef[]>>({});
+  useEffect(() => {
+    const lines = (result?.lines ?? [])
+      .filter((l) => l.stock_code && l.price_source)
+      .map((l) => ({ stock_code: l.stock_code!, price_source: l.price_source ?? null }));
+    if (!customer || !lines.length) {
+      setPropDocs({});
+      return;
+    }
+    let off = false;
+    api
+      .importPropDocs(customer.account, deliveryDate, lines)
+      .then((r) => !off && setPropDocs(r))
+      .catch(() => !off && setPropDocs({}));
+    return () => {
+      off = true;
+    };
+  }, [result, customer, deliveryDate]);
+
   async function validate(account: string, document: ParsedOrder, delivery: string) {
     setBusy("checking");
     try {
       setResult(await api.validateImport(
         account, document, delivery, overridesRef.current, reviewId,
-        packDecisionsRef.current,
+        packDecisionsRef.current, removedRef.current,
       ));
     } catch (e) {
       setErrorMsg(extractErrorMsg(e, "Could not check the order"));
@@ -397,15 +455,73 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
       const detail = await api.getCustomer(account);
       setCustomer(detail);
       if (doc) await proceed(detail.account, doc, deliveryDate);
+      // EDI: remember the customer for this order, so the inbox checks it
+      // (and opens it) with that customer from now on.
+      if (edi) {
+        api.recheckEdiOrders({ ids: [edi.order.id], account: detail.account }).catch(() => undefined);
+      }
     } catch (e) {
       setErrorMsg(extractErrorMsg(e, "Failed to load customer"));
     }
   }
 
+  /** "Cancel import" (wrong-customer prompt) and "Close" (EDI order): back
+   *  to the start, with no customer chosen. The customer picked for the
+   *  order was the wrong one, so it must not stay selected (2026-12-09). */
   function cancelImport() {
     setStorePrompt(null);
     setDoc(null);
     setResult(null);
+    setEdi(null);
+    setCustomer(null);
+    setFile(null);
+    if (fileRef.current) fileRef.current.value = "";
+    setOverrides({});
+    setDatesConfirmed(false);
+    setCreatedOrderNo(null);
+    setSubmittedId(null);
+    setRejected(false);
+  }
+
+  // Embedded in the inbox: open that EDI order straight away.
+  useEffect(() => {
+    if (embeddedEdiId != null) openEdi(embeddedEdiId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [embeddedEdiId]);
+
+  /** A Shoprite EDI order from the inbox: loaded as the document (like a
+   *  PDF that was read), with the customer that carries its store code.
+   *  Then the same store check + validation as a PDF. */
+  async function openEdi(id: number) {
+    setBusy("reading");
+    setErrorMsg(null);
+    setResult(null);
+    setStorePrompt(null);
+    try {
+      const d = await api.getEdiOrder(id);
+      setEdi(d);
+      setFile(null);
+      setDoc(d.document);
+      setOverrides({});
+      const od = d.document.order_date ?? today();
+      const dd = d.document.delivery_from ?? sessionDate ?? nextBusinessDay();
+      setOrderDate(od);
+      setDeliveryDate(dd);
+      setDatesConfirmed(false);
+      if (d.suggested_account) {
+        const cust = await api.getCustomer(d.suggested_account);
+        setCustomer(cust);
+        await proceed(cust.account, d.document, dd);
+      } else {
+        // No single corporate customer carries the store code: the user
+        // picks one (onSelectCustomer runs the checks).
+        setCustomer(null);
+        setBusy(null);
+      }
+    } catch (e) {
+      setErrorMsg(extractErrorMsg(e, "Could not open the Shoprite order"));
+      setBusy(null);
+    }
   }
 
   async function onRead() {
@@ -413,6 +529,7 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
     setBusy("reading");
     setErrorMsg(null);
     setResult(null);
+    setEdi(null);
     try {
       const parsed = await api.parseImportPdf(file);
       setDoc(parsed);
@@ -456,6 +573,23 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
     setTimeout(() => setFlash((f) => (f?.key === key ? null : f)), 5000);
   }
 
+  // Embedded, opened from a problem line in the inbox: once the order is
+  // checked the first time, scroll to that line and flash it (no message,
+  // and the "only lines needing attention" filter stays on).
+  const focusedRef = useRef(false);
+  useEffect(() => {
+    if (focusLine == null || !result || focusedRef.current) return;
+    focusedRef.current = true;
+    const key = ++flashSeq.current;
+    setFlash({ line: focusLine, key, message: "" });
+    requestAnimationFrame(() =>
+      document
+        .getElementById(`import-line-${focusLine}`)
+        ?.scrollIntoView({ block: "center", behavior: "smooth" }),
+    );
+    setTimeout(() => setFlash((f) => (f?.key === key ? null : f)), 3000);
+  }, [focusLine, result]);
+
   async function mapLine(line: ImportLineResult, item: InventoryItem) {
     if (!customer || !doc) return;
     // Picked the item it's already on — nothing to save.
@@ -486,6 +620,11 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
         stock_code: item.code,
       });
       await validate(customer.account, doc, deliveryDate);
+      // EDI: the other open orders with this article get checked again, so
+      // the inbox stops listing it as a problem there (in the background).
+      if (isEdi && line.item_code) {
+        api.recheckEdiOrders({ item_code: line.item_code }).catch(() => undefined);
+      }
     } catch (e) {
       setErrorMsg(extractErrorMsg(e, "Could not save the mapping"));
       setBusy(null);
@@ -540,6 +679,15 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
     validate(customer.account, doc, deliveryDate);
   }
 
+  /** Supervisor takes a line with a price problem off the order (or puts
+   *  it back): a fourth choice next to PO / ours / typed price. */
+  function setLineRemoved(line: ImportLineResult, removed: boolean) {
+    if (!customer || !doc) return;
+    const rest = removedRef.current.filter((n) => n !== line.line_no);
+    removedRef.current = removed ? [...rest, line.line_no] : rest;
+    validate(customer.account, doc, deliveryDate);
+  }
+
   /** Brings a 0-crate line in as one crate of ours / off-pack
    *  (choice = null clears it). */
   function setPackDecision(line: ImportLineResult, choice: ImportPackDecision | null) {
@@ -563,6 +711,7 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
       description: description.trim() || "Sales Order",
       price_overrides: overridesRef.current,
       pack_decisions: packDecisionsRef.current,
+      removed_lines: removedRef.current,
       review_id: reviewId,
     };
   }
@@ -598,10 +747,12 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
     }
   }
 
-  async function viewPo(id: number | null | undefined) {
+  /** The source document. A Shoprite EDI order opens as our PO PDF, or
+   *  (as = "json") as the JSON Shoprite sent. */
+  async function viewPo(id: number | null | undefined, as?: "json") {
     if (!id) return;
     try {
-      await api.openImportDocument(id);
+      await api.openImportDocument(id, as);
     } catch (e) {
       setErrorMsg(extractErrorMsg(e, "Could not open the source document"));
     }
@@ -624,15 +775,22 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
     }
   }
 
+  /** After create / submit / reject: embedded -> back to the inbox row's
+   *  parent; the EDI screen -> back to its inbox; a PDF -> Sales Orders. */
   function finish() {
     setCreatedOrderNo(null);
     window.dispatchEvent(new CustomEvent("orders:mutated"));
-    onBack();
+    // The order's stored check is out of date now (in review / created).
+    if (edi) api.recheckEdiOrders({ ids: [edi.order.id] }).catch(() => undefined);
+    if (embedded) onEmbeddedDone?.();
+    else if (isEdi && !reviewMode) cancelImport();
+    else onBack();
   }
 
   const blocking = result?.issues.filter((i) => i.blocking) ?? [];
   const warnings = result?.issues.filter((i) => !i.blocking) ?? [];
-  const needsAttention = (l: ImportLineResult) => l.status !== "OK" && l.status !== "EXCLUDED";
+  const needsAttention = (l: ImportLineResult) =>
+    l.status !== "OK" && l.status !== "EXCLUDED" && l.status !== "REMOVED";
   const problemLines = result?.lines.filter(needsAttention) ?? [];
   const shownLines = (result?.lines ?? []).filter((l) => !onlyProblems || needsAttention(l));
   const priceDiffLines = result?.lines.filter((l) => l.price_differs && !l.excluded) ?? [];
@@ -651,21 +809,88 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
   const canSubmit =
     !reviewMode && !!result?.can_submit_review && datesConfirmed && !busy;
   const poDocId = doc?.document_id ?? review?.document_id ?? null;
+  // A Shoprite EDI order (also when it comes back as a price review).
+  const isEdiDoc = doc?.format_name === "SHOPRITE_EDI";
+  // EDI screen with no order open: only the inbox is shown.
+  const inboxOnly = isEdi && !reviewMode && !doc;
 
   return (
-    <div className="screen">
+    <div className={embedded ? "edi-embedded" : "screen"}>
+      {embedded ? (
+        // Compact bar instead of the screen header (inside an inbox row).
+        <div className="flex items-center gap-2 flex-wrap px-1 pb-1 text-xs text-gray-600">
+          {busy === "reading" && <span>Opening the order…</span>}
+          {customer && <span>Checked for <strong>{customer.account}</strong> — {customer.name}</span>}
+          {edi?.order.document_id && (
+            <span className="ml-auto flex gap-1">
+              <button
+                className="btn btn-secondary btn-sm"
+                onClick={() => viewPo(edi.order.document_id)}
+                title="Our PO PDF of the order Shoprite sent"
+              >
+                <FileText /> Order PDF
+              </button>
+              <button
+                className="btn btn-secondary btn-sm"
+                onClick={() => viewPo(edi.order.document_id, "json")}
+                title="The order exactly as Shoprite sent it"
+              >
+                <FileText /> Shoprite JSON
+              </button>
+            </span>
+          )}
+          {result && (
+            <button
+              className={`btn btn-secondary btn-sm ${edi?.order.document_id ? "" : "ml-auto"}`}
+              disabled={!!busy || !customer || !doc}
+              onClick={() => customer && doc && validate(customer.account, doc, deliveryDate)}
+              title="Run all the checks again (e.g. after a price was fixed in Evolution)"
+            >
+              <RefreshCw /> {busy === "checking" ? "Checking…" : "Re-check"}
+            </button>
+          )}
+        </div>
+      ) : (
       <div className="screen-header">
         <div className="screen-header-title">
-          <button className="btn btn-ghost" onClick={onBack} title="Back to Sales Orders">
+          {/* One step back: an open order (EDI or a read PDF) goes back to
+              the import start / Shoprite inbox; from there, to Sales Orders. */}
+          <button
+            className="btn btn-ghost"
+            disabled={busy === "creating"}
+            onClick={!reviewMode && doc && !createdOrderNo ? cancelImport : onBack}
+            title={
+              !reviewMode && doc && !createdOrderNo
+                ? isEdi ? "Back to the EDI inbox" : "Back to the start of the import"
+                : "Back to Sales Orders"
+            }
+          >
             ← Back
           </button>
-          <h1>{reviewMode ? `Price review #${reviewId}` : "Import Order"}</h1>
+          <h1>
+            {reviewMode ? `Price review #${reviewId}` : isEdi ? "EDI Orders" : "Import Order"}
+          </h1>
         </div>
         {result && (
           <div className="screen-header-actions">
-            {poDocId && (
-              <button className="btn btn-secondary" onClick={() => viewPo(poDocId)}>
-                <FileText className="w-4 h-4" /> Source document
+            {/* An open EDI order has Order PDF / Shoprite JSON in its own
+                panel (Documents), so they aren't repeated up here. */}
+            {poDocId && !edi && (
+              <button
+                className="btn btn-secondary"
+                onClick={() => viewPo(poDocId)}
+                title={isEdiDoc ? "Our PO PDF of the order Shoprite sent" : "The purchase order as uploaded"}
+              >
+                <FileText className="w-4 h-4" /> {isEdiDoc ? "Order PDF" : "Source document"}
+              </button>
+            )}
+            {poDocId && isEdiDoc && !edi && (
+              <button
+                className="btn btn-secondary"
+                onClick={() => viewPo(poDocId, "json")}
+                title="The order exactly as Shoprite sent it (JSON)"
+              >
+                <FileText className="w-4 h-4" /> Shoprite JSON
               </button>
             )}
             <button
@@ -680,8 +905,34 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
           </div>
         )}
       </div>
+      )}
 
-      {/* Step 1: customer + file (review mode: who submitted it and why) */}
+      {/* Embedded with no customer (none, or several, carry the store code):
+          the same choice as the EDI order panel, compact. */}
+      {embedded && edi && !customer && busy !== "reading" && (
+        <section className="panel p-2 text-sm flex items-center gap-2 flex-wrap">
+          <span className="text-amber-700">
+            Choose the customer for store {edi.order.store_code} {edi.order.store_name}:
+          </span>
+          {edi.store_customers.filter((c) => c.corporate).map((c) => (
+            <button
+              key={c.account}
+              className="btn btn-secondary btn-sm"
+              disabled={!!busy}
+              onClick={() => onSelectCustomer(c.account)}
+            >
+              {c.account} — {c.name}
+            </button>
+          ))}
+          <div className="w-72">
+            <CustomerPicker value="" onSelect={onSelectCustomer} corporateOnly />
+          </div>
+        </section>
+      )}
+
+      {/* Step 1: customer + file (review mode: who submitted it and why).
+          Shoprite EDI screen: shown once an order is opened from the inbox. */}
+      {!inboxOnly && !embedded && (
       <div className="two-col">
         <div className="two-col-stack">
           <section className="panel">
@@ -732,6 +983,82 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
                 )}
               </div>
             </section>
+          ) : edi ? (
+          <section className="panel">
+            <header className="panel-header flex items-center gap-2">
+              <span>Shoprite EDI Order</span>
+              <button
+                className="btn btn-ghost text-xs ml-auto"
+                disabled={!!busy}
+                onClick={cancelImport}
+                title="Back to the Shoprite EDI inbox"
+              >
+                <X className="w-3.5 h-3.5" /> Close
+              </button>
+            </header>
+            <div className="grid-2 p-3 text-sm">
+              <label>Order no.</label>
+              <div className="font-mono">{edi.order.order_number}</div>
+              <label>Store</label>
+              <div>
+                <span className="font-mono">{edi.order.store_code}</span> {edi.order.store_name}
+              </div>
+              <label>Lines / total</label>
+              <div>
+                {edi.order.lines} lines ·{" "}
+                {edi.order.total_incl != null ? fmtCurrency(edi.order.total_incl) : "—"} incl
+                {edi.order.order_type && ` · ${edi.order.order_type}`}
+              </div>
+              <label>Documents</label>
+              <div className="flex gap-1 flex-wrap">
+                <button
+                  className="btn btn-secondary btn-sm"
+                  disabled={!edi.order.document_id}
+                  onClick={() => viewPo(edi.order.document_id)}
+                  title="Our PO PDF of the order Shoprite sent"
+                >
+                  <FileText /> Order PDF
+                </button>
+                <button
+                  className="btn btn-secondary btn-sm"
+                  disabled={!edi.order.document_id}
+                  onClick={() => viewPo(edi.order.document_id, "json")}
+                  title="The order exactly as Shoprite sent it"
+                >
+                  <FileText /> Shoprite JSON
+                </button>
+              </div>
+              {!customer && (
+                <>
+                  <label>Customer</label>
+                  <div className="flex flex-col gap-1">
+                    {edi.store_customers.length === 0 ? (
+                      <span className="text-amber-700">
+                        No customer in Evolution has store code {edi.order.store_code}: choose the
+                        customer above.
+                      </span>
+                    ) : (
+                      <>
+                        <span className="text-amber-700">Choose the customer for this store:</span>
+                        {edi.store_customers.map((c) => (
+                          <button
+                            key={c.account}
+                            className="btn btn-secondary text-xs justify-start"
+                            disabled={!c.corporate || !!busy}
+                            title={c.corporate ? undefined : "Not a corporate customer: orders can't be imported for it"}
+                            onClick={() => onSelectCustomer(c.account)}
+                          >
+                            {c.account} — {c.name}
+                            {!c.corporate && " (not corporate)"}
+                          </button>
+                        ))}
+                      </>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          </section>
           ) : (
           <section className="panel">
             <header className="panel-header">Purchase order (PDF)</header>
@@ -745,6 +1072,7 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
                   setFile(e.target.files?.[0] ?? null);
                   setDoc(null);
                   setResult(null);
+                  setEdi(null);
                 }}
               />
               {/* The customer comes first (2026-12-02): the PO is read and
@@ -774,11 +1102,29 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
           )}
         </div>
       </div>
+      )}
+
+      {/* Shoprite EDI Orders screen: the inbox is the way in (no PDF).
+          Hidden (not unmounted, so the search stays) while an order is open. */}
+      {isEdi && !reviewMode && !embedded && (
+        <EdiInbox
+          onOpen={openEdi}
+          busy={!!busy}
+          hidden={!!doc}
+          renderFix={(id, done, line) => (
+            <OrderImportScreen
+              source="edi" embeddedEdiId={id} focusLine={line ?? null}
+              onEmbeddedDone={done} onBack={done}
+            />
+          )}
+        />
+      )}
 
       {result && doc && (
         <>
-          {/* Step 2: header checks + dates */}
-          <div className="two-col">
+          {/* Step 2: header checks + dates (embedded: dates only) */}
+          <div className={embedded ? "" : "two-col"}>
+            {!embedded && (
             <div className="two-col-stack">
               <section className="panel">
                 <header className="panel-header">Order details</header>
@@ -832,6 +1178,7 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
                 </div>
               </section>
             </div>
+            )}
             <div className="two-col-stack">
               <section className="panel">
                 <header className="panel-header">Dates</header>
@@ -898,7 +1245,9 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
             <div className="overflow-x-auto">
               <table className="w-full text-xs border-collapse">
                 <thead className="bg-gray-100">
-                  <tr className="text-gray-700 border-b border-gray-300">
+                  {/* Headers on one line each (2026-12-10): the table scrolls
+                      sideways rather than stacking the words. */}
+                  <tr className="text-gray-700 border-b border-gray-300 whitespace-nowrap">
                     <th className="text-left px-2 py-1.5 font-semibold">#</th>
                     <th className="text-left px-2 py-1.5 font-semibold">Their Code / Item</th>
                     <th className="text-left px-2 py-1.5 font-semibold">Their Description</th>
@@ -954,9 +1303,9 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
                           )}
                         </td>
                         <td className="px-2 py-1.5 text-gray-800 min-w-[11rem]">
-                          {/* Two lines at most so long names don't stretch the row on
-                              small screens; the full text is on hover (2026-12-08). */}
-                          <div className="line-clamp-2" title={l.description}>{l.description}</div>
+                          {/* One line so long names don't stretch the row; the full
+                              text is on hover (2026-12-08, one line 2026-12-10). */}
+                          <div className="max-w-[18rem] truncate" title={l.description}>{l.description}</div>
                         </td>
                         <td className="px-2 py-1.5">
                           {pending ? (
@@ -1012,7 +1361,7 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
                                   )}{" "}
                                   {l.stock_description}
                                 </div>
-                                {flash?.line === l.line_no && (
+                                {flash?.line === l.line_no && flash.message && (
                                   <div className="relative mt-1.5 inline-flex items-start gap-1.5 rounded border border-blue-300 bg-white px-2 py-1 text-[11px] text-blue-900 shadow-md">
                                     <span className="absolute -top-1 left-3 h-2 w-2 rotate-45 border-l border-t border-blue-300 bg-white" />
                                     <span>{flash.message}</span>
@@ -1107,6 +1456,12 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
                             ) : (
                               <div className="text-gray-500 font-normal whitespace-nowrap">{l.price_source}</div>
                             ))}
+                          {/* The Proposal Document behind this price: click for its PDFs. */}
+                          {l.stock_code && propDocs[l.stock_code]?.length ? (
+                            <div className="mt-0.5 font-normal">
+                              <PropDocChips refs={propDocs[l.stock_code]} />
+                            </div>
+                          ) : null}
                           {l.price_list_broken ? (
                             <div
                               className="text-amber-700 font-semibold cursor-help"
@@ -1133,6 +1488,7 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
                             canSetPrice={!!result.can_override_prices && (!reviewMode || reviewOpen)}
                             disabled={!!busy}
                             onSetPrice={setLinePrice}
+                            onRemove={setLineRemoved}
                           />
                         </td>
                         <td className={`px-2 py-1.5 text-right ${l.excluded ? "line-through" : ""}`}>
@@ -1189,6 +1545,20 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
                       <td />
                       <td />
                       <td className="text-right px-3">−{fmtCurrency(result.totals.excluded_incl)}</td>
+                    </tr>
+                  )}
+                  {(result.totals.removed_incl ?? 0) !== 0 && (
+                    <tr className="text-gray-600">
+                      <td
+                        className="pr-3"
+                        title="Lines a supervisor removed because of their price: not on the order, so their PO amount comes off"
+                      >
+                        Less lines removed (price)
+                      </td>
+                      <td className="text-right px-3">−{fmtNumber(result.totals.removed_qty ?? 0)}</td>
+                      <td />
+                      <td />
+                      <td className="text-right px-3">−{fmtCurrency(result.totals.removed_incl ?? 0)}</td>
                     </tr>
                   )}
                   {(result.totals.pack_round_incl ?? 0) !== 0 && (
@@ -1327,11 +1697,22 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
                 Reject
               </button>
             )}
-            {!reviewMode && result.can_submit_review ? (
+            {/* Agents: an order with lines a supervisor must price goes for
+                review, so the button is Submit for review even while other
+                problems still block it (2026-12-10). Supervisors set those
+                prices themselves and create. */}
+            {!reviewMode && (result.can_submit_review || (
+              !result.can_create && !result.can_override_prices && reviewLines.length > 0
+            )) ? (
               <button
                 className="btn btn-primary btn-large"
                 disabled={!canSubmit}
                 onClick={() => setSubmitOpen(true)}
+                title={
+                  result.can_submit_review
+                    ? (datesConfirmed ? undefined : "Confirm the dates first")
+                    : "Resolve the other problems above first (only the prices can go to a supervisor)"
+                }
               >
                 <Send className="w-4 h-4" /> Submit for review
               </button>
@@ -1374,7 +1755,13 @@ export function OrderImportScreen({ onBack, reviewId = null }: Props) {
                   Switch to {c.account} — {c.name}
                 </button>
               ))}
-              <button className="btn btn-secondary" onClick={cancelImport}>
+              <button
+                className="btn btn-secondary"
+                onClick={() => {
+                  cancelImport();
+                  if (embedded) onEmbeddedDone?.();   // close the row in the inbox
+                }}
+              >
                 Cancel import
               </button>
             </div>
@@ -1505,15 +1892,40 @@ function ChargeCell({
   canSetPrice,
   disabled,
   onSetPrice,
+  onRemove,
 }: {
   line: ImportLineResult;
   canSetPrice: boolean;
   disabled: boolean;
   onSetPrice: (line: ImportLineResult, price: number | null) => void;
+  /** Supervisor: take a line with a price problem off the order (or back). */
+  onRemove: (line: ImportLineResult, removed: boolean) => void;
 }) {
   // Text being typed in the "Set" box; null = not editing.
   const [draft, setDraft] = useState<string | null>(null);
   const cancelled = useRef(false);
+  if (line.removed) {
+    return (
+      <div className="flex items-center justify-end gap-2">
+        <span
+          className="font-semibold text-gray-500"
+          title="Removed from the order because of its price: not sent to Evolution, and its PO amount comes off the PO total"
+        >
+          Removed
+        </span>
+        {canSetPrice && (
+          <button
+            className="h-6 rounded border border-gray-300 bg-white px-2 text-xs text-gray-700 hover:border-blue-400 hover:bg-blue-50 disabled:opacity-50"
+            disabled={disabled}
+            onClick={() => onRemove(line, false)}
+            title="Put the line back on the order"
+          >
+            Put back
+          </button>
+        )}
+      </div>
+    );
+  }
   if (line.excluded) return <span className="text-gray-400">not charged</span>;
   const charged = line.unit_incl;
   const editable =
@@ -1625,6 +2037,21 @@ function ChargeCell({
           onBlur={applyDraft}
         />
       </div>
+      {/* Only lines that need review can be removed: ours above the PO, or
+          the PO more than 5c above ours (the server decides and checks it). */}
+      {line.removable && (
+        <div>
+          {caption("Line")}
+          <button
+            className="h-6 w-16 rounded border border-red-300 bg-white text-xs leading-none text-red-700 transition-colors hover:border-red-500 hover:bg-red-50 disabled:opacity-50"
+            disabled={disabled}
+            onClick={() => onRemove(line, true)}
+            title="Remove this line from the order because of its price problem (claim risk or too big an undercharge). Its PO amount comes off the PO total."
+          >
+            Remove
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -1632,7 +2059,7 @@ function ChargeCell({
 /** The Status column: the chip(s) on one line so rows keep their height.
  *  When the line has reasons (issues / notes), the chips are a button with
  *  an (i) and a count; clicking opens a pop-up listing them (2026-12-08). */
-function LineStatusCell({ line: l }: { line: ImportLineResult }) {
+export function LineStatusCell({ line: l }: { line: ImportLineResult }) {
   const chips = (
     <span className="inline-flex items-center gap-1 whitespace-nowrap">
       <StatusChip status={l.status} />
@@ -1678,7 +2105,7 @@ function StatusChip({ status }: { status: ImportLineStatus }) {
   const cls =
     status === "OK"
       ? "bg-green-100 text-green-800 border-green-200"
-      : status === "EXCLUDED"
+      : status === "EXCLUDED" || status === "REMOVED"
       ? "bg-gray-100 text-gray-600 border-gray-200"
       : "bg-red-100 text-red-800 border-red-200";
   return (

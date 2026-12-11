@@ -18,19 +18,23 @@ Flow (frontend: OrderImportScreen):
                                    review_id) or rejects it.
 """
 import logging
+from datetime import date
 from typing import List, Optional
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Response, UploadFile
+from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+import config
 import schemas
 from auth import get_current_rights, get_current_user, require_right
 from database import get_db
 from routers.auth import _default_warehouse_for
 from routers.sales_orders import place_order
 from services.order_import import store
+from services.shoprite_edi import inbox as edi_inbox
 from services.order_import.models import (
     ImportCreateRequest,
     ImportReviewDetail,
@@ -54,6 +58,7 @@ from services.order_import.parsers import (
     parse_order_pdf,
 )
 from services.order_import.validate import (
+    EDI_FORMAT,
     MAP_TABLE,
     _stock_info,
     check_store,
@@ -81,6 +86,27 @@ router = APIRouter(
 MAX_PDF_BYTES = 10 * 1024 * 1024
 
 
+class PropDocLine(BaseModel):
+    stock_code: str
+    price_source: Optional[str] = None
+
+
+class PropDocRequest(BaseModel):
+    account: str
+    delivery_date: date
+    lines: List[PropDocLine]
+
+
+@router.post("/prop-docs")
+def prop_docs(req: PropDocRequest, db: Session = Depends(get_db)):
+    """The Proposal Document behind each line's price (2026-12-10): stock
+    code -> [{id, number, title}]. Asked for after the check, so the check
+    itself stays as fast as before."""
+    from services import proposals
+    return proposals.for_customer_prices(db, req.account, req.delivery_date,
+                                         [l.model_dump() for l in req.lines])
+
+
 def _app_version(
     x_app_version: Optional[str] = Header(None, alias="X-App-Version"),
 ) -> Optional[str]:
@@ -100,13 +126,57 @@ def _customer_or_404(db: Session, account: str) -> dict:
     return customer
 
 
-def _validate(db: Session, payload: ImportValidateRequest, username: str, rights):
+def _trusted_document(db: Session, doc: ParsedOrder) -> ParsedOrder:
+    """A Shoprite EDI order is re-read from the JSON Shoprite sent (stored in
+    _tb_SOImportDocument), so what's validated and created is exactly that
+    order, whatever the client sends back. Only the pack choices made on the
+    screen are kept. Keyed on the stored document (one lookup by id, without
+    its data), so an EDI order can't be passed off as a PDF either."""
+    meta = (
+        store.get_document(db, doc.document_id, with_data=False)
+        if doc.document_id else None
+    )
+    is_edi_doc = bool(meta) and str(meta.get("cFileName") or "").lower().endswith(".json")
+    if not is_edi_doc:
+        if doc.format_name == EDI_FORMAT:
+            raise HTTPException(400, "The Shoprite order's stored JSON wasn't found. "
+                                     "Open the order from the EDI inbox again.")
+        return doc
+    rebuilt = edi_inbox.parsed_from_document(db, doc.document_id, config.SHOPRITE_SUPPLIER_ID)
+    if rebuilt is None:
+        raise HTTPException(400, "The stored Shoprite order could not be read.")
+    rebuilt.pack_decisions = dict(doc.pack_decisions or {})
+    return rebuilt
+
+
+EDI_RIGHT = "orders.edi"
+
+
+def _require_edi_right(rights) -> None:
+    """EDI orders are their own right (2026-12-10), given per user by an
+    admin: without it an EDI order can't be checked, created, reviewed or
+    opened, whatever the user's other import / review rights."""
+    if EDI_RIGHT not in (rights or ()):
+        raise HTTPException(403, "You don't have access to EDI orders. Ask an admin on Users & Roles.")
+
+
+def _validate(
+    db: Session, payload: ImportValidateRequest, username: str, rights, access_rights=None,
+):
+    """`rights` decide what the caller may decide (prices, removals); a
+    review submission passes none so it's checked as an agent.
+    `access_rights` (default `rights`) decide whether they may touch the
+    order at all (EDI orders need orders.edi)."""
     customer = _customer_or_404(db, payload.customer_account)
+    payload.document = _trusted_document(db, payload.document)
+    if payload.document.format_name == EDI_FORMAT:
+        _require_edi_right(rights if access_rights is None else access_rights)
     result = validate_import(
         db, customer, payload.document, payload.delivery_date,
         _default_warehouse_for(db, username),
         payload.price_overrides, _is_supervisor(rights),
         payload.pack_decisions,
+        payload.removed_lines,
     )
     return customer, result
 
@@ -142,13 +212,15 @@ async def parse_order(
 
 
 def _pdf_response(doc: dict) -> Response:
-    """The PDF inline, named "<account> - PO <po> - <order>.pdf". The ASCII
-    filename= is a fallback; filename*= carries the exact (UTF-8) name."""
+    """The source document inline, named "<account> - PO <po> - <order>.pdf"
+    (or .json for a Shoprite EDI order: the order exactly as Shoprite sent
+    it). The ASCII filename= is a fallback; filename*= carries the exact
+    (UTF-8) name."""
     name = store.document_display_name(doc)
     ascii_name = name.encode("ascii", "replace").decode().replace("?", "_")
     return Response(
         content=bytes(doc["bData"]),
-        media_type="application/pdf",
+        media_type=store.document_media_type(doc),
         headers={
             "Content-Disposition": (
                 f"inline; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name)}"
@@ -159,21 +231,47 @@ def _pdf_response(doc: dict) -> Response:
 
 
 @router.get("/documents/{doc_id}")
-def get_document(doc_id: int, db: Session = Depends(get_db)):
+def get_document(
+    doc_id: int, db: Session = Depends(get_db), rights: frozenset = Depends(get_current_rights),
+):
     """The original PO PDF, shown inline in the browser."""
     doc = store.get_document(db, doc_id)
     if not doc:
         raise HTTPException(404, "Document not found")
+    if edi_inbox.is_edi_document(db, doc_id, doc.get("cFileName") or ""):
+        _require_edi_right(rights)
     return _pdf_response(doc)
 
 
 @router.post("/documents/{doc_id}/link")
-def document_link(doc_id: int, db: Session = Depends(get_db)):
+def document_link(
+    doc_id: int,
+    as_: Optional[str] = Query(None, alias="as"),
+    db: Session = Depends(get_db),
+    username: str = Depends(get_current_user),
+    rights: frozenset = Depends(get_current_rights),
+):
     """A short-lived link that opens the PDF in a browser tab under its
-    proper name (see store.issue_document_link). One keyed lookup, on click."""
+    proper name (see store.issue_document_link). One keyed lookup, on click.
+
+    A Shoprite EDI order's document is its JSON: it opens as our generated PO
+    PDF of that JSON (made and stored now if it isn't yet), unless `as=json`
+    asks for the JSON exactly as Shoprite sent it."""
     doc = store.get_document(db, doc_id, with_data=False)
     if not doc:
         raise HTTPException(404, "Document not found")
+    if edi_inbox.is_edi_document(db, doc_id, doc.get("cFileName") or ""):
+        _require_edi_right(rights)
+    if str(doc.get("cFileName") or "").lower().endswith(".json") and (as_ or "").lower() != "json":
+        try:
+            pdf_id = edi_inbox.ensure_pdf(db, doc_id, username, config.SHOPRITE_SUPPLIER_ID)
+        except Exception:  # noqa: BLE001 — fall back to the JSON itself
+            db.rollback()
+            logger.exception("order-import: could not make the PDF for document %s", doc_id)
+            pdf_id = None
+        if pdf_id:
+            doc_id = pdf_id
+            doc = store.get_document(db, doc_id, with_data=False) or doc
     ticket = store.issue_document_link(doc_id)
     name = quote(store.document_display_name(doc))
     return {"url": f"/api/order-import/files/{ticket}/{name}"}
@@ -452,7 +550,9 @@ def create_imported_order(
             for l in result.lines
             if not l.excluded   # crates: not charged
         ],
-        source="ORDER_IMPORT",
+        # Its own channel on Order Channels (not "Imported" PDFs, nor the
+        # current provider's EDI).
+        source="SHOPRITE_EDI" if result.document.format_name == EDI_FORMAT else "ORDER_IMPORT",
     )
     logger.info(
         "order-import create: customer=%s po=%s lines=%d incl=%.2f review=%s by %s",
@@ -479,7 +579,8 @@ def create_imported_order(
 
 def _pack_decision_note(result) -> Optional[str]:
     """What the supervisor decided on lines that rounded down to 0 crates,
-    kept on the review (cReviewNote) as the record of it."""
+    and lines removed for their price, kept on the review (cReviewNote) as
+    the record of it."""
     parts = []
     for l in result.lines:
         if l.pack_decision == "ONE_CRATE":
@@ -487,6 +588,12 @@ def _pack_decision_note(result) -> Optional[str]:
                          f"({l.qty:g} units, PO {l.qty_before_pack:g})")
         elif l.pack_decision == "OFF_PACK":
             parts.append(f"Line {l.line_no} {l.stock_code}: off-pack ({l.qty:g} units)")
+        if l.removed:
+            parts.append(
+                f"Line {l.line_no} {l.stock_code}: removed for its price "
+                f"(PO {l.doc_unit_incl:.2f}, ours {(l.evo_unit_incl or 0):.2f}, "
+                f"{l.qty:g} units, R{l.doc_line_incl:.2f})"
+            )
     return "; ".join(parts) or None
 
 
@@ -505,11 +612,12 @@ def submit_review(
     # submission. The pack choices do, and are stored with the document so
     # the supervisor opens the review with them.
     payload.price_overrides = {}
+    payload.removed_lines = []      # a supervisor's decision, like prices
     payload.document.pack_decisions = {
         **(payload.document.pack_decisions or {}), **(payload.pack_decisions or {})
     }
     payload.pack_decisions = {}
-    customer, result = _validate(db, payload, username, frozenset())
+    customer, result = _validate(db, payload, username, frozenset(), access_rights=rights)
     if not result.can_submit_review:
         raise HTTPException(
             400,
@@ -548,7 +656,8 @@ def list_reviews(
     if status and status not in ("PENDING", "CREATED", "REJECTED"):
         raise HTTPException(400, "Unknown status")
     return store.list_reviews(
-        db, status, None if _is_supervisor(rights) else username
+        db, status, None if _is_supervisor(rights) else username,
+        include_edi=EDI_RIGHT in rights,
     )
 
 
@@ -559,7 +668,8 @@ def pending_review_count(
 ):
     """Badge count for supervisors / admins; agents always get 0 (no query).
     Declared before /reviews/{review_id} so the path isn't read as an id."""
-    return {"pending": store.count_pending_reviews(db) if _is_supervisor(rights) else 0}
+    return {"pending": store.count_pending_reviews(db, include_edi=EDI_RIGHT in rights)
+            if _is_supervisor(rights) else 0}
 
 
 @router.get("/reviews/{review_id}", response_model=ImportReviewDetail)
@@ -573,6 +683,9 @@ def get_review(
     if not review or (
         not _is_supervisor(rights)
         and review.submitted_by.lower() != (username or "").lower()
+    ) or (
+        # An EDI order's review: only with the EDI Orders right.
+        review.document.format_name == EDI_FORMAT and EDI_RIGHT not in rights
     ):
         raise HTTPException(404, "Review not found")
     return review
@@ -590,6 +703,11 @@ def reject_review(
         raise HTTPException(403, "Only a supervisor can reject a review.")
     if not (payload.note or "").strip():
         raise HTTPException(400, "Give a reason for rejecting the order.")
+    existing = store.get_review(db, review_id)
+    if not existing:
+        raise HTTPException(404, "Review not found")
+    if existing.document.format_name == EDI_FORMAT:
+        _require_edi_right(rights)
     if not store.close_review(db, review_id, "REJECTED", username, note=payload.note):
         raise HTTPException(409, "This review is no longer pending.")
     return store.get_review(db, review_id)

@@ -95,6 +95,7 @@ def document_display_name(doc: dict) -> str:
     it picks up the customer / order once they are linked, and older
     documents get it too. Parts not known yet are left out; with none known
     it falls back to the file name as uploaded (kept in cFileName)."""
+    ext = _document_ext(doc)
     parts = [
         _clean(doc.get("cCustomerAccount")),
         f"PO {_clean(doc.get('cPONumber'))}" if _clean(doc.get("cPONumber")) else "",
@@ -103,8 +104,17 @@ def document_display_name(doc: dict) -> str:
     name = " - ".join(p for p in parts if p)
     if not name:
         original = _clean(doc.get("cFileName"))
-        name = original[:-4] if original.lower().endswith(".pdf") else original
-    return f"{(name or 'order')[:150]}.pdf"
+        name = original[: -len(ext)] if original.lower().endswith(ext) else original
+    return f"{(name or 'order')[:150]}{ext}"
+
+
+def _document_ext(doc: dict) -> str:
+    """.json for a Shoprite EDI order (its JSON as sent), else .pdf."""
+    return ".json" if str(doc.get("cFileName") or "").lower().endswith(".json") else ".pdf"
+
+
+def document_media_type(doc: dict) -> str:
+    return "application/json" if _document_ext(doc) == ".json" else "application/pdf"
 
 
 # Short-lived links for opening a PDF in a browser tab. The tab can't send
@@ -264,8 +274,18 @@ def create_review(
     return int(row[0])
 
 
+# A review of a Shoprite EDI order: its document is the order's JSON. Users
+# without the EDI Orders right don't see those (2026-12-10). Seeks the
+# document by its primary key.
+_NOT_EDI = (
+    f"NOT EXISTS (SELECT 1 FROM {DOC_TABLE} D "
+    f"WHERE D.idDocument = iDocumentID AND D.cFileName LIKE '%.json')"
+)
+
+
 def list_reviews(
-    db: Session, status: Optional[str], submitted_by: Optional[str], limit: int = 200
+    db: Session, status: Optional[str], submitted_by: Optional[str], limit: int = 200,
+    include_edi: bool = True,
 ) -> List[ImportReviewSummary]:
     where, params = [], {"limit": limit}
     if status:
@@ -274,6 +294,8 @@ def list_reviews(
     if submitted_by:
         where.append("cSubmittedBy = :user")
         params["user"] = submitted_by
+    if not include_edi:
+        where.append(_NOT_EDI)
     rows = db.execute(
         text(
             f"""
@@ -289,13 +311,15 @@ def list_reviews(
     return [ImportReviewSummary(**_summary(r)) for r in rows]
 
 
-def count_pending_reviews(db: Session) -> int:
+def count_pending_reviews(db: Session, include_edi: bool = True) -> int:
     """Reviews waiting for a supervisor (the badge on Sales Order Entry).
     Runs on a 2-minute timer per supervisor session: an index seek on
-    IX_SOImportReview_Status over a tiny table. 0 if the table is missing."""
+    IX_SOImportReview_Status over a tiny table (plus a primary-key seek per
+    pending review when EDI reviews are left out). 0 if the table is missing."""
     try:
         return int(db.execute(
-            text(f"SELECT COUNT(*) FROM {REVIEW_TABLE} WHERE cStatus = 'PENDING'")
+            text(f"SELECT COUNT(*) FROM {REVIEW_TABLE} WHERE cStatus = 'PENDING'"
+                 + ("" if include_edi else f" AND {_NOT_EDI}"))
         ).scalar() or 0)
     except Exception:  # noqa: BLE001 — table not created yet
         db.rollback()

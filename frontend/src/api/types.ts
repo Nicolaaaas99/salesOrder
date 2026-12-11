@@ -139,7 +139,7 @@ export type DraftSaveRequest = {
 
 /** Screen an order was saved from — lets reports tell Order Assistant
  *  orders apart from ones keyed manually in Sales Order Entry. */
-export type OrderSource = "ORDER_ASSISTANT" | "SALES_ORDER_ENTRY" | "ORDER_IMPORT";
+export type OrderSource = "ORDER_ASSISTANT" | "SALES_ORDER_ENTRY" | "ORDER_IMPORT" | "SHOPRITE_EDI";
 
 export type SalesOrderCreateResponse = {
   order_no: string;
@@ -643,11 +643,13 @@ export type OrderIntakeDrillFilter = {
 };
 
 // ---------- Order Channels (Order Intake → Order Channels view) ----------
-/** IMPORTED = Order Import (PO PDF), TYPED_IN_APP = Sales Order Entry,
+/** IMPORTED = Order Import (PO PDF), SHOPRITE_EDI = Order Import from our
+ *  own Shoprite EDI download, TYPED_IN_APP = Sales Order Entry,
  *  OTHER_APP = app order from an old client, EVOLUTION = typed straight
  *  into Evolution by a person, EDI = created in Evolution by an automatic
  *  process (no app audit row and no agent, e.g. the current Checkers EDI). */
-export type OrderChannel = "IMPORTED" | "TYPED_IN_APP" | "ORDER_ASSISTANT" | "OTHER_APP" | "EVOLUTION" | "EDI";
+export type OrderChannel =
+  | "IMPORTED" | "SHOPRITE_EDI" | "TYPED_IN_APP" | "ORDER_ASSISTANT" | "OTHER_APP" | "EVOLUTION" | "EDI";
 
 export type OrderChannelTotals = { orders: number; excl: number; litres: number };
 
@@ -765,7 +767,8 @@ export type ImportLineStatus =
   | "PACK_MISMATCH"   // case sizes differ and rounding down to our crates leaves 0: pick our crate or off-pack
   | "VAT_MISMATCH"
   | "PARSE_ERROR"
-  | "EXCLUDED";       // crates: not charged, left off the order and the PO total
+  | "EXCLUDED"        // crates: not charged, left off the order and the PO total
+  | "REMOVED";        // a supervisor removed the line because of its price problem
 
 /** What a line whose PO price differs from ours is charged at:
  *  EVOLUTION = our price (automatic when the PO is up to 5c above ours),
@@ -839,6 +842,11 @@ export type ImportLineResult = {
   /** What the order line charges per unit incl. */
   unit_incl: number | null;
   excluded: boolean;
+  /** A supervisor removed the line because of its price problem (also excluded). */
+  removed?: boolean;
+  /** Prices need a supervisor (ours above the PO, or the PO more than 5c
+   *  above ours): only these lines may be removed. */
+  removable?: boolean;
   notes: string[];
   line_excl: number;
   line_tax: number;
@@ -864,6 +872,9 @@ export type ImportTotals = {
   order_incl: number;
   excluded_qty: number;
   excluded_incl: number;
+  /** Lines removed for their price: PO units / amount taken off the PO total. */
+  removed_qty?: number;
+  removed_incl?: number;
   /** Lines charged at a price other than the PO's move the PO total by this. */
   price_adjust_incl: number;
   /** PO prices rounded down to the cent per unit (never overcharge). */
@@ -913,6 +924,8 @@ export type ImportCreateRequest = {
   price_overrides?: Record<number, number>;
   /** Supervisor decisions per line_no on lines that round to 0 crates; ignored for agents. */
   pack_decisions?: Record<number, ImportPackDecision>;
+  /** Lines (line_no) a supervisor removes for their price problem; ignored for agents. */
+  removed_lines?: number[];
   review_id?: number | null;
 };
 
@@ -1038,6 +1051,128 @@ export type ImportStoreCheck = {
   message: string | null;
 };
 
+// ---------- Shoprite (Checkers) EDI inbox (backend/routers/shoprite_edi.py) ----------
+export type EdiOrderStatus = "NEW" | "CREATED" | "DISMISSED";
+
+export type EdiOrder = {
+  id: number;
+  order_number: string;
+  order_header_id: string;
+  /** 9515875 DIRECT (to stores) / 9515876 DC. */
+  depot: string;
+  order_type: string;
+  store_code: string;
+  store_name: string;
+  order_date: string | null;
+  delivery_date: string | null;
+  lines: number;
+  total_incl: number | null;
+  /** The JSON as Shoprite sent it. */
+  document_id: number | null;
+  /** Our PO PDF of that JSON. */
+  pdf_document_id?: number | null;
+  first_seen: string | null;
+  last_seen: string | null;
+  times_seen: number;
+  /** A later download of the same order had different content. */
+  changed: boolean;
+  status: EdiOrderStatus;
+  status_by: string;
+  status_at: string | null;
+  status_note: string;
+  acknowledged_at: string | null;
+  acknowledged_by: string;
+  /** Our sales order, once one was created from it. */
+  order_num: string;
+  customer_account: string;
+  /** The stored check (run at fetch / Re-check): null until checked. */
+  check_account?: string;
+  problem_lines?: number | null;
+  can_create?: boolean | null;
+  checked_at?: string | null;
+  check?: EdiCheck | null;
+};
+
+/** What checking an EDI order found (the Order Import checks, stored). */
+export type EdiCheck = {
+  account?: string | null;
+  name?: string;
+  warehouse?: string | null;
+  delivery_date?: string | null;
+  total_lines?: number;
+  needs_customer?: boolean;
+  store_customers?: { account: string; name: string; corporate: boolean }[];
+  issues?: { code: string; message: string; blocking: boolean }[];
+  /** Only the lines needing attention. */
+  lines?: {
+    line_no: number;
+    status: ImportLineStatus;
+    item_code: string;
+    barcode: string;
+    description: string;
+    qty: number;
+    doc_pack_qty?: number | null;
+    doc_pack_size?: number | null;
+    stock_code: string | null;
+    stock_description: string;
+    doc_unit_incl: number;
+    doc_unit_excl?: number;
+    evo_unit_incl: number | null;
+    evo_unit_excl?: number | null;
+    price_source?: string | null;
+    doc_line_incl?: number;
+    line_incl?: number | null;
+    price_differs?: boolean;
+    needs_review: boolean;
+    issues: string[];
+    notes?: string[];
+  }[];
+  can_create?: boolean;
+  can_submit_review?: boolean;
+  pending_reviews?: number[];
+  duplicate_orders?: string[];
+  order_incl?: number;
+  doc_incl?: number | null;
+  error?: string;
+};
+
+export type EdiSearchResult = { total: number; orders: EdiOrder[] };
+
+export type EdiRecheckResult = { checked: number; failed: number; orders: EdiOrder[] };
+
+export type EdiInbox = {
+  env: "QA" | "PROD";
+  /** False until create_views.sql has been run. */
+  ready: boolean;
+  fetch_allowed: boolean;
+  ack_allowed: boolean;
+  login_blocked: boolean;
+  block_reason: string;
+  orders: EdiOrder[];
+};
+
+export type EdiOrderDetail = {
+  order: EdiOrder;
+  document: ParsedOrder;
+  store_customers: { account: string; name: string; corporate: boolean }[];
+  /** The one corporate customer carrying the order's store code, if exactly one. */
+  suggested_account: string | null;
+};
+
+export type EdiFetchResult = {
+  env: string;
+  batch_id: number | null;
+  orders: number;
+  new: number;
+  seen_again: number;
+  changed: number;
+  skipped: number;
+  order_numbers: string[];
+  /** Orders checked straight after the download. */
+  checked?: number;
+  failed?: number;
+};
+
 export type ItemMapping = {
   id: number;
   scope: string;
@@ -1112,6 +1247,12 @@ export type PriceBatchSummary = {
   id: number;
   description: string;
   effective_date: string;
+  /** "Update Evolution on" (2026-12-10): the day the prices are written to Evolution. */
+  evo_date: string;
+  /** Prop Doc numbers linked (2026-12-10), e.g. "RP946". */
+  prop_docs?: string;
+  /** Made by the app itself (warehouse / PO fix): no Prop Doc needed. */
+  no_proposal_reason?: string | null;
   status: PriceBatchStatus;
   lists: string;
   changes: number;
@@ -1169,6 +1310,72 @@ export type OtherBatchPrice = {
   created_by: string | null;
 };
 
+/** Price enquiry (2026-12-09): one price list's items (services/price_enquiry.py). */
+export type InclExclPair = { incl: number; excl: number };
+export type PriceListViewItem = {
+  stock_id: number;
+  code: string;
+  description: string;
+  item_group: string;
+  pack_size: number;
+  tax_rate: number;
+  mak: InclExclPair | null;
+  pol: InclExclPair | null;
+  /** Every warehouse's price (2026-12-10): one shown, the rest behind a click. */
+  whse_prices: (InclExclPair & { whse: string; key: string })[];
+  /** BROKEN: incl / excl don't match in that warehouse; WHSE_DIFF: MAK <> POL. */
+  problems: { kind: "BROKEN" | "WHSE_DIFF"; whse?: string }[];
+  /** Not in Evolution yet: approved (SCHEDULED), waiting (SUBMITTED) or DRAFT. */
+  scheduled: OtherBatchPrice[];
+  last_change: { batch_id: number; effective_date: string; applied_at: string; incl: number } | null;
+  /** Prop Docs behind the item's price (2026-12-10). */
+  prop_docs?: { id: number; number: string; title: string }[];
+};
+export type PriceListView = {
+  id: number;
+  name: string;
+  description: string;
+  customers: number;
+  items: PriceListViewItem[];
+};
+export type PriceCheckHead = {
+  account: string;
+  customer: string;
+  group: string | null;
+  price_list_id: number | null;
+  price_list: string | null;
+};
+export type PriceCheckRow = {
+  kind: "CUSTOMER_DEAL" | "GROUP_DEAL" | "PRICE_LIST" | "SCHEDULED";
+  whse: string | null;
+  incl: number | null;
+  excl: number | null;
+  from: string | null;
+  to: string | null;
+  status: "CHARGED" | "NOT_USED" | "LATER" | "WAITING" | "NO_PRICE";
+  note: string | null;
+  broken?: boolean;
+  batch_status?: string;
+  contract_id: number | null;
+  line_id: number | null;
+  batch_id: number | null;
+};
+export type PriceCheck = PriceCheckHead & {
+  date: string;
+  items: {
+    stock_id: number;
+    code: string;
+    description: string;
+    item_group: string;
+    pack_size: number;
+    tax_rate: number;
+    rows: PriceCheckRow[];
+  }[];
+};
+export type PriceCheckItems = PriceCheckHead & {
+  items: { stock_id: number; code: string; description: string; item_group: string }[];
+};
+
 export type PriceChangeInput = {
   price_list_id: number;
   stock_id: number;
@@ -1181,6 +1388,8 @@ export type PriceChangeInput = {
 export type PriceBatchSave = {
   description?: string | null;
   effective_date: string;
+  /** Omitted: the last working day before the effective date. */
+  evo_date?: string | null;
   price_list_ids: number[];
   adjust_note?: string | null;
   changes: PriceChangeInput[];
@@ -1208,7 +1417,9 @@ export type PriceAlertLine = {
    *  "cancelled": took a price from a batch later cancelled / back to draft. */
   /** batch: a price batch's price · cancelled: a cancelled batch's price ·
    *  deal: a volume discount deal (price_list = "Customer Deal" / "Group Deal"). */
-  source: "batch" | "cancelled" | "deal";
+  /** "early" (2026-12-10): took a batch's new price before its effective
+   *  date (Evolution was updated early); the old price is right. */
+  source: "batch" | "cancelled" | "deal" | "early";
   order_id: number;
   order_num: string;
   invoice_num: string | null;

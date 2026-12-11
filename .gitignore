@@ -22,3 +22,11 @@ Thumbs.db
 # TypeScript incremental build cache — rewritten by every `npm run build`.
 # Must NOT be tracked: a tracked copy made `git pull` refuse on the server.
 *.tsbuildinfo
+
+# Customer agreements (Proposal Document samples) and data never go to git:
+# they live in the app's database.
+proposal documents/
+# Shoprite's QA order download (5 MB, their data): the EDI tests skip without it.
+backend/tests/fixtures/shoprite_qa_orders_20261209.json
+# UI library comparison sandbox (has its own node_modules).
+design-compare/

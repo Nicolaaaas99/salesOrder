@@ -40,6 +40,9 @@ export type DealLine = {
   list_excl?: number | null;
   tax_rate?: number;
   pack_size?: number;
+  item_group?: string;
+  /** Prop Docs behind this deal line (2026-12-10). */
+  prop_docs?: { id: number; number: string; title: string }[];
 };
 
 export type ContractDetail = ContractSummary & {
@@ -111,6 +114,10 @@ export type LoadSummary = {
   sent_back_note: string | null;
   /** Changed since it was sent back, so it may be sent again. */
   revised?: boolean;
+  /** Prop Doc numbers linked (2026-12-10). */
+  prop_docs?: string;
+  /** Made by the app itself (PO fix): no Prop Doc needed. */
+  no_proposal_reason?: string | null;
 };
 
 export type LoadChange = {

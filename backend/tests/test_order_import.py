@@ -621,7 +621,7 @@ def test_mapping_to_a_stock_item_already_mapped_is_refused(client, monkeypatch):
 def test_pending_review_count_is_for_supervisors_only(client, monkeypatch):
     calls = []
     monkeypatch.setattr(router_mod.store, "count_pending_reviews",
-                        lambda db: calls.append(1) or 3)
+                        lambda db, **k: calls.append(1) or 3)
     assert client.get("/api/order-import/reviews/pending-count").json() == {"pending": 0}
     assert calls == []                       # agents never run the query
     ROLE["role"] = "SUPERVISOR"

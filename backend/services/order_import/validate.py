@@ -62,6 +62,11 @@ REVIEW_TABLE = "[SOAssistant].dbo._tb_SOImportReview"
 # code the Order Assistant treats as crates (frontend utils/history.ts).
 CRATE_STOCK_CODE = "999000"
 
+# ParsedOrder.format_name of orders from the Shoprite EDI
+# (services/shoprite_edi/mapping.FORMAT_NAME; not imported to keep this
+# module free of the EDI package).
+EDI_FORMAT = "SHOPRITE_EDI"
+
 
 def _norm(code: Optional[str]) -> str:
     return (code or "").strip().upper()
@@ -600,6 +605,46 @@ def _resolve_line_price(
     return evo_incl, f"PO R{diff:,.2f} above {ours}."
 
 
+def _needs_supervisor(po_incl: float, evo_incl: float) -> bool:
+    """Would this line's prices need a supervisor (the rules of
+    _resolve_line_price, without any price a supervisor already set)? Ours
+    above the PO, the PO more than 5c above ours, or no PO price. These are
+    the lines that may be removed from the order."""
+    po = _po_unit(po_incl) if po_incl else 0.0
+    diff = po - evo_incl
+    if abs(diff) <= PRICE_TOL_INCL + 1e-6:
+        return False                       # prices agree
+    if po <= 0:
+        return True                        # no PO price
+    return not (0 < diff <= PO_ABOVE_OURS_TOL + 1e-6)   # not the automatic 5c band
+
+
+def _remove_line(lr: ImportLineResult, pl: ParsedLine) -> None:
+    """The line leaves the order: nothing charged, its PO units and amount
+    come off the PO totals (removed_qty / removed_incl), pack rounding and
+    price choices on it no longer count."""
+    po, ours = lr.doc_unit_incl, lr.evo_unit_incl
+    lr.removed = True
+    lr.excluded = True          # left off the order like crates
+    lr.status = "REMOVED"
+    lr.issues = []
+    lr.qty = pl.qty             # the PO's units (no pack rounding)
+    lr.qty_before_pack = None
+    lr.pack_blocks = False
+    lr.pack_decision = None
+    lr.off_pack = False
+    lr.needs_review = False
+    lr.price_choice = None
+    lr.price_override = None
+    lr.price_auto = False
+    lr.unit_incl = None
+    lr.line_incl = lr.line_excl = lr.line_tax = 0.0
+    lr.notes = [
+        f"Removed from the order because of its price (PO R{po:,.2f}, ours "
+        f"R{(ours or 0):,.2f}): R{lr.doc_line_incl:,.2f} taken off the purchase order total."
+    ]
+
+
 def _pending_reviews(db: Session, account: str, po_number: str) -> List[int]:
     """Reviews still waiting for this customer + PO number."""
     if not (po_number or "").strip():
@@ -630,12 +675,16 @@ def validate_import(
     price_overrides: Optional[Dict[int, float]] = None,
     can_override_prices: bool = False,
     pack_decisions: Optional[Dict[int, str]] = None,
+    removed_lines: Optional[List[int]] = None,
 ) -> ImportValidation:
     """`price_overrides` are only applied when `can_override_prices` (the
     caller is a SUPERVISOR / ADMIN) — an agent's are ignored. Anyone makes
-    the `pack_decisions` (lines that round down to 0 crates)."""
+    the `pack_decisions` (lines that round down to 0 crates). `removed_lines`
+    (supervisors too) take lines with a PRICE PROBLEM off the order; a line
+    whose prices agree is never removed."""
     issues: List[ImportIssue] = []
     overrides = (price_overrides or {}) if can_override_prices else {}
+    removals = {int(n) for n in (removed_lines or [])} if can_override_prices else set()
     pack_choices = {**(doc.pack_decisions or {}), **(pack_decisions or {})}
     tolerance = config.ORDER_IMPORT_TOTAL_TOLERANCE
 
@@ -666,14 +715,24 @@ def validate_import(
 
     duplicates = _duplicate_orders(db, int(customer["dclink"]), doc.order_no)
     if duplicates:
-        # Warning only (user's call, 2026-11-10): the order can still be
-        # created — e.g. the first capture was cancelled or was incomplete.
-        issues.append(ImportIssue(
-            code="DUPLICATE", blocking=False,
-            message=f"Order number {doc.order_no} has already been captured for "
-                    f"{customer['account']} on sales order {', '.join(duplicates)}. "
-                    "Make sure this isn't a second copy of the same order.",
-        ))
+        if doc.format_name == EDI_FORMAT:
+            # Shoprite EDI: BLOCKS (user's call, 2026-12-09). We run alongside
+            # the current Checkers EDI, which creates these orders in
+            # Evolution itself: the same order must never be created twice.
+            issues.append(ImportIssue(
+                code="DUPLICATE",
+                message=f"Already in Evolution: {', '.join(duplicates)} "
+                        f"({customer['account']}). Can't be created again.",
+            ))
+        else:
+            # PDFs: warning only (user's call, 2026-11-10): the order can still
+            # be created — e.g. the first capture was cancelled or was incomplete.
+            issues.append(ImportIssue(
+                code="DUPLICATE", blocking=False,
+                message=f"Order number {doc.order_no} has already been captured for "
+                        f"{customer['account']} on sales order {', '.join(duplicates)}. "
+                        "Make sure this isn't a second copy of the same order.",
+            ))
 
     pending_reviews = _pending_reviews(db, customer["account"], doc.order_no)
     if pending_reviews:
@@ -919,6 +978,7 @@ def validate_import(
             charged_incl, price_problem = _resolve_line_price(
                 lr, po_unit_incl, evo_incl, overrides.get(pl.line_no)
             )
+            lr.removable = _needs_supervisor(po_unit_incl, evo_incl)
             lr.unit_incl = charged_incl
             rate = lr.tax_rate or 0
             lr.line_incl = _cents(qty * charged_incl)
@@ -936,6 +996,15 @@ def validate_import(
                     f"VAT on the order is {pl.vat_rate:g}% but {info['code']} is taxed "
                     f"at {lr.tax_rate:g}% in Evolution."
                 )
+
+        if pl.line_no in removals and lr.removable:
+            # A supervisor takes the line off the order because of its price
+            # problem (claim risk, or too big an undercharge). Only lines that
+            # need a supervisor's price qualify (_needs_supervisor); a line
+            # charged at ours automatically (PO up to 5c above) is never removed.
+            _remove_line(lr, pl)
+            lines.append(lr)
+            continue
 
         if lr.pack_blocks and status in ("OK", "PRICE_MISMATCH"):
             # Rounds to 0: our pack or off-pack must be picked first.
@@ -962,7 +1031,7 @@ def validate_import(
                 "must map to its own stock item: change the wrong one."
             ] + l.issues
 
-    bad_lines = [l for l in lines if l.status not in ("OK", "EXCLUDED")]
+    bad_lines = [l for l in lines if l.status not in ("OK", "EXCLUDED", "REMOVED")]
     if bad_lines:
         unmatched = sum(1 for l in bad_lines if l.status == "UNMATCHED")
         msg = f"{len(bad_lines)} of {len(lines)} lines need attention"
@@ -984,8 +1053,12 @@ def validate_import(
         order_tax=round(sum(l.line_tax for l in lines), 2),
         order_incl=round(sum(l.line_incl for l in lines), 2),
         tolerance=tolerance,
-        excluded_qty=round(sum(l.qty for l in lines if l.excluded), 4),
-        excluded_incl=round(sum(l.doc_line_incl for l in lines if l.excluded), 2),
+        # Crates (not charged) and lines a supervisor removed: both off the
+        # order and off the PO total, shown on their own rows.
+        excluded_qty=round(sum(l.qty for l in lines if l.excluded and not l.removed), 4),
+        excluded_incl=round(sum(l.doc_line_incl for l in lines if l.excluded and not l.removed), 2),
+        removed_qty=round(sum(l.qty for l in lines if l.removed), 4),
+        removed_incl=round(sum(l.doc_line_incl for l in lines if l.removed), 2),
         # Lines charged at a price other than the PO's (needs-review lines
         # count at our price until a supervisor sets theirs).
         price_adjust_incl=round(sum(
@@ -1058,13 +1131,13 @@ def validate_import(
         # Compare with the PO total less crates and adjusted for lines not
         # charged at the PO price.
         totals.expected_incl = round(
-            doc_total_incl - totals.excluded_incl + totals.pack_round_incl
-            + totals.price_adjust_incl + totals.rounding_incl, 2
+            doc_total_incl - totals.excluded_incl - totals.removed_incl
+            + totals.pack_round_incl + totals.price_adjust_incl + totals.rounding_incl, 2
         )
         totals.difference_incl = round(totals.order_incl - totals.expected_incl, 2)
         qty_ok = doc.total_qty is None or abs(
             totals.order_qty
-            - (doc.total_qty - totals.excluded_qty + totals.pack_adjust_qty)
+            - (doc.total_qty - totals.excluded_qty - totals.removed_qty + totals.pack_adjust_qty)
         ) < 0.001
         totals.agrees = (
             parse_ok and qty_ok and abs(totals.difference_incl) <= tolerance
@@ -1085,6 +1158,12 @@ def validate_import(
     else:
         totals.agrees = False
 
+    if lines and any(l.removed for l in lines) and all(l.excluded for l in lines):
+        issues.append(ImportIssue(
+            code="NOTHING_LEFT",
+            message="Every line has been removed from the order: there's nothing left to create.",
+        ))
+
     can_create = (
         totals.agrees
         and not bad_lines
@@ -1099,7 +1178,7 @@ def validate_import(
     can_submit_review = (
         not can_create
         and bool(review_lines)
-        and all(l.status in ("OK", "EXCLUDED") or l in review_lines for l in lines)
+        and all(l.status in ("OK", "EXCLUDED", "REMOVED") or l in review_lines for l in lines)
         and all(l.status == "PRICE_MISMATCH" for l in review_lines)
         and totals.agrees
         and not any(i.blocking and i.code != "LINES" for i in issues)
@@ -1156,13 +1235,17 @@ def log_price_decisions(
             "evo_excl": l.evo_unit_excl,
             "evo_incl": l.evo_unit_incl,
             "po_incl": l.doc_unit_incl,
-            "charged": l.unit_incl,
-            "choice": l.price_choice,
+            # A removed line charged nothing: 0 with choice REMOVED (it stays
+            # a PO price difference to fix in our prices).
+            "charged": 0.0 if l.removed else l.unit_incl,
+            "choice": "REMOVED" if l.removed else l.price_choice,
             "auto": 1 if l.price_auto else 0,
         }
         for l in result.lines
-        if (l.price_differs or l.price_override is not None)
-        and l.price_choice and not l.excluded
+        if l.removed or (
+            (l.price_differs or l.price_override is not None)
+            and l.price_choice and not l.excluded
+        )
     ]
     if not rows:
         return 0

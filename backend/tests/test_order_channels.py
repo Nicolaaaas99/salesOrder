@@ -99,6 +99,7 @@ def test_non_admins_are_refused(make_client, path, role):
 
 @pytest.mark.parametrize("raw,who,expected", [
     ("ORDER_IMPORT", None, "IMPORTED"),          # app orders carry no Evolution agent
+    ("SHOPRITE_EDI", None, "SHOPRITE_EDI"),      # our own Shoprite download, not the provider's EDI
     ("SALES_ORDER_ENTRY", None, "TYPED_IN_APP"),
     ("ORDER_ASSISTANT", "BrendaS", "ORDER_ASSISTANT"),
     ("UNKNOWN", None, "OTHER_APP"),
@@ -116,7 +117,7 @@ def test_summary_groups_by_day_store_and_capturer(make_client):
     r = client.get("/api/analytics/order-intake/channels", params=RANGE)
     assert r.status_code == 200
     body = r.json()
-    assert body["importable_groups"] == ["Boxer", "Pick n Pay", "OK", "Spar"]
+    assert body["importable_groups"] == ["Boxer", "Pick n Pay", "OK", "Spar", "Checkers"]
     assert body["pending_reviews"] == 2 and body["pdfs_without_order"] == 3
 
     days = {(d["date"], d["corp_group"], d["channel"]): d["orders"] for d in body["days"]}
@@ -126,9 +127,10 @@ def test_summary_groups_by_day_store_and_capturer(make_client):
     assert days[("2026-11-06", "Boxer", "EVOLUTION")] == 1
     assert days[("2026-11-05", "Non Corporate", "ORDER_ASSISTANT")] == 1  # blank group
 
-    # Stores: importable groups only (no Checkers, no Non Corporate).
+    # Stores: importable groups only (Checkers through the Shoprite EDI; no
+    # Non Corporate).
     groups = {s["corp_group"] for s in body["stores"]}
-    assert groups == {"Boxer", "Spar"}
+    assert groups == {"Boxer", "Spar", "Checkers"}
     spar = [s for s in body["stores"] if s["corp_group"] == "Spar"][0]
     assert spar["name"] == "Spar Elim" and spar["litres"] == 100.0
 
@@ -179,13 +181,17 @@ def test_drill_filters(make_client):
 # fails this test until it's added here AND to IMPORTABLE_GROUPS, so Order
 # Channels never shows a group with an importer as "n/a".
 PARSER_GROUP = {"BOXER": "Boxer", "PICKNPAY": "Pick n Pay", "OK": "OK", "SPAR": "Spar"}
+# Importers that aren't PDF parsers: format_name -> corporate group.
+EDI_GROUP = {"SHOPRITE_EDI": "Checkers"}
 
 
 def test_importable_groups_match_the_po_parsers():
     from services.order_import.parsers import PARSERS
+    from services.shoprite_edi.mapping import FORMAT_NAME, RETAILER
     names = {p.name for p in PARSERS}
     assert names == set(PARSER_GROUP), f"update PARSER_GROUP and IMPORTABLE_GROUPS for {names ^ set(PARSER_GROUP)}"
-    assert set(mod.IMPORTABLE_GROUPS) == set(PARSER_GROUP.values())
+    assert EDI_GROUP == {FORMAT_NAME: RETAILER}
+    assert set(mod.IMPORTABLE_GROUPS) == set(PARSER_GROUP.values()) | set(EDI_GROUP.values())
 
 
 def test_range_over_cap_is_rejected(make_client):

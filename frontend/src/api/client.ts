@@ -60,11 +60,20 @@ import type {
   ImportValidation,
   ImportCreateRequest,
   ImportStoreCheck,
+  EdiFetchResult,
+  EdiInbox,
+  EdiOrder,
+  EdiOrderDetail,
+  EdiRecheckResult,
+  EdiSearchResult,
   ItemMapping,
   ApplyResult,
   CatalogItem,
   PriceBatchDetail,
   OtherBatchPrice,
+  PriceCheck,
+  PriceCheckItems,
+  PriceListView,
   PriceBatchSave,
   PriceBatchStatus,
   PriceBatchSummary,
@@ -344,6 +353,7 @@ export const api = {
     priceOverrides: Record<number, number> = {},
     reviewId: number | null = null,
     packDecisions: Record<number, ImportPackDecision> = {},
+    removedLines: number[] = [],
   ) =>
     http
       .post<ImportValidation>("/order-import/validate", {
@@ -352,6 +362,7 @@ export const api = {
         delivery_date: deliveryDate,
         price_overrides: priceOverrides,
         pack_decisions: packDecisions,
+        removed_lines: removedLines,
         review_id: reviewId,
       })
       .then((r) => r.data),
@@ -390,16 +401,30 @@ export const api = {
     http
       .post<ImportReviewSummary>(`/order-import/reviews/${id}/reject`, { note })
       .then((r) => r.data),
+  /** The Proposal Document behind each import line's price (2026-12-10):
+   *  stock code -> [{id, number, title}]. */
+  importPropDocs: (account: string, deliveryDate: string, lines: { stock_code: string; price_source: string | null }[]) =>
+    http
+      .post<Record<string, { id: number; number: string; title: string }[]>>("/order-import/prop-docs", {
+        account,
+        delivery_date: deliveryDate,
+        lines,
+      })
+      .then((r) => r.data),
   /** Open the original PO PDF in a new tab. The backend hands out a
    *  short-lived link ending in the document's name ("ACC001 - PO 123 -
    *  SO0001.pdf"), so the tab title and "Save as" use it — a blob: URL
    *  would name it after a random id. The tab is opened first so popup
    *  blockers allow it. */
-  openImportDocument: async (id: number) => {
+  /** A Shoprite EDI order's document opens as our generated PO PDF;
+   *  as = "json" opens the JSON exactly as Shoprite sent it. */
+  openImportDocument: async (id: number, as?: "json") => {
     const tab = window.open("", "_blank");
     try {
       const { url } = (
-        await http.post<{ url: string }>(`/order-import/documents/${id}/link`)
+        await http.post<{ url: string }>(`/order-import/documents/${id}/link`, undefined, {
+          params: as ? { as } : undefined,
+        })
       ).data;
       if (tab) tab.location.href = url;
       else window.open(url, "_blank");
@@ -408,6 +433,50 @@ export const api = {
       throw e;
     }
   },
+  // --- Shoprite (Checkers) EDI inbox ---
+  getEdiInbox: () => http.get<EdiInbox>("/order-import/edi/inbox").then((r) => r.data),
+  getEdiOrder: (id: number) =>
+    http.get<EdiOrderDetail>(`/order-import/edi/orders/${id}`).then((r) => r.data),
+  /** Find Orders: by order / delivery date range, status and text (one page of 200). */
+  searchEdiOrders: (params: {
+    date_field: "order" | "delivery";
+    date_from: string;
+    date_to: string;
+    q?: string;
+    status?: "ALL" | "OPEN" | "CREATED" | "DISMISSED";
+    offset?: number;
+  }) => http.get<EdiSearchResult>("/order-import/edi/search", { params }).then((r) => r.data),
+  /** Check open orders again (ids: at most 25 a call), or every open order
+   *  with this article (after it was mapped); account: remember the
+   *  customer for one order. */
+  recheckEdiOrders: (body: { ids?: number[]; item_code?: string; account?: string }) =>
+    http
+      .post<EdiRecheckResult>("/order-import/edi/recheck", body, { timeout: 330_000 })
+      .then((r) => r.data),
+  /** ADMIN. One download (never acknowledges). Shoprite can be slow: long timeout. */
+  fetchShopriteOrders: () =>
+    http
+      .post<EdiFetchResult>("/order-import/edi/fetch", undefined, { timeout: 330_000 })
+      .then((r) => r.data),
+  /** ADMIN, QA only. */
+  acknowledgeEdiOrders: (ids: number[]) =>
+    http
+      .post<{ acknowledged: string[]; response: string }>(
+        "/order-import/edi/acknowledge", { ids }, { timeout: 330_000 },
+      )
+      .then((r) => r.data),
+  dismissEdiOrder: (id: number, note: string) =>
+    http.post<EdiOrder>(`/order-import/edi/orders/${id}/dismiss`, { note }).then((r) => r.data),
+  /** ADMIN: dismiss several open orders at once ("Dismiss all"). */
+  dismissEdiOrders: (ids: number[], note: string) =>
+    http
+      .post<{ dismissed: string[] }>("/order-import/edi/orders/dismiss-many", { ids, note })
+      .then((r) => r.data),
+  reopenEdiOrder: (id: number) =>
+    http.post<EdiOrder>(`/order-import/edi/orders/${id}/reopen`).then((r) => r.data),
+  /** ADMIN: only after the account / backend .env is fixed. */
+  clearEdiLoginBlock: () =>
+    http.post<{ cleared: boolean }>("/order-import/edi/login-block/clear").then((r) => r.data),
   getBrokenPriceRows: () =>
     http.get<BrokenPriceRow[]>("/price-review/broken-rows").then((r) => r.data),
   /** Re-prices the open lines and archives the settled ones (on demand). */
@@ -443,6 +512,24 @@ export const api = {
   // -- Pricing tab (scheduled price-list changes) ---------------------------
   listPriceLists: () => http.get<PriceListOption[]>("/pricing/price-lists").then((r) => r.data),
   getPricingStatus: () => http.get<PricingStatus>("/pricing/status").then((r) => r.data),
+  getPriceListView: (listId: number) =>
+    http.get<PriceListView>(`/pricing/price-lists/${listId}/view`).then((r) => r.data),
+  createPriceListChangeDraft: (listId: number, stockIds: number[], effectiveDate: string) =>
+    http
+      .post<{ id: number }>(`/pricing/price-lists/${listId}/change-draft`, {
+        stock_ids: stockIds,
+        effective_date: effectiveDate,
+      })
+      .then((r) => r.data),
+  priceCheckItems: (account: string) =>
+    http.get<PriceCheckItems>("/pricing/price-check/items", { params: { account } }).then((r) => r.data),
+  /** No stock codes = every item on the customer's price list. */
+  priceCheck: (account: string, stockCodes: string[], onDate: string, warehouse: "ALL" | "MAK" | "POL") =>
+    http
+      .get<PriceCheck>("/pricing/price-check", {
+        params: { account, stock_codes: stockCodes, on_date: onDate, warehouse },
+      })
+      .then((r) => r.data),
   getPricingCatalog: (priceListIds: number[]) =>
     http
       .get<{ item_groups: string[]; items: CatalogItem[] }>("/pricing/catalog", {
@@ -451,7 +538,12 @@ export const api = {
       .then((r) => r.data),
   listPriceBatches: (status?: PriceBatchStatus) =>
     http.get<PriceBatchSummary[]>("/pricing/batches", { params: { status } }).then((r) => r.data),
-  createPriceBatch: (body: { description?: string | null; effective_date: string; price_list_ids: number[] }) =>
+  createPriceBatch: (body: {
+    description?: string | null;
+    effective_date: string;
+    evo_date?: string | null;
+    price_list_ids: number[];
+  }) =>
     http.post<PriceBatchDetail>("/pricing/batches", body).then((r) => r.data),
   getPriceBatch: (id: number) => http.get<PriceBatchDetail>(`/pricing/batches/${id}`).then((r) => r.data),
   /** Other open batches' new prices on these price lists. */

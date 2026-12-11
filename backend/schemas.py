@@ -224,6 +224,11 @@ class CustomerPrice(BaseModel):
     # line is flagged and the order recorded (_tb_SOPriceScheduledUse).
     scheduled_change_id: Optional[int] = None
     scheduled_from: Optional[date] = None
+    # Evolution already has a later batch's price (written on its "Update
+    # Evolution on" day, 2026-12-10): this delivery is before it starts, so
+    # the price is the one before it. The batch and the day the new price starts.
+    evo_ahead_batch_id: Optional[int] = None
+    evo_ahead_from: Optional[date] = None
 
 
 class CustomerPricesRequest(BaseModel):
@@ -308,7 +313,10 @@ class SalesOrderCreate(BaseModel):
     # Which screen saved the order — stamped onto cSourceApp in the audit
     # and contact-log tables. Optional only so a stale cached SPA build
     # doesn't 422; such rows land as UNKNOWN.
-    source: Optional[Literal["ORDER_ASSISTANT", "SALES_ORDER_ENTRY", "ORDER_IMPORT"]] = None
+    # SHOPRITE_EDI: an Order Import from the Shoprite EDI inbox (not a PDF).
+    source: Optional[Literal[
+        "ORDER_ASSISTANT", "SALES_ORDER_ENTRY", "ORDER_IMPORT", "SHOPRITE_EDI"
+    ]] = None
     # The draft this order finishes (services/drafts.py): deleted once the
     # order is created.
     draft_id: Optional[int] = None
@@ -599,7 +607,8 @@ class OrderIntakeOrder(BaseModel):
 
 
 # ---------- Order Channels (Order Intake → Order Channels view) ----------
-# Channel codes: IMPORTED (Order Import, PO PDF), TYPED_IN_APP (Sales Order
+# Channel codes: IMPORTED (Order Import, PO PDF), SHOPRITE_EDI (Order Import
+# from our own Shoprite EDI download), TYPED_IN_APP (Sales Order
 # Entry), ORDER_ASSISTANT, OTHER_APP (app order from an old client, screen
 # unknown), EVOLUTION (typed straight into Evolution by a person: no app
 # audit row, agent on the order), EDI (no app audit row and no agent:

@@ -18,6 +18,32 @@ and "the app is live".
 
 Order matters where noted. Everything else can be done in any order.
 
+### Release 2026-12-11 — Price Enquiry, "Update Evolution on", Proposal Documents (EDI shipped switched off)
+**Python package first, then SQL, then the app.**
+- [ ] **Install the new Python package BEFORE deploy.ps1** (the backend loads it at start-up; without it
+      the backend won't start): `C:\inetpub\salesOrder\backend\.venv\Scripts\python.exe -m pip install "fpdf2>=2.8,<3"`
+- [ ] Re-run `backend/sql/create_views.sql` (safe to re-run). It adds: `_tb_SOPriceBatch.dEvoDate`
+      ("Update Evolution on"); the new `_sp_SOApplyScheduledPrices` (writes a batch on its "Update
+      Evolution on" day) and `_fn_SOCustomerPriceAsOf` (old price for deliveries before the effective
+      date once Evolution is ahead); Proposal Documents `_tb_SOProposal`, `_tb_SOProposalFile` (PDFs),
+      `_tb_SOProposalLink` (+ removed-link columns); `cNoProposalReason` on `_tb_SODealBatch` and
+      `_tb_SOPriceBatch`; an index on `_tb_SODealWriteLog (iVDLnID)`; the Shoprite EDI tables
+      (`_tb_SOEdiBatch` compressed, `_tb_SOEdiOrder`, `_tb_SOEdiLog`, `_tb_SOEdiState`, `_vw_SOEdiOrderLine`),
+      unused while EDI is off. App login is `sa`: no grants needed.
+      Check after: `SELECT COL_LENGTH('[SOAssistant].dbo._tb_SOPriceBatch','dEvoDate'),
+      OBJECT_ID('[SOAssistant].dbo._tb_SOProposal');` — both not NULL.
+- [ ] Deploy the app with `deploy.ps1`.
+- [ ] **Shoprite EDI stays OFF** unless `SHOPRITE_EDI_ENABLED=1` is in the server's `backend\.env`
+      (not set = off): the EDI Orders card and API are hidden from everyone, admins too.
+- [ ] **Proposal Documents are now required:** a price batch or deal load can't be sent for approval
+      or approved without a linked Proposal Document (number + PDF). Drafts already waiting on the
+      server need one linked before they can go through. Fixes the app makes itself (Price Alerts →
+      Warehouse fix, Fix Our Price from a PO) don't need one.
+- [ ] New right **"Proposal Documents: unlink from approved prices and deals"** (`proposals.unlink`):
+      on for supervisors by default, off for agents (Users & Roles → Access to change).
+- [ ] Smoke test: Pricing → **Price Enquiry** card opens; Price Batches has the **Price Batches /
+      Price Lists / Proposal Documents** tabs; New Price Batch shows **Update Evolution on**.
+
 ### Release — Volume Discount Contracts (deal loads written to Evolution) (same deploy as below)
 - [ ] `create_views.sql` (re-run below) also: rebuilds `_vw_SOActiveDeals` (contracts
       ON HOLD give no deals; a customer without a customer group still gets its own

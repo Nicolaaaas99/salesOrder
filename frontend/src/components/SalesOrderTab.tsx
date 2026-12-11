@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { FilePlus, FileUp, FolderOpen } from "lucide-react";
+import { FilePlus, FileUp, FolderOpen, Inbox } from "lucide-react";
 import { api } from "../api/client";
 import type {
   CustomerDetail,
@@ -24,6 +24,9 @@ type Mode =
   | { kind: "searching" }
   | { kind: "new" }
   | { kind: "import" }
+  // EDI orders (Shoprite today; Boxer / PnP later): the same import checks,
+  // in their own place.
+  | { kind: "edi" }
   | {
       kind: "loaded";
       detail: SalesOrderDetail;
@@ -60,9 +63,11 @@ export function SalesOrderTab({
 }: Props = {}) {
   const { sessionDate, defaultWarehouseCode, can } = useAuth();
   // Cards by access right (Users & Roles): new / open orders need
-  // "orders.entry", importing a PO needs "orders.import".
+  // "orders.entry", importing a PO needs "orders.import", EDI orders need
+  // "orders.edi" (given per user by an admin).
   const canEntry = can("orders.entry");
   const canImport = can("orders.import");
+  const canEdi = can("orders.edi");
   const [mode, setMode] = useState<Mode>({ kind: "landing" });
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -185,7 +190,11 @@ export function SalesOrderTab({
   }
 
   if (mode.kind === "import") {
-    return <OrderImportScreen key={`import-${formSessionKey}`} onBack={backToLanding} />;
+    return <OrderImportScreen key={`import-${formSessionKey}`} source="pdf" onBack={backToLanding} />;
+  }
+
+  if (mode.kind === "edi") {
+    return <OrderImportScreen key={`edi-${formSessionKey}`} source="edi" onBack={backToLanding} />;
   }
 
   if (mode.kind === "loaded") {
@@ -236,6 +245,19 @@ export function SalesOrderTab({
               onClick={() => {
                 setFormSessionKey((k) => k + 1);
                 setMode({ kind: "import" });
+              }}
+            />
+          )}
+
+          {canEdi && (
+            <HubCard
+              icon={<Inbox className="w-6 h-6" />}
+              iconClass="bg-violet-100 text-violet-700"
+              title="EDI Orders"
+              description="Open a downloaded order and check it against Evolution."
+              onClick={() => {
+                setFormSessionKey((k) => k + 1);
+                setMode({ kind: "edi" });
               }}
             />
           )}

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, ArrowLeft, ChevronDown, History, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ChevronDown, FileText, History, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import {
   dealsApi,
   type ContractDetail,
@@ -24,6 +24,10 @@ import { confirmDialog } from "../ConfirmDialog";
 import { notifyBatchesChanged } from "../../utils/usePendingReviewCount";
 import { DealLoadEditor } from "./DealLoadEditor";
 import { VatHover, bothVat } from "../VatHover";
+import { GroupFilter } from "../GroupFilter";
+import { ProposalsTab } from "../proposals/ProposalsTab";
+import { PickPropDocModal, PropDocChips } from "../proposals/PropDocParts";
+import { proposalsApi } from "../../api/proposals";
 import { OnHoldToggle, TargetKind, TargetSearch, WriteLogTable, dayBefore, modeLabel, shortDate } from "./DealParts";
 
 /**
@@ -34,19 +38,33 @@ import { OnHoldToggle, TargetKind, TargetSearch, WriteLogTable, dayBefore, modeL
  *    groups at once, unit or pack prices — approved like price batches;
  *    approving writes them to Evolution (services/deals.py).
  */
-type Tab = "contracts" | "loads";
+type Tab = "contracts" | "loads" | "propdocs";
 
 export function DealsScreen({
   onBack,
   badges,
+  openContractId,
+  openContractLines,
+  onOpenPriceList,
+  onOpenPriceBatch,
 }: {
+  /** From a Proposal Document's lines: open a price list / price batch (in Price Batches). */
+  onOpenPriceList?: (listId: number, code?: string) => void;
+  onOpenPriceBatch?: (batchId: number) => void;
   onBack: () => void;
   badges?: { to_approve: number; sent_back: number };
+  /** Open straight on this contract (Price Enquiry, 2026-12-09); its Back
+   *  then returns to where it came from (onBack). */
+  openContractId?: number;
+  /** Deals to tick on it, with the Edit window open (2026-12-10). */
+  openContractLines?: number[];
 }) {
   const { can } = useAuth();
   const canApprove = can("deals.approve");
   const [tab, setTab] = useState<Tab>("contracts");
-  const [contractId, setContractId] = useState<number | null>(null);
+  // The Proposal Document open on its tab (Back from a contract / load returns to it).
+  const [propDocId, setPropDocId] = useState<number | null>(null);
+  const [contractId, setContractId] = useState<number | null>(openContractId ?? null);
   const [loadId, setLoadId] = useState<number | null>(null);
   // Where the load editor's Back goes.
   const [loadFrom, setLoadFrom] = useState<"list" | "contract">("list");
@@ -78,12 +96,13 @@ export function DealsScreen({
           key={`${contractId}-${listKey}`}
           contractId={contractId}
           canApprove={canApprove}
-          onBack={() => setContractId(null)}
+          onBack={() => (openContractId != null && contractId === openContractId ? onBack() : setContractId(null))}
           onOpenLoad={(id) => {
             setLoadFrom("contract");
             setLoadId(id);
           }}
           onNewLoad={startLoad}
+          initialPicked={contractId === openContractId ? openContractLines : undefined}
         />
       ) : (
         <>
@@ -113,9 +132,24 @@ export function DealsScreen({
               Deal Loads
               <CountBadge count={(badges?.to_approve ?? 0) + (badges?.sent_back ?? 0)} title="waiting for you" />
             </TabBtn>
+            <TabBtn active={tab === "propdocs"} onClick={() => setTab("propdocs")}>
+              Proposal Documents
+            </TabBtn>
           </div>
           {tab === "contracts" ? (
             <ContractList key={listKey} onOpen={setContractId} />
+          ) : tab === "propdocs" ? (
+            <ProposalsTab
+              onOpenDealLoad={(id) => {
+                setLoadFrom("list");
+                setLoadId(id);
+              }}
+              onOpenContract={setContractId}
+              onOpenPriceList={onOpenPriceList}
+              onOpenPriceBatch={onOpenPriceBatch}
+              openId={propDocId}
+              onOpenChange={setPropDocId}
+            />
           ) : (
             <LoadList
               key={listKey}
@@ -159,7 +193,8 @@ export function DealsScreen({
   );
 }
 
-function TabBtn({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
+/** Top tabs of a section (Contracts / Deal Loads; Price Batches / Price Lists). */
+export function TabBtn({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
   return (
     <button
       onClick={onClick}
@@ -282,20 +317,27 @@ function ContractView({
   onBack,
   onOpenLoad,
   onNewLoad,
+  initialPicked,
 }: {
   contractId: number;
   canApprove: boolean;
   onBack: () => void;
   onOpenLoad: (id: number) => void;
   onNewLoad: (targets: TargetHit[], endLines?: DealLine[], changeLines?: DealLine[]) => void;
+  /** Deals ticked on opening (Price Enquiry, 2026-12-10): the Edit window
+   *  opens straight away with them. */
+  initialPicked?: number[];
 }) {
   const [c, setC] = useState<ContractDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<LineFilter>("current");
   const [q, setQ] = useState("");
-  const [picked, setPicked] = useState<Set<number>>(new Set());
+  const [groups, setGroups] = useState<Set<string>>(new Set());
+  const [picked, setPicked] = useState<Set<number>>(new Set(initialPicked ?? []));
   const [editing, setEditing] = useState(false);
-  const [editLines, setEditLines] = useState(false);
+  const [editLines, setEditLines] = useState(!!initialPicked?.length);
+  // Link a Prop Doc to the ticked (existing) deals, 2026-12-10.
+  const [linkingDoc, setLinkingDoc] = useState(false);
   const [log, setLog] = useState<WriteLogRow[] | null>(null);
   const load = useCallback(() => {
     dealsApi
@@ -312,8 +354,9 @@ function ContractView({
         .filter((l) =>
           filter === "all" ? true : filter === "expired" ? l.status === "EXPIRED" : l.status !== "EXPIRED",
         )
-        .filter((l) => !term || l.stock_code.toLowerCase().includes(term) || l.description.toLowerCase().includes(term)),
-    [c, filter, term],
+        .filter((l) => !term || l.stock_code.toLowerCase().includes(term) || l.description.toLowerCase().includes(term))
+        .filter((l) => groups.size === 0 || groups.has(l.item_group ?? "")),
+    [c, filter, term, groups],
   );
   if (!c) {
     return (
@@ -419,6 +462,7 @@ function ContractView({
           <Plus className="w-3.5 h-3.5" /> Add lines
         </button>
         <input className="input" style={{ width: 220 }} placeholder="Search code / description…" value={q} onChange={(e) => setQ(e.target.value)} />
+        <GroupFilter groups={(c.deal_lines ?? []).map((l) => l.item_group ?? "")} value={groups} onChange={setGroups} />
         {(["current", "expired", "all"] as LineFilter[]).map((f) => (
           <button
             key={f}
@@ -429,12 +473,21 @@ function ContractView({
           </button>
         ))}
         {picked.size > 0 ? (
-          <button
-            className="ml-auto inline-flex items-center gap-1 rounded border border-blue-400 bg-blue-50 px-2 py-0.5 text-blue-800 hover:bg-blue-100"
-            onClick={() => setEditLines(true)}
-          >
-            <Pencil className="w-3 h-3" /> Edit {picked.size} ticked
-          </button>
+          <span className="ml-auto inline-flex items-center gap-2">
+            <button
+              className="inline-flex items-center gap-1 rounded border border-gray-300 bg-white px-2 py-0.5 text-gray-800 hover:bg-gray-50"
+              onClick={() => setLinkingDoc(true)}
+              title="File the customer's proposal against these deals (they don't change)"
+            >
+              <FileText className="w-3 h-3 text-red-600" /> Link Proposal Document
+            </button>
+            <button
+              className="inline-flex items-center gap-1 rounded border border-blue-400 bg-blue-50 px-2 py-0.5 text-blue-800 hover:bg-blue-100"
+              onClick={() => setEditLines(true)}
+            >
+              <Pencil className="w-3 h-3" /> Edit {picked.size} ticked
+            </button>
+          </span>
         ) : (
           <span className="ml-auto text-gray-400">Tick deals to change, end or remove them</span>
         )}
@@ -458,13 +511,14 @@ function ContractView({
               <th className="px-2 py-1.5 text-right">List (Incl)</th>
               <th className="px-2 py-1.5 text-right">vs List</th>
               <th className="px-2 py-1.5">Status</th>
+              <th className="px-2 py-1.5">Proposal Doc</th>
               <th className="px-2 py-1.5 text-gray-400">Line #</th>
             </tr>
           </thead>
           <tbody>
             {lines.length === 0 ? (
               <tr>
-                <td colSpan={10} className="px-2 py-6 text-center text-gray-500">
+                <td colSpan={11} className="px-2 py-6 text-center text-gray-500">
                   No deals here.
                 </td>
               </tr>
@@ -508,7 +562,7 @@ function ContractView({
                     </td>
                     <td className="px-2 py-1 text-right font-mono">
                       {l.list_incl != null ? (
-                        <VatHover label="Price list (as in Evolution)" incl={l.list_incl} excl={l.list_excl} packSize={l.pack_size ?? 1}>
+                        <VatHover label="Price list" incl={l.list_incl} excl={l.list_excl} packSize={l.pack_size ?? 1}>
                           {fmtPrice(l.list_incl)}
                         </VatHover>
                       ) : "—"}
@@ -516,6 +570,9 @@ function ContractView({
                     <td className="px-2 py-1 text-right">{vs != null ? `${vs > 0 ? "+" : ""}${vs.toFixed(1)}%` : ""}</td>
                     <td className="px-2 py-1">
                       <LineStatus status={l.status} />
+                    </td>
+                    <td className="px-2 py-1">
+                      <PropDocChips refs={l.prop_docs} onChanged={load} />
                     </td>
                     <td className="px-2 py-1 text-gray-400">{l.line_id}</td>
                   </tr>
@@ -525,6 +582,18 @@ function ContractView({
           </tbody>
         </table>
       </div>
+      {linkingDoc && (
+        <PickPropDocModal
+          hint={`File the customer's proposal against the ${picked.size} ticked deal${picked.size === 1 ? "" : "s"}. The deals themselves don't change.`}
+          newDefaults={{ target_code: c.target_code }}
+          onClose={() => setLinkingDoc(false)}
+          onPick={async (p) => {
+            await proposalsApi.linkDealLines(p.id, [...picked]);
+            setLinkingDoc(false);
+            load();
+          }}
+        />
+      )}
       {editLines && (
         <EditDealsModal
           target={target}
@@ -928,6 +997,7 @@ function LoadList({ onOpen }: { onOpen: (id: number) => void }) {
               <th className="px-2 py-1.5">Status</th>
               <th className="px-2 py-1.5">Description</th>
               <th className="px-2 py-1.5">Customers / Groups</th>
+              <th className="px-2 py-1.5">Proposal Doc</th>
               <th className="px-2 py-1.5 text-right">Lines</th>
               <th className="px-2 py-1.5">Dates</th>
               <th className="px-2 py-1.5">By</th>
@@ -937,13 +1007,13 @@ function LoadList({ onOpen }: { onOpen: (id: number) => void }) {
           <tbody>
             {rows == null ? (
               <tr>
-                <td colSpan={8} className="px-2 py-6 text-center text-gray-500">
+                <td colSpan={9} className="px-2 py-6 text-center text-gray-500">
                   Loading…
                 </td>
               </tr>
             ) : shown.length === 0 ? (
               <tr>
-                <td colSpan={8} className="px-2 py-6 text-center text-gray-500">
+                <td colSpan={9} className="px-2 py-6 text-center text-gray-500">
                   No deal loads{showDone ? "" : " open"}. Start one with New Deal.
                 </td>
               </tr>
@@ -963,6 +1033,17 @@ function LoadList({ onOpen }: { onOpen: (id: number) => void }) {
                   <td className="px-2 py-1 font-mono">
                     {r.targets}
                     {r.target_count > 3 && <span className="text-gray-500"> ({r.target_count})</span>}
+                  </td>
+                  <td className="px-2 py-1 whitespace-nowrap">
+                    {r.prop_docs ? (
+                      <span className="font-semibold">{r.prop_docs}</span>
+                    ) : r.no_proposal_reason ? (
+                      <span className="text-gray-500" title={r.no_proposal_reason}>app fix</span>
+                    ) : r.status === "DRAFT" || r.status === "SUBMITTED" ? (
+                      <span className="text-amber-700" title="Link the Proposal Document before it can be sent / approved">needed</span>
+                    ) : (
+                      <span className="text-gray-400">—</span>
+                    )}
                   </td>
                   <td className="px-2 py-1 text-right">{r.lines}</td>
                   <td className="px-2 py-1 whitespace-nowrap">

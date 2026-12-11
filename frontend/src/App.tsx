@@ -66,7 +66,7 @@ function AuthenticatedApp() {
   // Tabs by access right (Users & Roles). Sales Order Entry also holds
   // Order Import; Pricing holds Price review / batches / alerts.
   const showAssistant = can("orders.assistant");
-  const showEntry = can("orders.entry") || can("orders.import");
+  const showEntry = can("orders.entry") || can("orders.import") || can("orders.edi");
   const showPricing =
     can("pricing.draft") || can("deals.draft") || can("pricereview.own") || can("pricereview.approve");
   const showAnalytics =

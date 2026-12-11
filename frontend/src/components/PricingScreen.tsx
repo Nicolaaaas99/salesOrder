@@ -1,13 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, ArrowLeft, Bell, HeartHandshake, Plus, RefreshCw, Scale, Tags, Zap } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Bell, HeartHandshake, Plus, RefreshCw, Scale, Search, Tags, Zap } from "lucide-react";
 import { Toast } from "./Toast";
 import { api, type MyBadges } from "../api/client";
 import type { PriceBatchSummary, PriceListOption, PricingStatus } from "../api/types";
 import { extractErrorMsg } from "../utils/format";
-import { nextBusinessDay, today } from "../utils/date";
+import { defaultEvoDate, nextBusinessDay, today } from "../utils/date";
 import { DateInput } from "./DateInput";
 import { confirmDialog } from "./ConfirmDialog";
 import { PriceBatchEditor } from "./PriceBatchEditor";
+import {
+  PriceEnquiry,
+  PriceListList,
+  PriceListScreen,
+  initialEnquiry,
+  openPriceList,
+  type EnquiryState,
+  type PriceListState,
+} from "./PriceEnquiry";
+import { TabBtn } from "./deals/DealsScreen";
+import { ProposalsTab } from "./proposals/ProposalsTab";
 import { PriceReviewScreen } from "./PriceReviewScreen";
 import { PriceAlertsScreen, type PriceAlertsTab } from "./PriceAlertsScreen";
 import { OrderImportScreen } from "./OrderImportScreen";
@@ -32,7 +43,8 @@ import { backdropClose } from "../utils/backdrop";
  * PERFORMANCE: loads on open / Refresh only — no timers.
  */
 type Filter = "open" | "APPLIED" | "CANCELLED" | "all";
-type Section = "home" | "batches" | "review" | "alerts" | "deals";
+type Section = "home" | "batches" | "review" | "alerts" | "deals" | "enquiry";
+type BatchTab = "batches" | "lists" | "propdocs";
 
 /** Same limit as the backend (services/price_lists.py MAX_LISTS_PER_BATCH). */
 export const MAX_LISTS_PER_BATCH = 8;
@@ -64,6 +76,29 @@ export function PricingScreen({
   // (e.g. "Fix in a price batch" on Warehouse Prices) returns to it.
   const [alertsTab, setAlertsTab] = useState<PriceAlertsTab>("open");
   const [dealLoadId, setDealLoadId] = useState<number | null>(null);
+  // Price Enquiry (2026-12-09, own card): its state is kept here so Back
+  // from a batch / contract opened there returns to the same enquiry.
+  const [enquiry, setEnquiry] = useState<EnquiryState>(initialEnquiry);
+  const [enquiryContract, setEnquiryContract] = useState<{ id: number; lines?: number[] } | null>(null);
+  // Price Batches' two tabs (2026-12-10, like Contracts / Deal Loads) and the
+  // price list open from either place.
+  const [batchTab, setBatchTab] = useState<BatchTab>("batches");
+  const [plist, setPlist] = useState<PriceListState | null>(null);
+  // The Proposal Document open on the Proposal Documents tab: kept here so
+  // Back from a list / contract / batch opened from its lines returns to it.
+  const [propDocId, setPropDocId] = useState<number | null>(null);
+  // A contract opened from Price Enquiry, or from a Proposal Document's deal
+  // line in Price Batches: Back returns there.
+  if (enquiryContract != null && (section === "enquiry" || section === "batches") && canDeals) {
+    return (
+      <DealsScreen
+        openContractId={enquiryContract.id}
+        openContractLines={enquiryContract.lines}
+        onBack={() => setEnquiryContract(null)}
+        badges={{ to_approve: badges?.deals_to_approve ?? 0, sent_back: badges?.deals_sent_back ?? 0 }}
+      />
+    );
+  }
   if (section === "review" && reviewId != null) {
     return (
       <div className="h-full overflow-y-auto">
@@ -77,7 +112,7 @@ export function PricingScreen({
   }
   // A deal load opened from Price Alerts ("Fix Our Price" / "in deal load
   // #"): Back returns to the same Price Alerts tab.
-  if (dealLoadId != null && section === "alerts" && canDeals) {
+  if (dealLoadId != null && (section === "alerts" || section === "batches") && canDeals) {
     return (
       <DealLoadEditor
         loadId={dealLoadId}
@@ -85,7 +120,7 @@ export function PricingScreen({
       />
     );
   }
-  if (openId != null && (section === "batches" || section === "alerts")) {
+  if (openId != null && (section === "batches" || section === "alerts" || section === "enquiry")) {
     return (
       <PriceBatchEditor
         batchId={openId}
@@ -94,6 +129,23 @@ export function PricingScreen({
           setOpenId(null);
           setListKey((k) => k + 1);
           setSection(batchFrom);
+        }}
+      />
+    );
+  }
+  // One price list: from Price Batches → Price Lists, or a price-list link
+  // in Price Enquiry (Back returns there, like a contract opened from it).
+  if (plist != null && (section === "batches" || section === "enquiry") && canManage) {
+    return (
+      <PriceListScreen
+        key={plist.listId}
+        state={plist}
+        setState={(fn) => setPlist((s) => (s ? fn(s) : s))}
+        backLabel={section === "enquiry" ? "Price Enquiry" : "Price Lists"}
+        onBack={() => setPlist(null)}
+        onOpenBatch={(id) => {
+          setBatchFrom(section);
+          setOpenId(id);
         }}
       />
     );
@@ -109,7 +161,40 @@ export function PricingScreen({
             setOpenId(id);
           }}
           onBack={() => setSection("home")}
+          tab={batchTab}
+          onTab={setBatchTab}
+          onOpenList={(id, code) => setPlist(openPriceList(id, code))}
+          onOpenContract={canDeals ? (id) => setEnquiryContract({ id }) : undefined}
+          onOpenDealLoad={canDeals ? setDealLoadId : undefined}
+          propDocId={propDocId}
+          onPropDoc={setPropDocId}
         />
+      </div>
+    );
+  }
+  if (section === "enquiry" && canManage) {
+    return (
+      <div className="h-full overflow-y-auto">
+        <div className="screen">
+          <div className="screen-header">
+            <div className="screen-header-title">
+              <button className="btn btn-ghost" onClick={() => setSection("home")} title="Back to Pricing">
+                <ArrowLeft className="w-4 h-4" /> Back
+              </button>
+              <h1>Price Enquiry</h1>
+            </div>
+          </div>
+          <PriceEnquiry
+            state={enquiry}
+            setState={setEnquiry}
+            onOpenBatch={(id) => {
+              setBatchFrom("enquiry");
+              setOpenId(id);
+            }}
+            onOpenContract={canDeals ? (id, lines) => setEnquiryContract({ id, lines }) : undefined}
+            onOpenList={(id, code) => setPlist(openPriceList(id, code))}
+          />
+        </div>
       </div>
     );
   }
@@ -140,6 +225,26 @@ export function PricingScreen({
       <DealsScreen
         onBack={() => setSection("home")}
         badges={{ to_approve: badges?.deals_to_approve ?? 0, sent_back: badges?.deals_sent_back ?? 0 }}
+        // A Proposal Document's list price / price batch opens in Price Batches.
+        onOpenPriceList={
+          canManage
+            ? (id, code) => {
+                setSection("batches");
+                setBatchTab("propdocs");
+                setPlist(openPriceList(id, code));
+              }
+            : undefined
+        }
+        onOpenPriceBatch={
+          canManage
+            ? (id) => {
+                setSection("batches");
+                setBatchTab("propdocs");
+                setBatchFrom("batches");
+                setOpenId(id);
+              }
+            : undefined
+        }
       />
     );
   }
@@ -188,6 +293,15 @@ export function PricingScreen({
               onClick={() => setSection("alerts")}
             />
           )}
+          {canManage && (
+            <HubCard
+              icon={<Search className="w-6 h-6" />}
+              iconClass="bg-sky-100 text-sky-700"
+              title="Price Enquiry"
+              description="Check and fix the prices customers pay."
+              onClick={() => setSection("enquiry")}
+            />
+          )}
           {canDeals && (
             <HubCard
               icon={<HeartHandshake className="w-6 h-6" />}
@@ -220,11 +334,25 @@ function BatchList({
   onOpen,
   onBack,
   canApprove,
+  tab,
+  onTab,
+  onOpenList,
+  onOpenContract,
+  onOpenDealLoad,
+  propDocId,
+  onPropDoc,
 }: {
   onOpen: (id: number) => void;
   onBack: () => void;
   /** "pricing.approve": Apply now. */
   canApprove: boolean;
+  tab: BatchTab;
+  onTab: (t: BatchTab) => void;
+  onOpenList: (listId: number, code?: string) => void;
+  onOpenContract?: (contractId: number) => void;
+  onOpenDealLoad?: (loadId: number) => void;
+  propDocId: number | null;
+  onPropDoc: (id: number | null) => void;
 }) {
   const [batches, setBatches] = useState<PriceBatchSummary[]>([]);
   const [status, setStatus] = useState<PricingStatus | null>(null);
@@ -300,12 +428,16 @@ function BatchList({
           <h1>Price Batches</h1>
         </div>
         <div className="flex items-center gap-2">
-          <button className="btn btn-secondary" onClick={refresh} disabled={loading}>
-            <RefreshCw className="w-4 h-4" /> {loading ? "Loading…" : "Refresh"}
-          </button>
-          <button className="btn btn-primary" onClick={() => setCreating(true)}>
-            <Plus className="w-4 h-4" /> New price batch
-          </button>
+          {tab === "batches" && (
+            <>
+              <button className="btn btn-secondary" onClick={refresh} disabled={loading}>
+                <RefreshCw className="w-4 h-4" /> {loading ? "Loading…" : "Refresh"}
+              </button>
+              <button className="btn btn-primary" onClick={() => setCreating(true)}>
+                <Plus className="w-4 h-4" /> New price batch
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -341,7 +473,33 @@ function BatchList({
       <Toast message={notice} onClose={() => setNotice(null)} />
       {error && <div className="rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800">{error}</div>}
 
+      {/* Two tabs, like Contracts / Deal Loads (2026-12-10). */}
       <div className="flex gap-1 border-b border-gray-200">
+        <TabBtn active={tab === "batches"} onClick={() => onTab("batches")}>
+          Price Batches
+        </TabBtn>
+        <TabBtn active={tab === "lists"} onClick={() => onTab("lists")}>
+          Price Lists
+        </TabBtn>
+        <TabBtn active={tab === "propdocs"} onClick={() => onTab("propdocs")}>
+          Proposal Documents
+        </TabBtn>
+      </div>
+
+      {tab === "lists" ? (
+        <PriceListList onOpen={onOpenList} />
+      ) : tab === "propdocs" ? (
+        <ProposalsTab
+          onOpenPriceBatch={onOpen}
+          onOpenPriceList={(id, code) => onOpenList(id, code)}
+          onOpenContract={onOpenContract}
+          onOpenDealLoad={onOpenDealLoad}
+          openId={propDocId}
+          onOpenChange={onPropDoc}
+        />
+      ) : (
+      <>
+      <div className="flex gap-1 text-xs">
         {(
           [
             ["open", "Open"],
@@ -352,9 +510,7 @@ function BatchList({
         ).map(([f, label]) => (
           <button
             key={f}
-            className={`px-3 py-1.5 text-sm border-b-2 -mb-px ${
-              filter === f ? "border-blue-600 text-blue-700 font-semibold" : "border-transparent text-gray-600 hover:text-gray-900"
-            }`}
+            className={`rounded border px-2 py-0.5 ${filter === f ? "bg-blue-600 text-white border-blue-600" : "bg-white border-gray-300"}`}
             onClick={() => setFilter(f)}
           >
             {label}
@@ -368,7 +524,11 @@ function BatchList({
             <th className="px-2 py-1.5">#</th>
             <th className="px-2 py-1.5">Status</th>
             <th className="px-2 py-1.5">Effective</th>
+            <th className="px-2 py-1.5" title="The day the new prices are written to Evolution">
+              Update Evolution
+            </th>
             <th className="px-2 py-1.5">Price Lists</th>
+            <th className="px-2 py-1.5">Proposal Doc</th>
             <th className="px-2 py-1.5">Description</th>
             <th className="px-2 py-1.5 text-right">Prices</th>
             <th className="px-2 py-1.5">Created</th>
@@ -407,7 +567,21 @@ function BatchList({
                 )}
               </td>
               <td className="px-2 py-1.5 whitespace-nowrap font-semibold">{fmtDate(b.effective_date)}</td>
+              <td className="px-2 py-1.5 whitespace-nowrap text-gray-700">
+                {b.evo_date === b.effective_date ? "same day" : fmtDate(b.evo_date)}
+              </td>
               <td className="px-2 py-1.5">{b.lists}</td>
+              <td className="px-2 py-1.5 whitespace-nowrap">
+                {b.prop_docs ? (
+                  <span className="font-semibold">{b.prop_docs}</span>
+                ) : b.no_proposal_reason ? (
+                  <span className="text-gray-500" title={b.no_proposal_reason}>app fix</span>
+                ) : b.status === "DRAFT" || b.status === "SUBMITTED" ? (
+                  <span className="text-amber-700" title="Link the Proposal Document before it can be sent / approved">needed</span>
+                ) : (
+                  <span className="text-gray-400">—</span>
+                )}
+              </td>
               <td className="px-2 py-1.5">
                 {b.description}
                 {b.sent_back && b.sent_back_note && (
@@ -430,13 +604,15 @@ function BatchList({
           ))}
           {shown.length === 0 && (
             <tr>
-              <td colSpan={9} className="px-2 py-6 text-center text-gray-500">
+              <td colSpan={11} className="px-2 py-6 text-center text-gray-500">
                 {loading ? "Loading…" : "No price batches here."}
               </td>
             </tr>
           )}
         </tbody>
       </table>
+      </>
+      )}
 
       {creating && (
         <NewBatchModal
@@ -457,9 +633,14 @@ function NewBatchModal({ onClose, onCreated }: { onClose: () => void; onCreated:
   const [search, setSearch] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
   const [effective, setEffective] = useState(nextBusinessDay());
+  // "Update Evolution on" (2026-12-10): follows the effective date (the last
+  // working day before it) until the user picks their own.
+  const [evo, setEvo] = useState(defaultEvoDate(nextBusinessDay()));
+  const [evoOwn, setEvoOwn] = useState(false);
   const [description, setDescription] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const evoBad = !!evo && !!effective && evo > effective;
 
   useEffect(() => {
     api.listPriceLists().then(setLists).catch((e) => setError(extractErrorMsg(e, "Could not load the price lists")));
@@ -475,6 +656,7 @@ function NewBatchModal({ onClose, onCreated }: { onClose: () => void; onCreated:
       const b = await api.createPriceBatch({
         description: description.trim() || null,
         effective_date: effective,
+        evo_date: evo || null,
         price_list_ids: picked,
       });
       onCreated(b.id);
@@ -490,11 +672,43 @@ function NewBatchModal({ onClose, onCreated }: { onClose: () => void; onCreated:
         <div className="modal-header">
           <h2 className="modal-title">New Price Batch</h2>
         </div>
-        <div className="grid grid-cols-2 gap-3 text-sm">
+        <div className="grid grid-cols-[auto_auto_1fr] gap-4 text-sm">
           <label className="flex flex-col gap-1">
-            <span className="text-xs font-semibold text-gray-600">Effective date (first DELIVERY date at the new price)</span>
-            <DateInput value={effective} onChange={setEffective} />
+            <span className="text-xs font-semibold text-gray-600" title="The first DELIVERY date at the new price">
+              Effective date (delivery)
+            </span>
+            <div style={{ width: 150 }}>
+              <DateInput
+                value={effective}
+                onChange={(v) => {
+                  setEffective(v);
+                  if (!evoOwn && v) setEvo(defaultEvoDate(v));
+                }}
+              />
+            </div>
             {effective < today() && <span className="text-xs text-red-700">Can't be in the past.</span>}
+          </label>
+          <label className="flex flex-col gap-1">
+            <span
+              className="text-xs font-semibold text-gray-600"
+              title="The day the new prices are written to Evolution, so orders keyed in Evolution for the effective date are already right. Normally the last working day before it (Friday for Monday)."
+            >
+              Update Evolution on
+            </span>
+            <div style={{ width: 150 }}>
+              <DateInput
+                value={evo}
+                onChange={(v) => {
+                  setEvo(v);
+                  setEvoOwn(true);
+                }}
+              />
+            </div>
+            {evoBad ? (
+              <span className="text-xs text-red-700">Can't be after the effective date.</span>
+            ) : (
+              <span className="text-[11px] text-gray-500">Last working day before it, unless you change it.</span>
+            )}
           </label>
           <label className="flex flex-col gap-1">
             <span className="text-xs font-semibold text-gray-600">Description (optional)</span>
@@ -566,7 +780,7 @@ function NewBatchModal({ onClose, onCreated }: { onClose: () => void; onCreated:
           <button className="btn btn-secondary" onClick={onClose}>
             Cancel
           </button>
-          <button className="btn btn-primary" onClick={create} disabled={busy || picked.length === 0 || effective < today()}>
+          <button className="btn btn-primary" onClick={create} disabled={busy || picked.length === 0 || effective < today() || evoBad}>
             {busy ? "Creating…" : "Create batch"}
           </button>
         </div>

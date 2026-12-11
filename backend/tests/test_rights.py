@@ -13,6 +13,21 @@ def test_admin_has_everything_whatever_the_rows():
     assert effective_rights("admin") == RIGHT_KEYS
 
 
+def test_edi_is_switched_off_unless_enabled(monkeypatch):
+    """2026-12-11: the Shoprite EDI ships switched off: nobody, admins
+    included, gets "orders.edi" unless SHOPRITE_EDI_ENABLED=1."""
+    monkeypatch.setattr(auth.config, "SHOPRITE_EDI_ENABLED", False)
+    assert "orders.edi" not in auth.switched_off(RIGHT_KEYS)
+    assert "pricing.draft" in auth.switched_off(RIGHT_KEYS)          # nothing else touched
+    monkeypatch.setattr(auth.config, "SHOPRITE_EDI_ENABLED", True)
+    assert "orders.edi" in auth.switched_off(RIGHT_KEYS)
+
+
+def test_supervisors_unlink_proposal_documents_agents_dont():
+    assert "proposals.unlink" in effective_rights("SUPERVISOR")
+    assert "proposals.unlink" not in effective_rights("AGENT")
+
+
 def test_built_in_defaults_match_behaviour_before_rights():
     agent = effective_rights("AGENT")
     sup = effective_rights("SUPERVISOR")
@@ -21,6 +36,10 @@ def test_built_in_defaults_match_behaviour_before_rights():
     assert {"warehouse.switch", "pricereview.approve", "analytics.intake", "users.view"} <= sup
     # Pricing is switched on per supervisor (2026-11-17), not by default.
     assert "pricing.draft" not in sup and "pricing.approve" not in sup
+    # EDI Orders: only admins, unless ticked per user (2026-12-10).
+    assert "orders.edi" not in agent and "orders.edi" not in sup
+    assert "orders.edi" in effective_rights("ADMIN")
+    assert "orders.edi" in effective_rights("AGENT", [], [("orders.edi", True)])
 
 
 def test_role_change_then_user_change_win_in_that_order():

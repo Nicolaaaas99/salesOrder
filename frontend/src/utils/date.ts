@@ -14,6 +14,20 @@ export function nextBusinessDay(): string {
   return formatLocalDate(d);
 }
 
+/** A price batch's default "Update Evolution on" (2026-12-10; mirrors
+ *  backend services/price_lists.default_evo_date): the last working day
+ *  (Mon–Fri) before the effective date, never before today. Monday → Friday. */
+export function defaultEvoDate(effective: string): string {
+  if (!effective) return effective;
+  const d = new Date(`${effective}T00:00:00`);
+  d.setDate(d.getDate() - 1);
+  while (d.getDay() === 0 || d.getDay() === 6) d.setDate(d.getDate() - 1);
+  const evo = formatLocalDate(d);
+  const t = today();
+  const floor = t < effective ? t : effective;
+  return evo < floor ? floor : evo;
+}
+
 /** Today's date as `YYYY-MM-DD` in the user's LOCAL calendar. */
 export function today(): string {
   return formatLocalDate(new Date());

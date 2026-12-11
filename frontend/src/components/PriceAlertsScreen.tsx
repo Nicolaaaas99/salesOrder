@@ -185,8 +185,8 @@ export function PriceAlertsScreen({
       </div>
 
       {error && (
-        <div className="flex items-start gap-2 rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800">
-          <span className="flex-1">{error}</span>
+        <div className="inline-flex max-w-xl items-start gap-2 self-start rounded border border-red-300 bg-red-50 px-3 py-1.5 text-sm text-red-800">
+          <span>{error}</span>
           <button onClick={() => setError(null)} title="Close">
             <X className="w-4 h-4" />
           </button>

@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from auth import get_current_rights, get_current_user, require_right
 from database import get_db
+from services import price_enquiry as pe
 from services import price_lists as pl
 
 router = APIRouter(
@@ -35,6 +36,9 @@ class BatchCreate(BaseModel):
     description: Optional[str] = Field(None, max_length=200)
     effective_date: date
     price_list_ids: List[int]
+    # "Update Evolution on" (2026-12-10); None = the last working day before
+    # the effective date (services/price_lists.default_evo_date).
+    evo_date: Optional[date] = None
 
 
 class ChangeIn(BaseModel):
@@ -57,6 +61,37 @@ def price_lists(db: Session = Depends(get_db)):
     return pl.list_price_lists(db)
 
 
+class ListChangeDraft(BaseModel):
+    stock_ids: List[int]
+    effective_date: date
+
+
+@router.get("/price-lists/{list_id}/view")
+def price_list_view(list_id: int, db: Session = Depends(get_db)):
+    """Price enquiry: one price list's items, coming / pending prices, problems."""
+    return pe.price_list_view(db, list_id)
+
+
+@router.post("/price-lists/{list_id}/change-draft", status_code=201)
+def price_list_change_draft(list_id: int, body: ListChangeDraft, db: Session = Depends(get_db),
+                            username: str = Depends(get_current_user)):
+    """Ticked items -> a draft batch for this list at their current prices."""
+    return {"id": pe.create_change_draft(db, username, list_id, body.stock_ids, body.effective_date)}
+
+
+@router.get("/price-check/items")
+def price_check_items(account: str, db: Session = Depends(get_db)):
+    """The items on a customer's price list (the enquiry's item picker)."""
+    return pe.customer_items(db, account)
+
+
+@router.get("/price-check")
+def price_check(account: str, on_date: date, stock_codes: List[str] = Query(default=[]),
+                warehouse: str = "ALL", db: Session = Depends(get_db)):
+    """What a customer pays on a delivery date and why: no codes = every item on their list."""
+    return pe.price_check(db, account, stock_codes, on_date, warehouse)
+
+
 @router.get("/status")
 def pricing_status(db: Session = Depends(get_db)):
     return pl.status(db)
@@ -75,7 +110,7 @@ def list_batches(status: Optional[str] = None, db: Session = Depends(get_db)):
 @router.post("/batches", status_code=201)
 def create_batch(body: BatchCreate, db: Session = Depends(get_db),
                  username: str = Depends(get_current_user)):
-    bid = pl.create_batch(db, username, body.description, body.effective_date, body.price_list_ids)
+    bid = pl.create_batch(db, username, body.description, body.effective_date, body.price_list_ids, body.evo_date)
     return pl.batch_detail(db, bid)
 
 
@@ -97,7 +132,7 @@ def save_batch(batch_id: int, body: BatchSave, db: Session = Depends(get_db),
                rights: frozenset = Depends(get_current_rights)):
     pl.save_batch(db, batch_id, username, body.description, body.effective_date,
                   body.price_list_ids, body.adjust_note, [c.model_dump() for c in body.changes],
-                  can_approve="pricing.approve" in rights)
+                  can_approve="pricing.approve" in rights, evo_date=body.evo_date)
     return pl.batch_detail(db, batch_id)
 
 

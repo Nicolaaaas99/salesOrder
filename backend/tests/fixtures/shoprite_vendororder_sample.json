@@ -1,0 +1,3854 @@
+{
+ "standardBusinessDocumentHeaderField": {
+  "headerVersionField": "3.2",
+  "senderField": [
+   {
+    "identifierField": {
+     "authorityField": "SenderEAN",
+     "valueField": "6001001030007"
+    },
+    "contactInformationField": null
+   }
+  ],
+  "receiverField": [
+   {
+    "identifierField": {
+     "authorityField": "ReceiverEAN",
+     "valueField": "6001299000010"
+    },
+    "contactInformationField": null
+   }
+  ],
+  "documentIdentificationField": {
+   "standardField": "GS1",
+   "typeVersionField": "3.2.0",
+   "instanceIdentifierField": "1222611798,1222612091",
+   "typeField": "Order",
+   "multipleTypeField": true,
+   "multipleTypeFieldSpecified": true,
+   "creationDateAndTimeField": "2026-12-03T17:22:45.0700807+02:00"
+  },
+  "manifestField": {
+   "numberOfItemsField": "2",
+   "manifestItemField": null
+  },
+  "businessScopeField": null
+ },
+ "orderField": [
+  {
+   "orderIdentificationField": {
+    "entityIdentificationField": "1222611798",
+    "contentOwnerField": {
+     "glnField": null,
+     "additionalPartyIdentificationField": [
+      {
+       "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_ORDER_HEADERID",
+       "codeListVersionField": null,
+       "valueField": "224273227"
+      }
+     ]
+    }
+   },
+   "orderTypeCodeField": {
+    "codeListVersionField": "Normal",
+    "valueField": "220"
+   },
+   "isApplicationReceiptAcknowledgementRequiredField": false,
+   "isApplicationReceiptAcknowledgementRequiredFieldSpecified": false,
+   "orderInstructionCodeField": null,
+   "additionalOrderInstructionField": {
+    "languageCodeField": null,
+    "codeListVersionField": null,
+    "valueField": ""
+   },
+   "isOrderFreeOfExciseTaxDutyField": false,
+   "isOrderFreeOfExciseTaxDutyFieldSpecified": false,
+   "totalMonetaryAmountExcludingTaxesField": null,
+   "totalMonetaryAmountIncludingTaxesField": null,
+   "totalTaxAmountField": null,
+   "noteField": null,
+   "buyerField": {
+    "glnField": "6001001023009",
+    "additionalPartyIdentificationField": [
+     {
+      "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_IDENTIFIER_FOR_A_PARTY",
+      "codeListVersionField": null,
+      "valueField": "2303"
+     },
+     {
+      "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_DESCRIPTION_FOR_A_PARTY",
+      "codeListVersionField": null,
+      "valueField": "CHECKERS HYPER KLERKSDORP"
+     }
+    ],
+    "addressField": null,
+    "contactField": null,
+    "dutyFeeTaxRegistrationField": null,
+    "organisationDetailsField": null,
+    "financialInstitutionInformationField": null
+   },
+   "sellerField": {
+    "glnField": "6001299000010",
+    "additionalPartyIdentificationField": [
+     {
+      "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_ACCOUNTING_SUPPLIER_ID",
+      "codeListVersionField": null,
+      "valueField": "129696"
+     },
+     {
+      "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_ACCOUNTING_SUPPLIER_DESCRIPTION",
+      "codeListVersionField": null,
+      "valueField": "CLOVER S.A. LTD"
+     },
+     {
+      "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_VENDOR_ID",
+      "codeListVersionField": null,
+      "valueField": "12969633"
+     },
+     {
+      "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_VENDOR_DESCRIPTION",
+      "codeListVersionField": null,
+      "valueField": "CLOVER S.A. LTD"
+     },
+     {
+      "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_DEPOT_ID",
+      "codeListVersionField": null,
+      "valueField": "9516320"
+     },
+     {
+      "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_DEPOT_DESCRIPTION",
+      "codeListVersionField": null,
+      "valueField": "CLOVER S.A.-GRAINFIELDS FRESH"
+     }
+    ],
+    "addressField": null,
+    "contactField": null,
+    "dutyFeeTaxRegistrationField": null,
+    "organisationDetailsField": null,
+    "financialInstitutionInformationField": null
+   },
+   "billToField": null,
+   "orderLogisticalInformationField": null,
+   "paymentTermsField": null,
+   "allowanceChargeField": null,
+   "tradeAgreementField": null,
+   "promotionalDealField": null,
+   "quoteNumberField": null,
+   "currencyExchangeRateInformationField": null,
+   "deliveryTermsField": null,
+   "orderLineItemField": [
+    {
+     "lineItemNumberField": "1",
+     "parentLineItemNumberField": null,
+     "ShipToLocation": 0,
+     "requestedQuantityField": {
+      "measurementUnitCodeField": null,
+      "codeListVersionField": null,
+      "valueField": 1.0
+     },
+     "lineItemActionCodeField": null,
+     "additionalOrderLineInstructionField": {
+      "languageCodeField": null,
+      "codeListVersionField": null,
+      "valueField": ""
+     },
+     "netAmountField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 217.84
+     },
+     "netPriceField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 250.52
+     },
+     "monetaryAmountExcludingTaxesField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 217.84
+     },
+     "monetaryAmountIncludingTaxesField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 250.52
+     },
+     "itemPriceBaseQuantityField": null,
+     "noteField": null,
+     "transactionalTradeItemField": {
+      "tradeItemQuantityField": null,
+      "tradeItemDescriptionField": {
+       "languageCodeField": null,
+       "codeListVersionField": null,
+       "valueField": "CHIC WHL BIRD GRAINFIELD PKG"
+      },
+      "productVariantIdentifierField": null,
+      "itemTypeCodeField": null,
+      "transactionalItemDataField": null,
+      "colourField": [
+       {
+        "colourCodeField": null,
+        "colourDescriptionField": [
+         {
+          "languageCodeField": null,
+          "codeListVersionField": null,
+          "valueField": null
+         }
+        ]
+       }
+      ],
+      "sizeField": [
+       {
+        "descriptiveSizeField": {
+         "languageCodeField": null,
+         "codeListVersionField": null,
+         "valueField": "5.330"
+        },
+        "sizeCodeField": null
+       }
+      ],
+      "gtinField": "96009703320740",
+      "additionalTradeItemIdentificationField": [
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "SUPPLIER_ASSIGNED_ITEMID",
+        "codeListVersionField": null,
+        "valueField": ""
+       },
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "BUYER_ASSIGNED_ITEMID",
+        "codeListVersionField": null,
+        "valueField": "10530759"
+       },
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "BUYER_ASSIGNED_ITEM_DESCRIPTION",
+        "codeListVersionField": null,
+        "valueField": "CHIC WHL BIRD GRAINFIELD PKG"
+       }
+      ]
+     },
+     "allowanceChargeField": null,
+     "shipmentTransportationInformationField": null,
+     "promotionalDealField": {
+      "creationDateTimeField": "0001-01-01T00:00:00",
+      "creationDateTimeFieldSpecified": false,
+      "revisionNumberField": null,
+      "lineItemNumberField": null,
+      "entityIdentificationField": "0000000000",
+      "contentOwnerField": null
+     },
+     "purchaseConditionsField": null,
+     "materialSpecificationField": null,
+     "leviedDutyFeeTaxField": null,
+     "orderLineItemDetailField": [
+      {
+       "requestedQuantityField": {
+        "measurementUnitCodeField": null,
+        "codeListVersionField": null,
+        "valueField": 1.0
+       },
+       "orderLogisticalInformationField": {
+        "shipFromField": null,
+        "shipToField": {
+         "glnField": "6001001023009",
+         "additionalPartyIdentificationField": [
+          {
+           "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_BRANCH_NUMBER",
+           "codeListVersionField": null,
+           "valueField": "2303"
+          },
+          {
+           "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_BRANCH_DESCRIPTION",
+           "codeListVersionField": null,
+           "valueField": "CHECKERS HYPER KLERKSDORP"
+          }
+         ],
+         "addressField": null,
+         "contactField": null,
+         "dutyFeeTaxRegistrationField": null,
+         "organisationDetailsField": null,
+         "financialInstitutionInformationField": null
+        },
+        "inventoryLocationField": null,
+        "ultimateConsigneeField": null,
+        "orderLogisticalDateInformationField": {
+         "requestedDeliveryDateRangeField": null,
+         "requestedShipDateRangeField": null,
+         "requestedDeliveryDateRangeAtUltimateConsigneeField": null,
+         "requestedDeliveryDateTimeField": {
+          "dateField": "2026-11-09T00:00:00",
+          "timeField": "0001-01-01T00:00:00",
+          "timeFieldSpecified": false
+         },
+         "requestedShipDateTimeField": null,
+         "requestedPickUpDateTimeField": null,
+         "requestedDeliveryDateTimeAtUltimateConsigneeField": null
+        },
+        "shipmentTransportationInformationField": null
+       },
+       "purchaseConditionsField": null,
+       "avpListField": [
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "B",
+         "qualifierCodeListVersionField": "Backhaul Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "C",
+         "qualifierCodeListVersionField": "Efficiency Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "D",
+         "qualifierCodeListVersionField": "Port Direct Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "F",
+         "qualifierCodeListVersionField": "Ex-Factory Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "S1",
+         "qualifierCodeListVersionField": "Bulk Order Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "S2",
+         "qualifierCodeListVersionField": "Warehouse Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "SA",
+         "qualifierCodeListVersionField": "Swell Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T1",
+         "qualifierCodeListVersionField": "Trade Discount 1",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T2",
+         "qualifierCodeListVersionField": "Trade Discount 2",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T3",
+         "qualifierCodeListVersionField": "Return Centre Allowance",
+         "valueField": "0.00"
+        }
+       ]
+      }
+     ],
+     "avpListField": [
+      {
+       "attributeNameField": "BUYER_ASSIGNED_COSTPER",
+       "qualifierCodeNameField": null,
+       "qualifierCodeListField": null,
+       "qualifierCodeListVersionField": null,
+       "valueField": "5.330"
+      },
+      {
+       "attributeNameField": "BUYER_ASSIGNED_UNITOFMEASURE",
+       "qualifierCodeNameField": null,
+       "qualifierCodeListField": null,
+       "qualifierCodeListVersionField": null,
+       "valueField": "KG"
+      }
+     ]
+    },
+    {
+     "lineItemNumberField": "2",
+     "parentLineItemNumberField": null,
+     "ShipToLocation": 0,
+     "requestedQuantityField": {
+      "measurementUnitCodeField": null,
+      "codeListVersionField": null,
+      "valueField": 5.0
+     },
+     "lineItemActionCodeField": null,
+     "additionalOrderLineInstructionField": {
+      "languageCodeField": null,
+      "codeListVersionField": null,
+      "valueField": ""
+     },
+     "netAmountField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 687.35
+     },
+     "netPriceField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 790.45
+     },
+     "monetaryAmountExcludingTaxesField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 137.47
+     },
+     "monetaryAmountIncludingTaxesField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 158.09
+     },
+     "itemPriceBaseQuantityField": null,
+     "noteField": null,
+     "transactionalTradeItemField": {
+      "tradeItemQuantityField": null,
+      "tradeItemDescriptionField": {
+       "languageCodeField": null,
+       "codeListVersionField": null,
+       "valueField": "CHIC WINGS 8PC FAM-CHOICE PKG"
+      },
+      "productVariantIdentifierField": null,
+      "itemTypeCodeField": null,
+      "transactionalItemDataField": null,
+      "colourField": [
+       {
+        "colourCodeField": null,
+        "colourDescriptionField": [
+         {
+          "languageCodeField": null,
+          "codeListVersionField": null,
+          "valueField": null
+         }
+        ]
+       }
+      ],
+      "sizeField": [
+       {
+        "descriptiveSizeField": {
+         "languageCodeField": null,
+         "codeListVersionField": null,
+         "valueField": "2.550"
+        },
+        "sizeCodeField": null
+       }
+      ],
+      "gtinField": "96009703321617",
+      "additionalTradeItemIdentificationField": [
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "SUPPLIER_ASSIGNED_ITEMID",
+        "codeListVersionField": null,
+        "valueField": ""
+       },
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "BUYER_ASSIGNED_ITEMID",
+        "codeListVersionField": null,
+        "valueField": "10732976"
+       },
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "BUYER_ASSIGNED_ITEM_DESCRIPTION",
+        "codeListVersionField": null,
+        "valueField": "CHIC WINGS 8PC FAM-CHOICE PKG"
+       }
+      ]
+     },
+     "allowanceChargeField": null,
+     "shipmentTransportationInformationField": null,
+     "promotionalDealField": {
+      "creationDateTimeField": "0001-01-01T00:00:00",
+      "creationDateTimeFieldSpecified": false,
+      "revisionNumberField": null,
+      "lineItemNumberField": null,
+      "entityIdentificationField": "0000000000",
+      "contentOwnerField": null
+     },
+     "purchaseConditionsField": null,
+     "materialSpecificationField": null,
+     "leviedDutyFeeTaxField": null,
+     "orderLineItemDetailField": [
+      {
+       "requestedQuantityField": {
+        "measurementUnitCodeField": null,
+        "codeListVersionField": null,
+        "valueField": 5.0
+       },
+       "orderLogisticalInformationField": {
+        "shipFromField": null,
+        "shipToField": {
+         "glnField": "6001001023009",
+         "additionalPartyIdentificationField": [
+          {
+           "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_BRANCH_NUMBER",
+           "codeListVersionField": null,
+           "valueField": "2303"
+          },
+          {
+           "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_BRANCH_DESCRIPTION",
+           "codeListVersionField": null,
+           "valueField": "CHECKERS HYPER KLERKSDORP"
+          }
+         ],
+         "addressField": null,
+         "contactField": null,
+         "dutyFeeTaxRegistrationField": null,
+         "organisationDetailsField": null,
+         "financialInstitutionInformationField": null
+        },
+        "inventoryLocationField": null,
+        "ultimateConsigneeField": null,
+        "orderLogisticalDateInformationField": {
+         "requestedDeliveryDateRangeField": null,
+         "requestedShipDateRangeField": null,
+         "requestedDeliveryDateRangeAtUltimateConsigneeField": null,
+         "requestedDeliveryDateTimeField": {
+          "dateField": "2026-11-09T00:00:00",
+          "timeField": "0001-01-01T00:00:00",
+          "timeFieldSpecified": false
+         },
+         "requestedShipDateTimeField": null,
+         "requestedPickUpDateTimeField": null,
+         "requestedDeliveryDateTimeAtUltimateConsigneeField": null
+        },
+        "shipmentTransportationInformationField": null
+       },
+       "purchaseConditionsField": null,
+       "avpListField": [
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "B",
+         "qualifierCodeListVersionField": "Backhaul Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "C",
+         "qualifierCodeListVersionField": "Efficiency Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "D",
+         "qualifierCodeListVersionField": "Port Direct Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "F",
+         "qualifierCodeListVersionField": "Ex-Factory Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "S1",
+         "qualifierCodeListVersionField": "Bulk Order Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "S2",
+         "qualifierCodeListVersionField": "Warehouse Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "SA",
+         "qualifierCodeListVersionField": "Swell Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T1",
+         "qualifierCodeListVersionField": "Trade Discount 1",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T2",
+         "qualifierCodeListVersionField": "Trade Discount 2",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T3",
+         "qualifierCodeListVersionField": "Return Centre Allowance",
+         "valueField": "0.00"
+        }
+       ]
+      }
+     ],
+     "avpListField": [
+      {
+       "attributeNameField": "BUYER_ASSIGNED_COSTPER",
+       "qualifierCodeNameField": null,
+       "qualifierCodeListField": null,
+       "qualifierCodeListVersionField": null,
+       "valueField": "2.550"
+      },
+      {
+       "attributeNameField": "BUYER_ASSIGNED_UNITOFMEASURE",
+       "qualifierCodeNameField": null,
+       "qualifierCodeListField": null,
+       "qualifierCodeListVersionField": null,
+       "valueField": "KG"
+      }
+     ]
+    },
+    {
+     "lineItemNumberField": "3",
+     "parentLineItemNumberField": null,
+     "ShipToLocation": 0,
+     "requestedQuantityField": {
+      "measurementUnitCodeField": null,
+      "codeListVersionField": null,
+      "valueField": 1.0
+     },
+     "lineItemActionCodeField": null,
+     "additionalOrderLineInstructionField": {
+      "languageCodeField": null,
+      "codeListVersionField": null,
+      "valueField": ""
+     },
+     "netAmountField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 236.29
+     },
+     "netPriceField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 271.73
+     },
+     "monetaryAmountExcludingTaxesField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 236.29
+     },
+     "monetaryAmountIncludingTaxesField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 271.73
+     },
+     "itemPriceBaseQuantityField": null,
+     "noteField": null,
+     "transactionalTradeItemField": {
+      "tradeItemQuantityField": null,
+      "tradeItemDescriptionField": {
+       "languageCodeField": null,
+       "codeListVersionField": null,
+       "valueField": "CHIC WHL BIRD FAM-CHOICE PKG"
+      },
+      "productVariantIdentifierField": null,
+      "itemTypeCodeField": null,
+      "transactionalItemDataField": null,
+      "colourField": [
+       {
+        "colourCodeField": null,
+        "colourDescriptionField": [
+         {
+          "languageCodeField": null,
+          "codeListVersionField": null,
+          "valueField": null
+         }
+        ]
+       }
+      ],
+      "sizeField": [
+       {
+        "descriptiveSizeField": {
+         "languageCodeField": null,
+         "codeListVersionField": null,
+         "valueField": "5.490"
+        },
+        "sizeCodeField": null
+       }
+      ],
+      "gtinField": "96009703321587",
+      "additionalTradeItemIdentificationField": [
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "SUPPLIER_ASSIGNED_ITEMID",
+        "codeListVersionField": null,
+        "valueField": ""
+       },
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "BUYER_ASSIGNED_ITEMID",
+        "codeListVersionField": null,
+        "valueField": "10732974"
+       },
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "BUYER_ASSIGNED_ITEM_DESCRIPTION",
+        "codeListVersionField": null,
+        "valueField": "CHIC WHL BIRD FAM-CHOICE PKG"
+       }
+      ]
+     },
+     "allowanceChargeField": null,
+     "shipmentTransportationInformationField": null,
+     "promotionalDealField": {
+      "creationDateTimeField": "0001-01-01T00:00:00",
+      "creationDateTimeFieldSpecified": false,
+      "revisionNumberField": null,
+      "lineItemNumberField": null,
+      "entityIdentificationField": "0000000000",
+      "contentOwnerField": null
+     },
+     "purchaseConditionsField": null,
+     "materialSpecificationField": null,
+     "leviedDutyFeeTaxField": null,
+     "orderLineItemDetailField": [
+      {
+       "requestedQuantityField": {
+        "measurementUnitCodeField": null,
+        "codeListVersionField": null,
+        "valueField": 1.0
+       },
+       "orderLogisticalInformationField": {
+        "shipFromField": null,
+        "shipToField": {
+         "glnField": "6001001023009",
+         "additionalPartyIdentificationField": [
+          {
+           "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_BRANCH_NUMBER",
+           "codeListVersionField": null,
+           "valueField": "2303"
+          },
+          {
+           "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_BRANCH_DESCRIPTION",
+           "codeListVersionField": null,
+           "valueField": "CHECKERS HYPER KLERKSDORP"
+          }
+         ],
+         "addressField": null,
+         "contactField": null,
+         "dutyFeeTaxRegistrationField": null,
+         "organisationDetailsField": null,
+         "financialInstitutionInformationField": null
+        },
+        "inventoryLocationField": null,
+        "ultimateConsigneeField": null,
+        "orderLogisticalDateInformationField": {
+         "requestedDeliveryDateRangeField": null,
+         "requestedShipDateRangeField": null,
+         "requestedDeliveryDateRangeAtUltimateConsigneeField": null,
+         "requestedDeliveryDateTimeField": {
+          "dateField": "2026-11-09T00:00:00",
+          "timeField": "0001-01-01T00:00:00",
+          "timeFieldSpecified": false
+         },
+         "requestedShipDateTimeField": null,
+         "requestedPickUpDateTimeField": null,
+         "requestedDeliveryDateTimeAtUltimateConsigneeField": null
+        },
+        "shipmentTransportationInformationField": null
+       },
+       "purchaseConditionsField": null,
+       "avpListField": [
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "B",
+         "qualifierCodeListVersionField": "Backhaul Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "C",
+         "qualifierCodeListVersionField": "Efficiency Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "D",
+         "qualifierCodeListVersionField": "Port Direct Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "F",
+         "qualifierCodeListVersionField": "Ex-Factory Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "S1",
+         "qualifierCodeListVersionField": "Bulk Order Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "S2",
+         "qualifierCodeListVersionField": "Warehouse Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "SA",
+         "qualifierCodeListVersionField": "Swell Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T1",
+         "qualifierCodeListVersionField": "Trade Discount 1",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T2",
+         "qualifierCodeListVersionField": "Trade Discount 2",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T3",
+         "qualifierCodeListVersionField": "Return Centre Allowance",
+         "valueField": "0.00"
+        }
+       ]
+      }
+     ],
+     "avpListField": [
+      {
+       "attributeNameField": "BUYER_ASSIGNED_COSTPER",
+       "qualifierCodeNameField": null,
+       "qualifierCodeListField": null,
+       "qualifierCodeListVersionField": null,
+       "valueField": "5.490"
+      },
+      {
+       "attributeNameField": "BUYER_ASSIGNED_UNITOFMEASURE",
+       "qualifierCodeNameField": null,
+       "qualifierCodeListField": null,
+       "qualifierCodeListVersionField": null,
+       "valueField": "KG"
+      }
+     ]
+    },
+    {
+     "lineItemNumberField": "4",
+     "parentLineItemNumberField": null,
+     "ShipToLocation": 0,
+     "requestedQuantityField": {
+      "measurementUnitCodeField": null,
+      "codeListVersionField": null,
+      "valueField": 1.0
+     },
+     "lineItemActionCodeField": null,
+     "additionalOrderLineInstructionField": {
+      "languageCodeField": null,
+      "codeListVersionField": null,
+      "valueField": ""
+     },
+     "netAmountField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 170.9
+     },
+     "netPriceField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 196.52
+     },
+     "monetaryAmountExcludingTaxesField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 170.9
+     },
+     "monetaryAmountIncludingTaxesField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 196.52
+     },
+     "itemPriceBaseQuantityField": null,
+     "noteField": null,
+     "transactionalTradeItemField": {
+      "tradeItemQuantityField": null,
+      "tradeItemDescriptionField": {
+       "languageCodeField": null,
+       "codeListVersionField": null,
+       "valueField": "CHIC D-STICK 8PC FAM-CHOICE PKG"
+      },
+      "productVariantIdentifierField": null,
+      "itemTypeCodeField": null,
+      "transactionalItemDataField": null,
+      "colourField": [
+       {
+        "colourCodeField": null,
+        "colourDescriptionField": [
+         {
+          "languageCodeField": null,
+          "codeListVersionField": null,
+          "valueField": null
+         }
+        ]
+       }
+      ],
+      "sizeField": [
+       {
+        "descriptiveSizeField": {
+         "languageCodeField": null,
+         "codeListVersionField": null,
+         "valueField": "3.170"
+        },
+        "sizeCodeField": null
+       }
+      ],
+      "gtinField": "96009703321648",
+      "additionalTradeItemIdentificationField": [
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "SUPPLIER_ASSIGNED_ITEMID",
+        "codeListVersionField": null,
+        "valueField": ""
+       },
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "BUYER_ASSIGNED_ITEMID",
+        "codeListVersionField": null,
+        "valueField": "10732966"
+       },
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "BUYER_ASSIGNED_ITEM_DESCRIPTION",
+        "codeListVersionField": null,
+        "valueField": "CHIC D-STICK 8PC FAM-CHOICE PKG"
+       }
+      ]
+     },
+     "allowanceChargeField": null,
+     "shipmentTransportationInformationField": null,
+     "promotionalDealField": {
+      "creationDateTimeField": "0001-01-01T00:00:00",
+      "creationDateTimeFieldSpecified": false,
+      "revisionNumberField": null,
+      "lineItemNumberField": null,
+      "entityIdentificationField": "0000000000",
+      "contentOwnerField": null
+     },
+     "purchaseConditionsField": null,
+     "materialSpecificationField": null,
+     "leviedDutyFeeTaxField": null,
+     "orderLineItemDetailField": [
+      {
+       "requestedQuantityField": {
+        "measurementUnitCodeField": null,
+        "codeListVersionField": null,
+        "valueField": 1.0
+       },
+       "orderLogisticalInformationField": {
+        "shipFromField": null,
+        "shipToField": {
+         "glnField": "6001001023009",
+         "additionalPartyIdentificationField": [
+          {
+           "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_BRANCH_NUMBER",
+           "codeListVersionField": null,
+           "valueField": "2303"
+          },
+          {
+           "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_BRANCH_DESCRIPTION",
+           "codeListVersionField": null,
+           "valueField": "CHECKERS HYPER KLERKSDORP"
+          }
+         ],
+         "addressField": null,
+         "contactField": null,
+         "dutyFeeTaxRegistrationField": null,
+         "organisationDetailsField": null,
+         "financialInstitutionInformationField": null
+        },
+        "inventoryLocationField": null,
+        "ultimateConsigneeField": null,
+        "orderLogisticalDateInformationField": {
+         "requestedDeliveryDateRangeField": null,
+         "requestedShipDateRangeField": null,
+         "requestedDeliveryDateRangeAtUltimateConsigneeField": null,
+         "requestedDeliveryDateTimeField": {
+          "dateField": "2026-11-09T00:00:00",
+          "timeField": "0001-01-01T00:00:00",
+          "timeFieldSpecified": false
+         },
+         "requestedShipDateTimeField": null,
+         "requestedPickUpDateTimeField": null,
+         "requestedDeliveryDateTimeAtUltimateConsigneeField": null
+        },
+        "shipmentTransportationInformationField": null
+       },
+       "purchaseConditionsField": null,
+       "avpListField": [
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "B",
+         "qualifierCodeListVersionField": "Backhaul Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "C",
+         "qualifierCodeListVersionField": "Efficiency Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "D",
+         "qualifierCodeListVersionField": "Port Direct Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "F",
+         "qualifierCodeListVersionField": "Ex-Factory Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "S1",
+         "qualifierCodeListVersionField": "Bulk Order Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "S2",
+         "qualifierCodeListVersionField": "Warehouse Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "SA",
+         "qualifierCodeListVersionField": "Swell Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T1",
+         "qualifierCodeListVersionField": "Trade Discount 1",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T2",
+         "qualifierCodeListVersionField": "Trade Discount 2",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T3",
+         "qualifierCodeListVersionField": "Return Centre Allowance",
+         "valueField": "0.00"
+        }
+       ]
+      }
+     ],
+     "avpListField": [
+      {
+       "attributeNameField": "BUYER_ASSIGNED_COSTPER",
+       "qualifierCodeNameField": null,
+       "qualifierCodeListField": null,
+       "qualifierCodeListVersionField": null,
+       "valueField": "3.170"
+      },
+      {
+       "attributeNameField": "BUYER_ASSIGNED_UNITOFMEASURE",
+       "qualifierCodeNameField": null,
+       "qualifierCodeListField": null,
+       "qualifierCodeListVersionField": null,
+       "valueField": "KG"
+      }
+     ]
+    },
+    {
+     "lineItemNumberField": "5",
+     "parentLineItemNumberField": null,
+     "ShipToLocation": 0,
+     "requestedQuantityField": {
+      "measurementUnitCodeField": null,
+      "codeListVersionField": null,
+      "valueField": 13.0
+     },
+     "lineItemActionCodeField": null,
+     "additionalOrderLineInstructionField": {
+      "languageCodeField": null,
+      "codeListVersionField": null,
+      "valueField": ""
+     },
+     "netAmountField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 2705.17
+     },
+     "netPriceField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 3110.9
+     },
+     "monetaryAmountExcludingTaxesField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 208.09
+     },
+     "monetaryAmountIncludingTaxesField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 239.3
+     },
+     "itemPriceBaseQuantityField": null,
+     "noteField": null,
+     "transactionalTradeItemField": {
+      "tradeItemQuantityField": null,
+      "tradeItemDescriptionField": {
+       "languageCodeField": null,
+       "codeListVersionField": null,
+       "valueField": "CHIC DRUM&THGH 16PC FAM-CHOICE PKG"
+      },
+      "productVariantIdentifierField": null,
+      "itemTypeCodeField": null,
+      "transactionalItemDataField": null,
+      "colourField": [
+       {
+        "colourCodeField": null,
+        "colourDescriptionField": [
+         {
+          "languageCodeField": null,
+          "codeListVersionField": null,
+          "valueField": null
+         }
+        ]
+       }
+      ],
+      "sizeField": [
+       {
+        "descriptiveSizeField": {
+         "languageCodeField": null,
+         "codeListVersionField": null,
+         "valueField": "3.860"
+        },
+        "sizeCodeField": null
+       }
+      ],
+      "gtinField": "96009703321662",
+      "additionalTradeItemIdentificationField": [
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "SUPPLIER_ASSIGNED_ITEMID",
+        "codeListVersionField": null,
+        "valueField": ""
+       },
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "BUYER_ASSIGNED_ITEMID",
+        "codeListVersionField": null,
+        "valueField": "10732965"
+       },
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "BUYER_ASSIGNED_ITEM_DESCRIPTION",
+        "codeListVersionField": null,
+        "valueField": "CHIC DRUM&THGH 16PC FAM-CHOICE PKG"
+       }
+      ]
+     },
+     "allowanceChargeField": null,
+     "shipmentTransportationInformationField": null,
+     "promotionalDealField": {
+      "creationDateTimeField": "0001-01-01T00:00:00",
+      "creationDateTimeFieldSpecified": false,
+      "revisionNumberField": null,
+      "lineItemNumberField": null,
+      "entityIdentificationField": "0000000000",
+      "contentOwnerField": null
+     },
+     "purchaseConditionsField": null,
+     "materialSpecificationField": null,
+     "leviedDutyFeeTaxField": null,
+     "orderLineItemDetailField": [
+      {
+       "requestedQuantityField": {
+        "measurementUnitCodeField": null,
+        "codeListVersionField": null,
+        "valueField": 13.0
+       },
+       "orderLogisticalInformationField": {
+        "shipFromField": null,
+        "shipToField": {
+         "glnField": "6001001023009",
+         "additionalPartyIdentificationField": [
+          {
+           "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_BRANCH_NUMBER",
+           "codeListVersionField": null,
+           "valueField": "2303"
+          },
+          {
+           "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_BRANCH_DESCRIPTION",
+           "codeListVersionField": null,
+           "valueField": "CHECKERS HYPER KLERKSDORP"
+          }
+         ],
+         "addressField": null,
+         "contactField": null,
+         "dutyFeeTaxRegistrationField": null,
+         "organisationDetailsField": null,
+         "financialInstitutionInformationField": null
+        },
+        "inventoryLocationField": null,
+        "ultimateConsigneeField": null,
+        "orderLogisticalDateInformationField": {
+         "requestedDeliveryDateRangeField": null,
+         "requestedShipDateRangeField": null,
+         "requestedDeliveryDateRangeAtUltimateConsigneeField": null,
+         "requestedDeliveryDateTimeField": {
+          "dateField": "2026-11-09T00:00:00",
+          "timeField": "0001-01-01T00:00:00",
+          "timeFieldSpecified": false
+         },
+         "requestedShipDateTimeField": null,
+         "requestedPickUpDateTimeField": null,
+         "requestedDeliveryDateTimeAtUltimateConsigneeField": null
+        },
+        "shipmentTransportationInformationField": null
+       },
+       "purchaseConditionsField": null,
+       "avpListField": [
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "B",
+         "qualifierCodeListVersionField": "Backhaul Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "C",
+         "qualifierCodeListVersionField": "Efficiency Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "D",
+         "qualifierCodeListVersionField": "Port Direct Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "F",
+         "qualifierCodeListVersionField": "Ex-Factory Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "S1",
+         "qualifierCodeListVersionField": "Bulk Order Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "S2",
+         "qualifierCodeListVersionField": "Warehouse Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "SA",
+         "qualifierCodeListVersionField": "Swell Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T1",
+         "qualifierCodeListVersionField": "Trade Discount 1",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T2",
+         "qualifierCodeListVersionField": "Trade Discount 2",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T3",
+         "qualifierCodeListVersionField": "Return Centre Allowance",
+         "valueField": "0.00"
+        }
+       ]
+      }
+     ],
+     "avpListField": [
+      {
+       "attributeNameField": "BUYER_ASSIGNED_COSTPER",
+       "qualifierCodeNameField": null,
+       "qualifierCodeListField": null,
+       "qualifierCodeListVersionField": null,
+       "valueField": "3.860"
+      },
+      {
+       "attributeNameField": "BUYER_ASSIGNED_UNITOFMEASURE",
+       "qualifierCodeNameField": null,
+       "qualifierCodeListField": null,
+       "qualifierCodeListVersionField": null,
+       "valueField": "KG"
+      }
+     ]
+    },
+    {
+     "lineItemNumberField": "6",
+     "parentLineItemNumberField": null,
+     "ShipToLocation": 0,
+     "requestedQuantityField": {
+      "measurementUnitCodeField": null,
+      "codeListVersionField": null,
+      "valueField": 2.0
+     },
+     "lineItemActionCodeField": null,
+     "additionalOrderLineInstructionField": {
+      "languageCodeField": null,
+      "codeListVersionField": null,
+      "valueField": ""
+     },
+     "netAmountField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 332.08
+     },
+     "netPriceField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 381.9
+     },
+     "monetaryAmountExcludingTaxesField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 166.04
+     },
+     "monetaryAmountIncludingTaxesField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 190.95
+     },
+     "itemPriceBaseQuantityField": null,
+     "noteField": null,
+     "transactionalTradeItemField": {
+      "tradeItemQuantityField": null,
+      "tradeItemDescriptionField": {
+       "languageCodeField": null,
+       "codeListVersionField": null,
+       "valueField": "CHIC D-STICK 16PC FAM-CHOICE PKG"
+      },
+      "productVariantIdentifierField": null,
+      "itemTypeCodeField": null,
+      "transactionalItemDataField": null,
+      "colourField": [
+       {
+        "colourCodeField": null,
+        "colourDescriptionField": [
+         {
+          "languageCodeField": null,
+          "codeListVersionField": null,
+          "valueField": null
+         }
+        ]
+       }
+      ],
+      "sizeField": [
+       {
+        "descriptiveSizeField": {
+         "languageCodeField": null,
+         "codeListVersionField": null,
+         "valueField": "3.080"
+        },
+        "sizeCodeField": null
+       }
+      ],
+      "gtinField": "96009703321655",
+      "additionalTradeItemIdentificationField": [
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "SUPPLIER_ASSIGNED_ITEMID",
+        "codeListVersionField": null,
+        "valueField": ""
+       },
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "BUYER_ASSIGNED_ITEMID",
+        "codeListVersionField": null,
+        "valueField": "10732972"
+       },
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "BUYER_ASSIGNED_ITEM_DESCRIPTION",
+        "codeListVersionField": null,
+        "valueField": "CHIC D-STICK 16PC FAM-CHOICE PKG"
+       }
+      ]
+     },
+     "allowanceChargeField": null,
+     "shipmentTransportationInformationField": null,
+     "promotionalDealField": {
+      "creationDateTimeField": "0001-01-01T00:00:00",
+      "creationDateTimeFieldSpecified": false,
+      "revisionNumberField": null,
+      "lineItemNumberField": null,
+      "entityIdentificationField": "0000000000",
+      "contentOwnerField": null
+     },
+     "purchaseConditionsField": null,
+     "materialSpecificationField": null,
+     "leviedDutyFeeTaxField": null,
+     "orderLineItemDetailField": [
+      {
+       "requestedQuantityField": {
+        "measurementUnitCodeField": null,
+        "codeListVersionField": null,
+        "valueField": 2.0
+       },
+       "orderLogisticalInformationField": {
+        "shipFromField": null,
+        "shipToField": {
+         "glnField": "6001001023009",
+         "additionalPartyIdentificationField": [
+          {
+           "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_BRANCH_NUMBER",
+           "codeListVersionField": null,
+           "valueField": "2303"
+          },
+          {
+           "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_BRANCH_DESCRIPTION",
+           "codeListVersionField": null,
+           "valueField": "CHECKERS HYPER KLERKSDORP"
+          }
+         ],
+         "addressField": null,
+         "contactField": null,
+         "dutyFeeTaxRegistrationField": null,
+         "organisationDetailsField": null,
+         "financialInstitutionInformationField": null
+        },
+        "inventoryLocationField": null,
+        "ultimateConsigneeField": null,
+        "orderLogisticalDateInformationField": {
+         "requestedDeliveryDateRangeField": null,
+         "requestedShipDateRangeField": null,
+         "requestedDeliveryDateRangeAtUltimateConsigneeField": null,
+         "requestedDeliveryDateTimeField": {
+          "dateField": "2026-11-09T00:00:00",
+          "timeField": "0001-01-01T00:00:00",
+          "timeFieldSpecified": false
+         },
+         "requestedShipDateTimeField": null,
+         "requestedPickUpDateTimeField": null,
+         "requestedDeliveryDateTimeAtUltimateConsigneeField": null
+        },
+        "shipmentTransportationInformationField": null
+       },
+       "purchaseConditionsField": null,
+       "avpListField": [
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "B",
+         "qualifierCodeListVersionField": "Backhaul Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "C",
+         "qualifierCodeListVersionField": "Efficiency Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "D",
+         "qualifierCodeListVersionField": "Port Direct Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "F",
+         "qualifierCodeListVersionField": "Ex-Factory Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "S1",
+         "qualifierCodeListVersionField": "Bulk Order Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "S2",
+         "qualifierCodeListVersionField": "Warehouse Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "SA",
+         "qualifierCodeListVersionField": "Swell Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T1",
+         "qualifierCodeListVersionField": "Trade Discount 1",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T2",
+         "qualifierCodeListVersionField": "Trade Discount 2",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T3",
+         "qualifierCodeListVersionField": "Return Centre Allowance",
+         "valueField": "0.00"
+        }
+       ]
+      }
+     ],
+     "avpListField": [
+      {
+       "attributeNameField": "BUYER_ASSIGNED_COSTPER",
+       "qualifierCodeNameField": null,
+       "qualifierCodeListField": null,
+       "qualifierCodeListVersionField": null,
+       "valueField": "3.080"
+      },
+      {
+       "attributeNameField": "BUYER_ASSIGNED_UNITOFMEASURE",
+       "qualifierCodeNameField": null,
+       "qualifierCodeListField": null,
+       "qualifierCodeListVersionField": null,
+       "valueField": "KG"
+      }
+     ]
+    },
+    {
+     "lineItemNumberField": "7",
+     "parentLineItemNumberField": null,
+     "ShipToLocation": 0,
+     "requestedQuantityField": {
+      "measurementUnitCodeField": null,
+      "codeListVersionField": null,
+      "valueField": 1.0
+     },
+     "lineItemActionCodeField": null,
+     "additionalOrderLineInstructionField": {
+      "languageCodeField": null,
+      "codeListVersionField": null,
+      "valueField": ""
+     },
+     "netAmountField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 218.0
+     },
+     "netPriceField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 250.7
+     },
+     "monetaryAmountExcludingTaxesField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 218.0
+     },
+     "monetaryAmountIncludingTaxesField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 250.7
+     },
+     "itemPriceBaseQuantityField": null,
+     "noteField": null,
+     "transactionalTradeItemField": {
+      "tradeItemQuantityField": null,
+      "tradeItemDescriptionField": {
+       "languageCodeField": null,
+       "codeListVersionField": null,
+       "valueField": "CHIC BRAAIPK 8PC FAM-CHOICE PKG"
+      },
+      "productVariantIdentifierField": null,
+      "itemTypeCodeField": null,
+      "transactionalItemDataField": null,
+      "colourField": [
+       {
+        "colourCodeField": null,
+        "colourDescriptionField": [
+         {
+          "languageCodeField": null,
+          "codeListVersionField": null,
+          "valueField": null
+         }
+        ]
+       }
+      ],
+      "sizeField": [
+       {
+        "descriptiveSizeField": {
+         "languageCodeField": null,
+         "codeListVersionField": null,
+         "valueField": "4.360"
+        },
+        "sizeCodeField": null
+       }
+      ],
+      "gtinField": "96009703321600",
+      "additionalTradeItemIdentificationField": [
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "SUPPLIER_ASSIGNED_ITEMID",
+        "codeListVersionField": null,
+        "valueField": ""
+       },
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "BUYER_ASSIGNED_ITEMID",
+        "codeListVersionField": null,
+        "valueField": "10732967"
+       },
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "BUYER_ASSIGNED_ITEM_DESCRIPTION",
+        "codeListVersionField": null,
+        "valueField": "CHIC BRAAIPK 8PC FAM-CHOICE PKG"
+       }
+      ]
+     },
+     "allowanceChargeField": null,
+     "shipmentTransportationInformationField": null,
+     "promotionalDealField": {
+      "creationDateTimeField": "0001-01-01T00:00:00",
+      "creationDateTimeFieldSpecified": false,
+      "revisionNumberField": null,
+      "lineItemNumberField": null,
+      "entityIdentificationField": "0000000000",
+      "contentOwnerField": null
+     },
+     "purchaseConditionsField": null,
+     "materialSpecificationField": null,
+     "leviedDutyFeeTaxField": null,
+     "orderLineItemDetailField": [
+      {
+       "requestedQuantityField": {
+        "measurementUnitCodeField": null,
+        "codeListVersionField": null,
+        "valueField": 1.0
+       },
+       "orderLogisticalInformationField": {
+        "shipFromField": null,
+        "shipToField": {
+         "glnField": "6001001023009",
+         "additionalPartyIdentificationField": [
+          {
+           "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_BRANCH_NUMBER",
+           "codeListVersionField": null,
+           "valueField": "2303"
+          },
+          {
+           "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_BRANCH_DESCRIPTION",
+           "codeListVersionField": null,
+           "valueField": "CHECKERS HYPER KLERKSDORP"
+          }
+         ],
+         "addressField": null,
+         "contactField": null,
+         "dutyFeeTaxRegistrationField": null,
+         "organisationDetailsField": null,
+         "financialInstitutionInformationField": null
+        },
+        "inventoryLocationField": null,
+        "ultimateConsigneeField": null,
+        "orderLogisticalDateInformationField": {
+         "requestedDeliveryDateRangeField": null,
+         "requestedShipDateRangeField": null,
+         "requestedDeliveryDateRangeAtUltimateConsigneeField": null,
+         "requestedDeliveryDateTimeField": {
+          "dateField": "2026-11-09T00:00:00",
+          "timeField": "0001-01-01T00:00:00",
+          "timeFieldSpecified": false
+         },
+         "requestedShipDateTimeField": null,
+         "requestedPickUpDateTimeField": null,
+         "requestedDeliveryDateTimeAtUltimateConsigneeField": null
+        },
+        "shipmentTransportationInformationField": null
+       },
+       "purchaseConditionsField": null,
+       "avpListField": [
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "B",
+         "qualifierCodeListVersionField": "Backhaul Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "C",
+         "qualifierCodeListVersionField": "Efficiency Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "D",
+         "qualifierCodeListVersionField": "Port Direct Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "F",
+         "qualifierCodeListVersionField": "Ex-Factory Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "S1",
+         "qualifierCodeListVersionField": "Bulk Order Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "S2",
+         "qualifierCodeListVersionField": "Warehouse Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "SA",
+         "qualifierCodeListVersionField": "Swell Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T1",
+         "qualifierCodeListVersionField": "Trade Discount 1",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T2",
+         "qualifierCodeListVersionField": "Trade Discount 2",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T3",
+         "qualifierCodeListVersionField": "Return Centre Allowance",
+         "valueField": "0.00"
+        }
+       ]
+      }
+     ],
+     "avpListField": [
+      {
+       "attributeNameField": "BUYER_ASSIGNED_COSTPER",
+       "qualifierCodeNameField": null,
+       "qualifierCodeListField": null,
+       "qualifierCodeListVersionField": null,
+       "valueField": "4.360"
+      },
+      {
+       "attributeNameField": "BUYER_ASSIGNED_UNITOFMEASURE",
+       "qualifierCodeNameField": null,
+       "qualifierCodeListField": null,
+       "qualifierCodeListVersionField": null,
+       "valueField": "KG"
+      }
+     ]
+    },
+    {
+     "lineItemNumberField": "8",
+     "parentLineItemNumberField": null,
+     "ShipToLocation": 0,
+     "requestedQuantityField": {
+      "measurementUnitCodeField": null,
+      "codeListVersionField": null,
+      "valueField": 8.0
+     },
+     "lineItemActionCodeField": null,
+     "additionalOrderLineInstructionField": {
+      "languageCodeField": null,
+      "codeListVersionField": null,
+      "valueField": ""
+     },
+     "netAmountField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 1638.88
+     },
+     "netPriceField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 1884.72
+     },
+     "monetaryAmountExcludingTaxesField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 204.86
+     },
+     "monetaryAmountIncludingTaxesField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 235.59
+     },
+     "itemPriceBaseQuantityField": null,
+     "noteField": null,
+     "transactionalTradeItemField": {
+      "tradeItemQuantityField": null,
+      "tradeItemDescriptionField": {
+       "languageCodeField": null,
+       "codeListVersionField": null,
+       "valueField": "CHIC DRUM&THGH 8PC FAM-CHOICE PKG"
+      },
+      "productVariantIdentifierField": null,
+      "itemTypeCodeField": null,
+      "transactionalItemDataField": null,
+      "colourField": [
+       {
+        "colourCodeField": null,
+        "colourDescriptionField": [
+         {
+          "languageCodeField": null,
+          "codeListVersionField": null,
+          "valueField": null
+         }
+        ]
+       }
+      ],
+      "sizeField": [
+       {
+        "descriptiveSizeField": {
+         "languageCodeField": null,
+         "codeListVersionField": null,
+         "valueField": "3.800"
+        },
+        "sizeCodeField": null
+       }
+      ],
+      "gtinField": "96009703321679",
+      "additionalTradeItemIdentificationField": [
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "SUPPLIER_ASSIGNED_ITEMID",
+        "codeListVersionField": null,
+        "valueField": ""
+       },
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "BUYER_ASSIGNED_ITEMID",
+        "codeListVersionField": null,
+        "valueField": "10732971"
+       },
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "BUYER_ASSIGNED_ITEM_DESCRIPTION",
+        "codeListVersionField": null,
+        "valueField": "CHIC DRUM&THGH 8PC FAM-CHOICE PKG"
+       }
+      ]
+     },
+     "allowanceChargeField": null,
+     "shipmentTransportationInformationField": null,
+     "promotionalDealField": {
+      "creationDateTimeField": "0001-01-01T00:00:00",
+      "creationDateTimeFieldSpecified": false,
+      "revisionNumberField": null,
+      "lineItemNumberField": null,
+      "entityIdentificationField": "0000000000",
+      "contentOwnerField": null
+     },
+     "purchaseConditionsField": null,
+     "materialSpecificationField": null,
+     "leviedDutyFeeTaxField": null,
+     "orderLineItemDetailField": [
+      {
+       "requestedQuantityField": {
+        "measurementUnitCodeField": null,
+        "codeListVersionField": null,
+        "valueField": 8.0
+       },
+       "orderLogisticalInformationField": {
+        "shipFromField": null,
+        "shipToField": {
+         "glnField": "6001001023009",
+         "additionalPartyIdentificationField": [
+          {
+           "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_BRANCH_NUMBER",
+           "codeListVersionField": null,
+           "valueField": "2303"
+          },
+          {
+           "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_BRANCH_DESCRIPTION",
+           "codeListVersionField": null,
+           "valueField": "CHECKERS HYPER KLERKSDORP"
+          }
+         ],
+         "addressField": null,
+         "contactField": null,
+         "dutyFeeTaxRegistrationField": null,
+         "organisationDetailsField": null,
+         "financialInstitutionInformationField": null
+        },
+        "inventoryLocationField": null,
+        "ultimateConsigneeField": null,
+        "orderLogisticalDateInformationField": {
+         "requestedDeliveryDateRangeField": null,
+         "requestedShipDateRangeField": null,
+         "requestedDeliveryDateRangeAtUltimateConsigneeField": null,
+         "requestedDeliveryDateTimeField": {
+          "dateField": "2026-11-09T00:00:00",
+          "timeField": "0001-01-01T00:00:00",
+          "timeFieldSpecified": false
+         },
+         "requestedShipDateTimeField": null,
+         "requestedPickUpDateTimeField": null,
+         "requestedDeliveryDateTimeAtUltimateConsigneeField": null
+        },
+        "shipmentTransportationInformationField": null
+       },
+       "purchaseConditionsField": null,
+       "avpListField": [
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "B",
+         "qualifierCodeListVersionField": "Backhaul Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "C",
+         "qualifierCodeListVersionField": "Efficiency Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "D",
+         "qualifierCodeListVersionField": "Port Direct Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "F",
+         "qualifierCodeListVersionField": "Ex-Factory Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "S1",
+         "qualifierCodeListVersionField": "Bulk Order Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "S2",
+         "qualifierCodeListVersionField": "Warehouse Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "SA",
+         "qualifierCodeListVersionField": "Swell Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T1",
+         "qualifierCodeListVersionField": "Trade Discount 1",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T2",
+         "qualifierCodeListVersionField": "Trade Discount 2",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T3",
+         "qualifierCodeListVersionField": "Return Centre Allowance",
+         "valueField": "0.00"
+        }
+       ]
+      }
+     ],
+     "avpListField": [
+      {
+       "attributeNameField": "BUYER_ASSIGNED_COSTPER",
+       "qualifierCodeNameField": null,
+       "qualifierCodeListField": null,
+       "qualifierCodeListVersionField": null,
+       "valueField": "3.800"
+      },
+      {
+       "attributeNameField": "BUYER_ASSIGNED_UNITOFMEASURE",
+       "qualifierCodeNameField": null,
+       "qualifierCodeListField": null,
+       "qualifierCodeListVersionField": null,
+       "valueField": "KG"
+      }
+     ]
+    },
+    {
+     "lineItemNumberField": "9",
+     "parentLineItemNumberField": null,
+     "ShipToLocation": 0,
+     "requestedQuantityField": {
+      "measurementUnitCodeField": null,
+      "codeListVersionField": null,
+      "valueField": 8.0
+     },
+     "lineItemActionCodeField": null,
+     "additionalOrderLineInstructionField": {
+      "languageCodeField": null,
+      "codeListVersionField": null,
+      "valueField": ""
+     },
+     "netAmountField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 1869.84
+     },
+     "netPriceField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 2150.32
+     },
+     "monetaryAmountExcludingTaxesField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 233.73
+     },
+     "monetaryAmountIncludingTaxesField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 268.79
+     },
+     "itemPriceBaseQuantityField": null,
+     "noteField": null,
+     "transactionalTradeItemField": {
+      "tradeItemQuantityField": null,
+      "tradeItemDescriptionField": {
+       "languageCodeField": null,
+       "codeListVersionField": null,
+       "valueField": "CHIC FILLETS 12PC FAM-CHOICE PKG"
+      },
+      "productVariantIdentifierField": null,
+      "itemTypeCodeField": null,
+      "transactionalItemDataField": null,
+      "colourField": [
+       {
+        "colourCodeField": null,
+        "colourDescriptionField": [
+         {
+          "languageCodeField": null,
+          "codeListVersionField": null,
+          "valueField": null
+         }
+        ]
+       }
+      ],
+      "sizeField": [
+       {
+        "descriptiveSizeField": {
+         "languageCodeField": null,
+         "codeListVersionField": null,
+         "valueField": "4.200"
+        },
+        "sizeCodeField": null
+       }
+      ],
+      "gtinField": "96009703321570",
+      "additionalTradeItemIdentificationField": [
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "SUPPLIER_ASSIGNED_ITEMID",
+        "codeListVersionField": null,
+        "valueField": ""
+       },
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "BUYER_ASSIGNED_ITEMID",
+        "codeListVersionField": null,
+        "valueField": "10732969"
+       },
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "BUYER_ASSIGNED_ITEM_DESCRIPTION",
+        "codeListVersionField": null,
+        "valueField": "CHIC FILLETS 12PC FAM-CHOICE PKG"
+       }
+      ]
+     },
+     "allowanceChargeField": null,
+     "shipmentTransportationInformationField": null,
+     "promotionalDealField": {
+      "creationDateTimeField": "0001-01-01T00:00:00",
+      "creationDateTimeFieldSpecified": false,
+      "revisionNumberField": null,
+      "lineItemNumberField": null,
+      "entityIdentificationField": "0000000000",
+      "contentOwnerField": null
+     },
+     "purchaseConditionsField": null,
+     "materialSpecificationField": null,
+     "leviedDutyFeeTaxField": null,
+     "orderLineItemDetailField": [
+      {
+       "requestedQuantityField": {
+        "measurementUnitCodeField": null,
+        "codeListVersionField": null,
+        "valueField": 8.0
+       },
+       "orderLogisticalInformationField": {
+        "shipFromField": null,
+        "shipToField": {
+         "glnField": "6001001023009",
+         "additionalPartyIdentificationField": [
+          {
+           "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_BRANCH_NUMBER",
+           "codeListVersionField": null,
+           "valueField": "2303"
+          },
+          {
+           "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_BRANCH_DESCRIPTION",
+           "codeListVersionField": null,
+           "valueField": "CHECKERS HYPER KLERKSDORP"
+          }
+         ],
+         "addressField": null,
+         "contactField": null,
+         "dutyFeeTaxRegistrationField": null,
+         "organisationDetailsField": null,
+         "financialInstitutionInformationField": null
+        },
+        "inventoryLocationField": null,
+        "ultimateConsigneeField": null,
+        "orderLogisticalDateInformationField": {
+         "requestedDeliveryDateRangeField": null,
+         "requestedShipDateRangeField": null,
+         "requestedDeliveryDateRangeAtUltimateConsigneeField": null,
+         "requestedDeliveryDateTimeField": {
+          "dateField": "2026-11-09T00:00:00",
+          "timeField": "0001-01-01T00:00:00",
+          "timeFieldSpecified": false
+         },
+         "requestedShipDateTimeField": null,
+         "requestedPickUpDateTimeField": null,
+         "requestedDeliveryDateTimeAtUltimateConsigneeField": null
+        },
+        "shipmentTransportationInformationField": null
+       },
+       "purchaseConditionsField": null,
+       "avpListField": [
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "B",
+         "qualifierCodeListVersionField": "Backhaul Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "C",
+         "qualifierCodeListVersionField": "Efficiency Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "D",
+         "qualifierCodeListVersionField": "Port Direct Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "F",
+         "qualifierCodeListVersionField": "Ex-Factory Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "S1",
+         "qualifierCodeListVersionField": "Bulk Order Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "S2",
+         "qualifierCodeListVersionField": "Warehouse Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "SA",
+         "qualifierCodeListVersionField": "Swell Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T1",
+         "qualifierCodeListVersionField": "Trade Discount 1",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T2",
+         "qualifierCodeListVersionField": "Trade Discount 2",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T3",
+         "qualifierCodeListVersionField": "Return Centre Allowance",
+         "valueField": "0.00"
+        }
+       ]
+      }
+     ],
+     "avpListField": [
+      {
+       "attributeNameField": "BUYER_ASSIGNED_COSTPER",
+       "qualifierCodeNameField": null,
+       "qualifierCodeListField": null,
+       "qualifierCodeListVersionField": null,
+       "valueField": "4.200"
+      },
+      {
+       "attributeNameField": "BUYER_ASSIGNED_UNITOFMEASURE",
+       "qualifierCodeNameField": null,
+       "qualifierCodeListField": null,
+       "qualifierCodeListVersionField": null,
+       "valueField": "KG"
+      }
+     ]
+    },
+    {
+     "lineItemNumberField": "10",
+     "parentLineItemNumberField": null,
+     "ShipToLocation": 0,
+     "requestedQuantityField": {
+      "measurementUnitCodeField": null,
+      "codeListVersionField": null,
+      "valueField": 6.0
+     },
+     "lineItemActionCodeField": null,
+     "additionalOrderLineInstructionField": {
+      "languageCodeField": null,
+      "codeListVersionField": null,
+      "valueField": ""
+     },
+     "netAmountField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 841.44
+     },
+     "netPriceField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 967.68
+     },
+     "monetaryAmountExcludingTaxesField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 140.24
+     },
+     "monetaryAmountIncludingTaxesField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 161.28
+     },
+     "itemPriceBaseQuantityField": null,
+     "noteField": null,
+     "transactionalTradeItemField": {
+      "tradeItemQuantityField": null,
+      "tradeItemDescriptionField": {
+       "languageCodeField": null,
+       "codeListVersionField": null,
+       "valueField": "CHIC FILLETS 6PC FAM-CHOICE PKG"
+      },
+      "productVariantIdentifierField": null,
+      "itemTypeCodeField": null,
+      "transactionalItemDataField": null,
+      "colourField": [
+       {
+        "colourCodeField": null,
+        "colourDescriptionField": [
+         {
+          "languageCodeField": null,
+          "codeListVersionField": null,
+          "valueField": null
+         }
+        ]
+       }
+      ],
+      "sizeField": [
+       {
+        "descriptiveSizeField": {
+         "languageCodeField": null,
+         "codeListVersionField": null,
+         "valueField": "2.520"
+        },
+        "sizeCodeField": null
+       }
+      ],
+      "gtinField": "96009703321563",
+      "additionalTradeItemIdentificationField": [
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "SUPPLIER_ASSIGNED_ITEMID",
+        "codeListVersionField": null,
+        "valueField": ""
+       },
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "BUYER_ASSIGNED_ITEMID",
+        "codeListVersionField": null,
+        "valueField": "10732968"
+       },
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "BUYER_ASSIGNED_ITEM_DESCRIPTION",
+        "codeListVersionField": null,
+        "valueField": "CHIC FILLETS 6PC FAM-CHOICE PKG"
+       }
+      ]
+     },
+     "allowanceChargeField": null,
+     "shipmentTransportationInformationField": null,
+     "promotionalDealField": {
+      "creationDateTimeField": "0001-01-01T00:00:00",
+      "creationDateTimeFieldSpecified": false,
+      "revisionNumberField": null,
+      "lineItemNumberField": null,
+      "entityIdentificationField": "0000000000",
+      "contentOwnerField": null
+     },
+     "purchaseConditionsField": null,
+     "materialSpecificationField": null,
+     "leviedDutyFeeTaxField": null,
+     "orderLineItemDetailField": [
+      {
+       "requestedQuantityField": {
+        "measurementUnitCodeField": null,
+        "codeListVersionField": null,
+        "valueField": 6.0
+       },
+       "orderLogisticalInformationField": {
+        "shipFromField": null,
+        "shipToField": {
+         "glnField": "6001001023009",
+         "additionalPartyIdentificationField": [
+          {
+           "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_BRANCH_NUMBER",
+           "codeListVersionField": null,
+           "valueField": "2303"
+          },
+          {
+           "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_BRANCH_DESCRIPTION",
+           "codeListVersionField": null,
+           "valueField": "CHECKERS HYPER KLERKSDORP"
+          }
+         ],
+         "addressField": null,
+         "contactField": null,
+         "dutyFeeTaxRegistrationField": null,
+         "organisationDetailsField": null,
+         "financialInstitutionInformationField": null
+        },
+        "inventoryLocationField": null,
+        "ultimateConsigneeField": null,
+        "orderLogisticalDateInformationField": {
+         "requestedDeliveryDateRangeField": null,
+         "requestedShipDateRangeField": null,
+         "requestedDeliveryDateRangeAtUltimateConsigneeField": null,
+         "requestedDeliveryDateTimeField": {
+          "dateField": "2026-11-09T00:00:00",
+          "timeField": "0001-01-01T00:00:00",
+          "timeFieldSpecified": false
+         },
+         "requestedShipDateTimeField": null,
+         "requestedPickUpDateTimeField": null,
+         "requestedDeliveryDateTimeAtUltimateConsigneeField": null
+        },
+        "shipmentTransportationInformationField": null
+       },
+       "purchaseConditionsField": null,
+       "avpListField": [
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "B",
+         "qualifierCodeListVersionField": "Backhaul Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "C",
+         "qualifierCodeListVersionField": "Efficiency Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "D",
+         "qualifierCodeListVersionField": "Port Direct Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "F",
+         "qualifierCodeListVersionField": "Ex-Factory Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "S1",
+         "qualifierCodeListVersionField": "Bulk Order Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "S2",
+         "qualifierCodeListVersionField": "Warehouse Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "SA",
+         "qualifierCodeListVersionField": "Swell Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T1",
+         "qualifierCodeListVersionField": "Trade Discount 1",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T2",
+         "qualifierCodeListVersionField": "Trade Discount 2",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T3",
+         "qualifierCodeListVersionField": "Return Centre Allowance",
+         "valueField": "0.00"
+        }
+       ]
+      }
+     ],
+     "avpListField": [
+      {
+       "attributeNameField": "BUYER_ASSIGNED_COSTPER",
+       "qualifierCodeNameField": null,
+       "qualifierCodeListField": null,
+       "qualifierCodeListVersionField": null,
+       "valueField": "2.520"
+      },
+      {
+       "attributeNameField": "BUYER_ASSIGNED_UNITOFMEASURE",
+       "qualifierCodeNameField": null,
+       "qualifierCodeListField": null,
+       "qualifierCodeListVersionField": null,
+       "valueField": "KG"
+      }
+     ]
+    },
+    {
+     "lineItemNumberField": "11",
+     "parentLineItemNumberField": null,
+     "ShipToLocation": 0,
+     "requestedQuantityField": {
+      "measurementUnitCodeField": null,
+      "codeListVersionField": null,
+      "valueField": 1.0
+     },
+     "lineItemActionCodeField": null,
+     "additionalOrderLineInstructionField": {
+      "languageCodeField": null,
+      "codeListVersionField": null,
+      "valueField": ""
+     },
+     "netAmountField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 238.28
+     },
+     "netPriceField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 274.02
+     },
+     "monetaryAmountExcludingTaxesField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 238.28
+     },
+     "monetaryAmountIncludingTaxesField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 274.02
+     },
+     "itemPriceBaseQuantityField": null,
+     "noteField": null,
+     "transactionalTradeItemField": {
+      "tradeItemQuantityField": null,
+      "tradeItemDescriptionField": {
+       "languageCodeField": null,
+       "codeListVersionField": null,
+       "valueField": "CHIC THIGHS 8PC FAM-CHOICE PKG"
+      },
+      "productVariantIdentifierField": null,
+      "itemTypeCodeField": null,
+      "transactionalItemDataField": null,
+      "colourField": [
+       {
+        "colourCodeField": null,
+        "colourDescriptionField": [
+         {
+          "languageCodeField": null,
+          "codeListVersionField": null,
+          "valueField": null
+         }
+        ]
+       }
+      ],
+      "sizeField": [
+       {
+        "descriptiveSizeField": {
+         "languageCodeField": null,
+         "codeListVersionField": null,
+         "valueField": "4.420"
+        },
+        "sizeCodeField": null
+       }
+      ],
+      "gtinField": "96009703321624",
+      "additionalTradeItemIdentificationField": [
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "SUPPLIER_ASSIGNED_ITEMID",
+        "codeListVersionField": null,
+        "valueField": ""
+       },
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "BUYER_ASSIGNED_ITEMID",
+        "codeListVersionField": null,
+        "valueField": "10732975"
+       },
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "BUYER_ASSIGNED_ITEM_DESCRIPTION",
+        "codeListVersionField": null,
+        "valueField": "CHIC THIGHS 8PC FAM-CHOICE PKG"
+       }
+      ]
+     },
+     "allowanceChargeField": null,
+     "shipmentTransportationInformationField": null,
+     "promotionalDealField": {
+      "creationDateTimeField": "0001-01-01T00:00:00",
+      "creationDateTimeFieldSpecified": false,
+      "revisionNumberField": null,
+      "lineItemNumberField": null,
+      "entityIdentificationField": "0000000000",
+      "contentOwnerField": null
+     },
+     "purchaseConditionsField": null,
+     "materialSpecificationField": null,
+     "leviedDutyFeeTaxField": null,
+     "orderLineItemDetailField": [
+      {
+       "requestedQuantityField": {
+        "measurementUnitCodeField": null,
+        "codeListVersionField": null,
+        "valueField": 1.0
+       },
+       "orderLogisticalInformationField": {
+        "shipFromField": null,
+        "shipToField": {
+         "glnField": "6001001023009",
+         "additionalPartyIdentificationField": [
+          {
+           "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_BRANCH_NUMBER",
+           "codeListVersionField": null,
+           "valueField": "2303"
+          },
+          {
+           "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_BRANCH_DESCRIPTION",
+           "codeListVersionField": null,
+           "valueField": "CHECKERS HYPER KLERKSDORP"
+          }
+         ],
+         "addressField": null,
+         "contactField": null,
+         "dutyFeeTaxRegistrationField": null,
+         "organisationDetailsField": null,
+         "financialInstitutionInformationField": null
+        },
+        "inventoryLocationField": null,
+        "ultimateConsigneeField": null,
+        "orderLogisticalDateInformationField": {
+         "requestedDeliveryDateRangeField": null,
+         "requestedShipDateRangeField": null,
+         "requestedDeliveryDateRangeAtUltimateConsigneeField": null,
+         "requestedDeliveryDateTimeField": {
+          "dateField": "2026-11-09T00:00:00",
+          "timeField": "0001-01-01T00:00:00",
+          "timeFieldSpecified": false
+         },
+         "requestedShipDateTimeField": null,
+         "requestedPickUpDateTimeField": null,
+         "requestedDeliveryDateTimeAtUltimateConsigneeField": null
+        },
+        "shipmentTransportationInformationField": null
+       },
+       "purchaseConditionsField": null,
+       "avpListField": [
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "B",
+         "qualifierCodeListVersionField": "Backhaul Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "C",
+         "qualifierCodeListVersionField": "Efficiency Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "D",
+         "qualifierCodeListVersionField": "Port Direct Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "F",
+         "qualifierCodeListVersionField": "Ex-Factory Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "S1",
+         "qualifierCodeListVersionField": "Bulk Order Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "S2",
+         "qualifierCodeListVersionField": "Warehouse Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "SA",
+         "qualifierCodeListVersionField": "Swell Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T1",
+         "qualifierCodeListVersionField": "Trade Discount 1",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T2",
+         "qualifierCodeListVersionField": "Trade Discount 2",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T3",
+         "qualifierCodeListVersionField": "Return Centre Allowance",
+         "valueField": "0.00"
+        }
+       ]
+      }
+     ],
+     "avpListField": [
+      {
+       "attributeNameField": "BUYER_ASSIGNED_COSTPER",
+       "qualifierCodeNameField": null,
+       "qualifierCodeListField": null,
+       "qualifierCodeListVersionField": null,
+       "valueField": "4.420"
+      },
+      {
+       "attributeNameField": "BUYER_ASSIGNED_UNITOFMEASURE",
+       "qualifierCodeNameField": null,
+       "qualifierCodeListField": null,
+       "qualifierCodeListVersionField": null,
+       "valueField": "KG"
+      }
+     ]
+    },
+    {
+     "lineItemNumberField": "12",
+     "parentLineItemNumberField": null,
+     "ShipToLocation": 0,
+     "requestedQuantityField": {
+      "measurementUnitCodeField": null,
+      "codeListVersionField": null,
+      "valueField": 1.0
+     },
+     "lineItemActionCodeField": null,
+     "additionalOrderLineInstructionField": {
+      "languageCodeField": null,
+      "codeListVersionField": null,
+      "valueField": ""
+     },
+     "netAmountField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 220.0
+     },
+     "netPriceField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 253.0
+     },
+     "monetaryAmountExcludingTaxesField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 220.0
+     },
+     "monetaryAmountIncludingTaxesField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 253.0
+     },
+     "itemPriceBaseQuantityField": null,
+     "noteField": null,
+     "transactionalTradeItemField": {
+      "tradeItemQuantityField": null,
+      "tradeItemDescriptionField": {
+       "languageCodeField": null,
+       "codeListVersionField": null,
+       "valueField": "CHIC BRAAIPK 16PC FAM-CHOICE PKG"
+      },
+      "productVariantIdentifierField": null,
+      "itemTypeCodeField": null,
+      "transactionalItemDataField": null,
+      "colourField": [
+       {
+        "colourCodeField": null,
+        "colourDescriptionField": [
+         {
+          "languageCodeField": null,
+          "codeListVersionField": null,
+          "valueField": null
+         }
+        ]
+       }
+      ],
+      "sizeField": [
+       {
+        "descriptiveSizeField": {
+         "languageCodeField": null,
+         "codeListVersionField": null,
+         "valueField": "4.400"
+        },
+        "sizeCodeField": null
+       }
+      ],
+      "gtinField": "96009703321594",
+      "additionalTradeItemIdentificationField": [
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "SUPPLIER_ASSIGNED_ITEMID",
+        "codeListVersionField": null,
+        "valueField": ""
+       },
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "BUYER_ASSIGNED_ITEMID",
+        "codeListVersionField": null,
+        "valueField": "10732964"
+       },
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "BUYER_ASSIGNED_ITEM_DESCRIPTION",
+        "codeListVersionField": null,
+        "valueField": "CHIC BRAAIPK 16PC FAM-CHOICE PKG"
+       }
+      ]
+     },
+     "allowanceChargeField": null,
+     "shipmentTransportationInformationField": null,
+     "promotionalDealField": {
+      "creationDateTimeField": "0001-01-01T00:00:00",
+      "creationDateTimeFieldSpecified": false,
+      "revisionNumberField": null,
+      "lineItemNumberField": null,
+      "entityIdentificationField": "0000000000",
+      "contentOwnerField": null
+     },
+     "purchaseConditionsField": null,
+     "materialSpecificationField": null,
+     "leviedDutyFeeTaxField": null,
+     "orderLineItemDetailField": [
+      {
+       "requestedQuantityField": {
+        "measurementUnitCodeField": null,
+        "codeListVersionField": null,
+        "valueField": 1.0
+       },
+       "orderLogisticalInformationField": {
+        "shipFromField": null,
+        "shipToField": {
+         "glnField": "6001001023009",
+         "additionalPartyIdentificationField": [
+          {
+           "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_BRANCH_NUMBER",
+           "codeListVersionField": null,
+           "valueField": "2303"
+          },
+          {
+           "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_BRANCH_DESCRIPTION",
+           "codeListVersionField": null,
+           "valueField": "CHECKERS HYPER KLERKSDORP"
+          }
+         ],
+         "addressField": null,
+         "contactField": null,
+         "dutyFeeTaxRegistrationField": null,
+         "organisationDetailsField": null,
+         "financialInstitutionInformationField": null
+        },
+        "inventoryLocationField": null,
+        "ultimateConsigneeField": null,
+        "orderLogisticalDateInformationField": {
+         "requestedDeliveryDateRangeField": null,
+         "requestedShipDateRangeField": null,
+         "requestedDeliveryDateRangeAtUltimateConsigneeField": null,
+         "requestedDeliveryDateTimeField": {
+          "dateField": "2026-11-09T00:00:00",
+          "timeField": "0001-01-01T00:00:00",
+          "timeFieldSpecified": false
+         },
+         "requestedShipDateTimeField": null,
+         "requestedPickUpDateTimeField": null,
+         "requestedDeliveryDateTimeAtUltimateConsigneeField": null
+        },
+        "shipmentTransportationInformationField": null
+       },
+       "purchaseConditionsField": null,
+       "avpListField": [
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "B",
+         "qualifierCodeListVersionField": "Backhaul Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "C",
+         "qualifierCodeListVersionField": "Efficiency Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "D",
+         "qualifierCodeListVersionField": "Port Direct Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "F",
+         "qualifierCodeListVersionField": "Ex-Factory Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "S1",
+         "qualifierCodeListVersionField": "Bulk Order Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "S2",
+         "qualifierCodeListVersionField": "Warehouse Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "SA",
+         "qualifierCodeListVersionField": "Swell Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T1",
+         "qualifierCodeListVersionField": "Trade Discount 1",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T2",
+         "qualifierCodeListVersionField": "Trade Discount 2",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T3",
+         "qualifierCodeListVersionField": "Return Centre Allowance",
+         "valueField": "0.00"
+        }
+       ]
+      }
+     ],
+     "avpListField": [
+      {
+       "attributeNameField": "BUYER_ASSIGNED_COSTPER",
+       "qualifierCodeNameField": null,
+       "qualifierCodeListField": null,
+       "qualifierCodeListVersionField": null,
+       "valueField": "4.400"
+      },
+      {
+       "attributeNameField": "BUYER_ASSIGNED_UNITOFMEASURE",
+       "qualifierCodeNameField": null,
+       "qualifierCodeListField": null,
+       "qualifierCodeListVersionField": null,
+       "valueField": "KG"
+      }
+     ]
+    },
+    {
+     "lineItemNumberField": "13",
+     "parentLineItemNumberField": null,
+     "ShipToLocation": 0,
+     "requestedQuantityField": {
+      "measurementUnitCodeField": null,
+      "codeListVersionField": null,
+      "valueField": 2.0
+     },
+     "lineItemActionCodeField": null,
+     "additionalOrderLineInstructionField": {
+      "languageCodeField": null,
+      "codeListVersionField": null,
+      "valueField": ""
+     },
+     "netAmountField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 455.72
+     },
+     "netPriceField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 524.08
+     },
+     "monetaryAmountExcludingTaxesField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 227.86
+     },
+     "monetaryAmountIncludingTaxesField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 262.04
+     },
+     "itemPriceBaseQuantityField": null,
+     "noteField": null,
+     "transactionalTradeItemField": {
+      "tradeItemQuantityField": null,
+      "tradeItemDescriptionField": {
+       "languageCodeField": null,
+       "codeListVersionField": null,
+       "valueField": "CHIC BRAAIPK 16PC GRAINFIELD PKG"
+      },
+      "productVariantIdentifierField": null,
+      "itemTypeCodeField": null,
+      "transactionalItemDataField": null,
+      "colourField": [
+       {
+        "colourCodeField": null,
+        "colourDescriptionField": [
+         {
+          "languageCodeField": null,
+          "codeListVersionField": null,
+          "valueField": null
+         }
+        ]
+       }
+      ],
+      "sizeField": [
+       {
+        "descriptiveSizeField": {
+         "languageCodeField": null,
+         "codeListVersionField": null,
+         "valueField": "4.770"
+        },
+        "sizeCodeField": null
+       }
+      ],
+      "gtinField": "96009703320801",
+      "additionalTradeItemIdentificationField": [
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "SUPPLIER_ASSIGNED_ITEMID",
+        "codeListVersionField": null,
+        "valueField": ""
+       },
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "BUYER_ASSIGNED_ITEMID",
+        "codeListVersionField": null,
+        "valueField": "10547925"
+       },
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "BUYER_ASSIGNED_ITEM_DESCRIPTION",
+        "codeListVersionField": null,
+        "valueField": "CHIC BRAAIPK 16PC GRAINFIELD PKG"
+       }
+      ]
+     },
+     "allowanceChargeField": null,
+     "shipmentTransportationInformationField": null,
+     "promotionalDealField": {
+      "creationDateTimeField": "0001-01-01T00:00:00",
+      "creationDateTimeFieldSpecified": false,
+      "revisionNumberField": null,
+      "lineItemNumberField": null,
+      "entityIdentificationField": "0000000000",
+      "contentOwnerField": null
+     },
+     "purchaseConditionsField": null,
+     "materialSpecificationField": null,
+     "leviedDutyFeeTaxField": null,
+     "orderLineItemDetailField": [
+      {
+       "requestedQuantityField": {
+        "measurementUnitCodeField": null,
+        "codeListVersionField": null,
+        "valueField": 2.0
+       },
+       "orderLogisticalInformationField": {
+        "shipFromField": null,
+        "shipToField": {
+         "glnField": "6001001023009",
+         "additionalPartyIdentificationField": [
+          {
+           "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_BRANCH_NUMBER",
+           "codeListVersionField": null,
+           "valueField": "2303"
+          },
+          {
+           "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_BRANCH_DESCRIPTION",
+           "codeListVersionField": null,
+           "valueField": "CHECKERS HYPER KLERKSDORP"
+          }
+         ],
+         "addressField": null,
+         "contactField": null,
+         "dutyFeeTaxRegistrationField": null,
+         "organisationDetailsField": null,
+         "financialInstitutionInformationField": null
+        },
+        "inventoryLocationField": null,
+        "ultimateConsigneeField": null,
+        "orderLogisticalDateInformationField": {
+         "requestedDeliveryDateRangeField": null,
+         "requestedShipDateRangeField": null,
+         "requestedDeliveryDateRangeAtUltimateConsigneeField": null,
+         "requestedDeliveryDateTimeField": {
+          "dateField": "2026-11-09T00:00:00",
+          "timeField": "0001-01-01T00:00:00",
+          "timeFieldSpecified": false
+         },
+         "requestedShipDateTimeField": null,
+         "requestedPickUpDateTimeField": null,
+         "requestedDeliveryDateTimeAtUltimateConsigneeField": null
+        },
+        "shipmentTransportationInformationField": null
+       },
+       "purchaseConditionsField": null,
+       "avpListField": [
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "B",
+         "qualifierCodeListVersionField": "Backhaul Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "C",
+         "qualifierCodeListVersionField": "Efficiency Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "D",
+         "qualifierCodeListVersionField": "Port Direct Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "F",
+         "qualifierCodeListVersionField": "Ex-Factory Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "S1",
+         "qualifierCodeListVersionField": "Bulk Order Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "S2",
+         "qualifierCodeListVersionField": "Warehouse Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "SA",
+         "qualifierCodeListVersionField": "Swell Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T1",
+         "qualifierCodeListVersionField": "Trade Discount 1",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T2",
+         "qualifierCodeListVersionField": "Trade Discount 2",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T3",
+         "qualifierCodeListVersionField": "Return Centre Allowance",
+         "valueField": "0.00"
+        }
+       ]
+      }
+     ],
+     "avpListField": [
+      {
+       "attributeNameField": "BUYER_ASSIGNED_COSTPER",
+       "qualifierCodeNameField": null,
+       "qualifierCodeListField": null,
+       "qualifierCodeListVersionField": null,
+       "valueField": "4.770"
+      },
+      {
+       "attributeNameField": "BUYER_ASSIGNED_UNITOFMEASURE",
+       "qualifierCodeNameField": null,
+       "qualifierCodeListField": null,
+       "qualifierCodeListVersionField": null,
+       "valueField": "KG"
+      }
+     ]
+    }
+   ],
+   "avpListField": null,
+   "creationDateTimeField": "2026-11-03T00:00:00",
+   "documentStatusCodeField": 2,
+   "documentActionCodeField": 0,
+   "documentActionCodeFieldSpecified": true,
+   "documentStructureVersionField": null,
+   "lastUpdateDateTimeField": "0001-01-01T00:00:00",
+   "lastUpdateDateTimeFieldSpecified": false,
+   "revisionNumberField": null,
+   "extensionField": null,
+   "documentEffectiveDateField": null
+  },
+  {
+   "orderIdentificationField": {
+    "entityIdentificationField": "1222612091",
+    "contentOwnerField": {
+     "glnField": null,
+     "additionalPartyIdentificationField": [
+      {
+       "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_ORDER_HEADERID",
+       "codeListVersionField": null,
+       "valueField": "224273270"
+      }
+     ]
+    }
+   },
+   "orderTypeCodeField": {
+    "codeListVersionField": "Normal",
+    "valueField": "220"
+   },
+   "isApplicationReceiptAcknowledgementRequiredField": false,
+   "isApplicationReceiptAcknowledgementRequiredFieldSpecified": false,
+   "orderInstructionCodeField": null,
+   "additionalOrderInstructionField": {
+    "languageCodeField": null,
+    "codeListVersionField": null,
+    "valueField": ""
+   },
+   "isOrderFreeOfExciseTaxDutyField": false,
+   "isOrderFreeOfExciseTaxDutyFieldSpecified": false,
+   "totalMonetaryAmountExcludingTaxesField": null,
+   "totalMonetaryAmountIncludingTaxesField": null,
+   "totalTaxAmountField": null,
+   "noteField": null,
+   "buyerField": {
+    "glnField": "6001001003308",
+    "additionalPartyIdentificationField": [
+     {
+      "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_IDENTIFIER_FOR_A_PARTY",
+      "codeListVersionField": null,
+      "valueField": "335"
+     },
+     {
+      "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_DESCRIPTION_FOR_A_PARTY",
+      "codeListVersionField": null,
+      "valueField": "SHOPRITE PHOENIX"
+     }
+    ],
+    "addressField": null,
+    "contactField": null,
+    "dutyFeeTaxRegistrationField": null,
+    "organisationDetailsField": null,
+    "financialInstitutionInformationField": null
+   },
+   "sellerField": {
+    "glnField": "6001299000010",
+    "additionalPartyIdentificationField": [
+     {
+      "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_ACCOUNTING_SUPPLIER_ID",
+      "codeListVersionField": null,
+      "valueField": "129696"
+     },
+     {
+      "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_ACCOUNTING_SUPPLIER_DESCRIPTION",
+      "codeListVersionField": null,
+      "valueField": "CLOVER S.A. LTD"
+     },
+     {
+      "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_VENDOR_ID",
+      "codeListVersionField": null,
+      "valueField": "12969637"
+     },
+     {
+      "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_VENDOR_DESCRIPTION",
+      "codeListVersionField": null,
+      "valueField": "CLOVER S.A. LTD"
+     },
+     {
+      "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_DEPOT_ID",
+      "codeListVersionField": null,
+      "valueField": "9516530"
+     },
+     {
+      "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_DEPOT_DESCRIPTION",
+      "codeListVersionField": null,
+      "valueField": "CLOVER S.A. LTD-APOSTOLIDES CABINET"
+     }
+    ],
+    "addressField": null,
+    "contactField": null,
+    "dutyFeeTaxRegistrationField": null,
+    "organisationDetailsField": null,
+    "financialInstitutionInformationField": null
+   },
+   "billToField": null,
+   "orderLogisticalInformationField": null,
+   "paymentTermsField": null,
+   "allowanceChargeField": null,
+   "tradeAgreementField": null,
+   "promotionalDealField": null,
+   "quoteNumberField": null,
+   "currencyExchangeRateInformationField": null,
+   "deliveryTermsField": null,
+   "orderLineItemField": [
+    {
+     "lineItemNumberField": "1",
+     "parentLineItemNumberField": null,
+     "ShipToLocation": 0,
+     "requestedQuantityField": {
+      "measurementUnitCodeField": null,
+      "codeListVersionField": null,
+      "valueField": 2.0
+     },
+     "lineItemActionCodeField": null,
+     "additionalOrderLineInstructionField": {
+      "languageCodeField": null,
+      "codeListVersionField": null,
+      "valueField": ""
+     },
+     "netAmountField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 595.08
+     },
+     "netPriceField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 684.34
+     },
+     "monetaryAmountExcludingTaxesField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 297.54
+     },
+     "monetaryAmountIncludingTaxesField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 342.17
+     },
+     "itemPriceBaseQuantityField": null,
+     "noteField": null,
+     "transactionalTradeItemField": {
+      "tradeItemQuantityField": null,
+      "tradeItemDescriptionField": {
+       "languageCodeField": null,
+       "codeListVersionField": null,
+       "valueField": "CHIC STARPACK RIVERSMEAD PKG"
+      },
+      "productVariantIdentifierField": null,
+      "itemTypeCodeField": null,
+      "transactionalItemDataField": null,
+      "colourField": [
+       {
+        "colourCodeField": null,
+        "colourDescriptionField": [
+         {
+          "languageCodeField": null,
+          "codeListVersionField": null,
+          "valueField": null
+         }
+        ]
+       }
+      ],
+      "sizeField": [
+       {
+        "descriptiveSizeField": {
+         "languageCodeField": null,
+         "codeListVersionField": null,
+         "valueField": "5.900"
+        },
+        "sizeCodeField": null
+       }
+      ],
+      "gtinField": "96009803806441",
+      "additionalTradeItemIdentificationField": [
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "SUPPLIER_ASSIGNED_ITEMID",
+        "codeListVersionField": null,
+        "valueField": ""
+       },
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "BUYER_ASSIGNED_ITEMID",
+        "codeListVersionField": null,
+        "valueField": "10885644"
+       },
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "BUYER_ASSIGNED_ITEM_DESCRIPTION",
+        "codeListVersionField": null,
+        "valueField": "CHIC STARPACK RIVERSMEAD PKG"
+       }
+      ]
+     },
+     "allowanceChargeField": null,
+     "shipmentTransportationInformationField": null,
+     "promotionalDealField": {
+      "creationDateTimeField": "0001-01-01T00:00:00",
+      "creationDateTimeFieldSpecified": false,
+      "revisionNumberField": null,
+      "lineItemNumberField": null,
+      "entityIdentificationField": "0000000000",
+      "contentOwnerField": null
+     },
+     "purchaseConditionsField": null,
+     "materialSpecificationField": null,
+     "leviedDutyFeeTaxField": null,
+     "orderLineItemDetailField": [
+      {
+       "requestedQuantityField": {
+        "measurementUnitCodeField": null,
+        "codeListVersionField": null,
+        "valueField": 2.0
+       },
+       "orderLogisticalInformationField": {
+        "shipFromField": null,
+        "shipToField": {
+         "glnField": "6001001003308",
+         "additionalPartyIdentificationField": [
+          {
+           "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_BRANCH_NUMBER",
+           "codeListVersionField": null,
+           "valueField": "335"
+          },
+          {
+           "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_BRANCH_DESCRIPTION",
+           "codeListVersionField": null,
+           "valueField": "SHOPRITE PHOENIX"
+          }
+         ],
+         "addressField": null,
+         "contactField": null,
+         "dutyFeeTaxRegistrationField": null,
+         "organisationDetailsField": null,
+         "financialInstitutionInformationField": null
+        },
+        "inventoryLocationField": null,
+        "ultimateConsigneeField": null,
+        "orderLogisticalDateInformationField": {
+         "requestedDeliveryDateRangeField": null,
+         "requestedShipDateRangeField": null,
+         "requestedDeliveryDateRangeAtUltimateConsigneeField": null,
+         "requestedDeliveryDateTimeField": {
+          "dateField": "2026-11-07T00:00:00",
+          "timeField": "0001-01-01T00:00:00",
+          "timeFieldSpecified": false
+         },
+         "requestedShipDateTimeField": null,
+         "requestedPickUpDateTimeField": null,
+         "requestedDeliveryDateTimeAtUltimateConsigneeField": null
+        },
+        "shipmentTransportationInformationField": null
+       },
+       "purchaseConditionsField": null,
+       "avpListField": [
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "B",
+         "qualifierCodeListVersionField": "Backhaul Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "C",
+         "qualifierCodeListVersionField": "Efficiency Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "D",
+         "qualifierCodeListVersionField": "Port Direct Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "F",
+         "qualifierCodeListVersionField": "Ex-Factory Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "S1",
+         "qualifierCodeListVersionField": "Bulk Order Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "S2",
+         "qualifierCodeListVersionField": "Warehouse Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "SA",
+         "qualifierCodeListVersionField": "Swell Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T1",
+         "qualifierCodeListVersionField": "Trade Discount 1",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T2",
+         "qualifierCodeListVersionField": "Trade Discount 2",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T3",
+         "qualifierCodeListVersionField": "Return Centre Allowance",
+         "valueField": "0.00"
+        }
+       ]
+      }
+     ],
+     "avpListField": [
+      {
+       "attributeNameField": "BUYER_ASSIGNED_COSTPER",
+       "qualifierCodeNameField": null,
+       "qualifierCodeListField": null,
+       "qualifierCodeListVersionField": null,
+       "valueField": "5.900"
+      },
+      {
+       "attributeNameField": "BUYER_ASSIGNED_UNITOFMEASURE",
+       "qualifierCodeNameField": null,
+       "qualifierCodeListField": null,
+       "qualifierCodeListVersionField": null,
+       "valueField": "KG"
+      }
+     ]
+    },
+    {
+     "lineItemNumberField": "2",
+     "parentLineItemNumberField": null,
+     "ShipToLocation": 0,
+     "requestedQuantityField": {
+      "measurementUnitCodeField": null,
+      "codeListVersionField": null,
+      "valueField": 19.0
+     },
+     "lineItemActionCodeField": null,
+     "additionalOrderLineInstructionField": {
+      "languageCodeField": null,
+      "codeListVersionField": null,
+      "valueField": ""
+     },
+     "netAmountField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 6560.32
+     },
+     "netPriceField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 7544.33
+     },
+     "monetaryAmountExcludingTaxesField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 345.28
+     },
+     "monetaryAmountIncludingTaxesField": {
+      "currencyCodeField": "ZAR",
+      "codeListVersionField": null,
+      "valueField": 397.07
+     },
+     "itemPriceBaseQuantityField": null,
+     "noteField": null,
+     "transactionalTradeItemField": {
+      "tradeItemQuantityField": null,
+      "tradeItemDescriptionField": {
+       "languageCodeField": null,
+       "codeListVersionField": null,
+       "valueField": "CHIC FILLETS 4PC RIVERSMEAD PKG"
+      },
+      "productVariantIdentifierField": null,
+      "itemTypeCodeField": null,
+      "transactionalItemDataField": null,
+      "colourField": [
+       {
+        "colourCodeField": null,
+        "colourDescriptionField": [
+         {
+          "languageCodeField": null,
+          "codeListVersionField": null,
+          "valueField": null
+         }
+        ]
+       }
+      ],
+      "sizeField": [
+       {
+        "descriptiveSizeField": {
+         "languageCodeField": null,
+         "codeListVersionField": null,
+         "valueField": "6.500"
+        },
+        "sizeCodeField": null
+       }
+      ],
+      "gtinField": "96009803806304",
+      "additionalTradeItemIdentificationField": [
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "SUPPLIER_ASSIGNED_ITEMID",
+        "codeListVersionField": null,
+        "valueField": ""
+       },
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "BUYER_ASSIGNED_ITEMID",
+        "codeListVersionField": null,
+        "valueField": "10873637"
+       },
+       {
+        "additionalTradeItemIdentificationTypeCodeField": "BUYER_ASSIGNED_ITEM_DESCRIPTION",
+        "codeListVersionField": null,
+        "valueField": "CHIC FILLETS 4PC RIVERSMEAD PKG"
+       }
+      ]
+     },
+     "allowanceChargeField": null,
+     "shipmentTransportationInformationField": null,
+     "promotionalDealField": {
+      "creationDateTimeField": "0001-01-01T00:00:00",
+      "creationDateTimeFieldSpecified": false,
+      "revisionNumberField": null,
+      "lineItemNumberField": null,
+      "entityIdentificationField": "0000000000",
+      "contentOwnerField": null
+     },
+     "purchaseConditionsField": null,
+     "materialSpecificationField": null,
+     "leviedDutyFeeTaxField": null,
+     "orderLineItemDetailField": [
+      {
+       "requestedQuantityField": {
+        "measurementUnitCodeField": null,
+        "codeListVersionField": null,
+        "valueField": 19.0
+       },
+       "orderLogisticalInformationField": {
+        "shipFromField": null,
+        "shipToField": {
+         "glnField": "6001001003308",
+         "additionalPartyIdentificationField": [
+          {
+           "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_BRANCH_NUMBER",
+           "codeListVersionField": null,
+           "valueField": "335"
+          },
+          {
+           "additionalPartyIdentificationTypeCodeField": "BUYER_ASSIGNED_BRANCH_DESCRIPTION",
+           "codeListVersionField": null,
+           "valueField": "SHOPRITE PHOENIX"
+          }
+         ],
+         "addressField": null,
+         "contactField": null,
+         "dutyFeeTaxRegistrationField": null,
+         "organisationDetailsField": null,
+         "financialInstitutionInformationField": null
+        },
+        "inventoryLocationField": null,
+        "ultimateConsigneeField": null,
+        "orderLogisticalDateInformationField": {
+         "requestedDeliveryDateRangeField": null,
+         "requestedShipDateRangeField": null,
+         "requestedDeliveryDateRangeAtUltimateConsigneeField": null,
+         "requestedDeliveryDateTimeField": {
+          "dateField": "2026-11-07T00:00:00",
+          "timeField": "0001-01-01T00:00:00",
+          "timeFieldSpecified": false
+         },
+         "requestedShipDateTimeField": null,
+         "requestedPickUpDateTimeField": null,
+         "requestedDeliveryDateTimeAtUltimateConsigneeField": null
+        },
+        "shipmentTransportationInformationField": null
+       },
+       "purchaseConditionsField": null,
+       "avpListField": [
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "B",
+         "qualifierCodeListVersionField": "Backhaul Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "C",
+         "qualifierCodeListVersionField": "Efficiency Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "D",
+         "qualifierCodeListVersionField": "Port Direct Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "F",
+         "qualifierCodeListVersionField": "Ex-Factory Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "S1",
+         "qualifierCodeListVersionField": "Bulk Order Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "S2",
+         "qualifierCodeListVersionField": "Warehouse Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "SA",
+         "qualifierCodeListVersionField": "Swell Allowance",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T1",
+         "qualifierCodeListVersionField": "Trade Discount 1",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T2",
+         "qualifierCodeListVersionField": "Trade Discount 2",
+         "valueField": "0.00"
+        },
+        {
+         "attributeNameField": "ORDER_DISCOUNT",
+         "qualifierCodeNameField": "Discount Indicator",
+         "qualifierCodeListField": "T3",
+         "qualifierCodeListVersionField": "Return Centre Allowance",
+         "valueField": "0.00"
+        }
+       ]
+      }
+     ],
+     "avpListField": [
+      {
+       "attributeNameField": "BUYER_ASSIGNED_COSTPER",
+       "qualifierCodeNameField": null,
+       "qualifierCodeListField": null,
+       "qualifierCodeListVersionField": null,
+       "valueField": "6.500"
+      },
+      {
+       "attributeNameField": "BUYER_ASSIGNED_UNITOFMEASURE",
+       "qualifierCodeNameField": null,
+       "qualifierCodeListField": null,
+       "qualifierCodeListVersionField": null,
+       "valueField": "KG"
+      }
+     ]
+    }
+   ],
+   "avpListField": null,
+   "creationDateTimeField": "2026-11-03T00:00:00",
+   "documentStatusCodeField": 2,
+   "documentActionCodeField": 0,
+   "documentActionCodeFieldSpecified": true,
+   "documentStructureVersionField": null,
+   "lastUpdateDateTimeField": "0001-01-01T00:00:00",
+   "lastUpdateDateTimeFieldSpecified": false,
+   "revisionNumberField": null,
+   "extensionField": null,
+   "documentEffectiveDateField": null
+  }
+ ]
+}

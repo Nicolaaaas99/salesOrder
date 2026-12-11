@@ -223,6 +223,8 @@ RIGHTS: Tuple[Tuple[str, str, str], ...] = (
     ("orders.assistant", "Orders", "Order Assistant"),
     ("orders.entry", "Orders", "Sales Order Entry: create and edit orders"),
     ("orders.import", "Orders", "Order Import: import PO PDFs"),
+    # Not in any role's defaults (2026-12-10): an admin gives it per user.
+    ("orders.edi", "Orders", "EDI Orders: open, check and create EDI orders"),
     ("warehouse.switch", "Orders", "Switch own warehouse between 01.HOF_MAK and 01.HOF_POL"),
     ("pricereview.own", "Pricing", "Price review: own imported orders"),
     ("pricereview.approve", "Pricing", "Price review: approve all imports"),
@@ -230,6 +232,9 @@ RIGHTS: Tuple[Tuple[str, str, str], ...] = (
     ("pricing.approve", "Pricing", "Price batches: approve & schedule"),
     ("deals.draft", "Pricing", "Volume discount contracts: draft deal loads"),
     ("deals.approve", "Pricing", "Volume discount contracts: approve deals, edit contracts"),
+    # 2026-12-10: take a Proposal Document off approved prices / deals or off
+    # existing deal lines / list prices (with a reason; kept on record).
+    ("proposals.unlink", "Pricing", "Proposal Documents: unlink from approved prices and deals"),
     ("analytics.deliveries", "Analytics", "Deliveries"),
     ("analytics.intake", "Analytics", "Order Intake"),
     ("analytics.csh", "Analytics", "Customer Sales History: view"),
@@ -240,7 +245,8 @@ RIGHTS: Tuple[Tuple[str, str, str], ...] = (
 RIGHT_KEYS = frozenset(k for k, _, _ in RIGHTS)
 
 # Built-in role defaults (until an admin changes them). Same as before
-# rights existed, except pricing: no supervisor prices unless switched on.
+# rights existed, except pricing: no supervisor prices unless switched on,
+# and EDI Orders (orders.edi): nobody but admins unless given by hand.
 DEFAULTS: Dict[str, frozenset] = {
     "AGENT": frozenset({
         "orders.assistant", "orders.entry", "orders.import", "pricereview.own",
@@ -248,7 +254,7 @@ DEFAULTS: Dict[str, frozenset] = {
     }),
     "SUPERVISOR": frozenset({
         "orders.assistant", "orders.entry", "orders.import", "warehouse.switch",
-        "pricereview.own", "pricereview.approve",
+        "pricereview.own", "pricereview.approve", "proposals.unlink",
         "analytics.deliveries", "analytics.intake", "analytics.csh", "analytics.csh.edit",
         "analytics.targets", "users.view",
     }),
@@ -306,7 +312,20 @@ def clear_rights_cache() -> None:
         _rights_cache.clear()
 
 
+def switched_off(rights: frozenset) -> frozenset:
+    """Features switched off on this server (2026-12-11): the Shoprite EDI
+    download stays hidden from everyone — admins too — unless
+    SHOPRITE_EDI_ENABLED=1 in the server's .env."""
+    if not config.SHOPRITE_EDI_ENABLED and "orders.edi" in rights:
+        return rights - {"orders.edi"}
+    return rights
+
+
 def load_rights(db: Session, username: str, role: Optional[str]) -> frozenset:
+    return switched_off(_load_rights(db, username, role))
+
+
+def _load_rights(db: Session, username: str, role: Optional[str]) -> frozenset:
     r = (role or "").upper()
     if r == "ADMIN":
         return RIGHT_KEYS

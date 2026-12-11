@@ -28,7 +28,7 @@ from services.order_import.validate import (
     _tax_rates,
     load_customer,
 )
-from services import alert_counts
+from services import alert_counts, proposals
 from services.pricing import inclusive_unit_price, resolve_customer_prices
 
 logger = logging.getLogger(__name__)
@@ -334,7 +334,7 @@ def _price_today(db: Session, account: str, whse: str, codes: List[str],
     return out
 
 
-_CHARGED = {"PO": "PO", "EVOLUTION": "OURS", "OVERRIDE": "SET"}
+_CHARGED = {"PO": "PO", "EVOLUTION": "OURS", "OVERRIDE": "SET", "REMOVED": "REMOVED"}
 ARCHIVE_STATUSES = ("TOLERANCE", "FIXED")
 
 
@@ -781,6 +781,9 @@ def fix_po_lines(
             }
 
     batch_ids, load_ids = [], []
+    # No customer Prop Doc for these: the customer's PO is the proof (2026-12-10).
+    pos = sorted({f"{l.customer_account} PO {l.po_number}" for l in lines if l.po_number})
+    reason = ("Fix Our Price from the customer's PO: " + ", ".join(pos))[:200] if pos else "Fix Our Price from the customer's PO"
     if list_changes:
         rows_ = list(list_changes.values())
         for chunk in pa.chunk_by_lists(rows_):
@@ -796,6 +799,7 @@ def fix_po_lines(
             except HTTPException:
                 pl.delete_draft(db, bid)
                 raise
+            proposals.set_no_proposal_reason(db, "PRICE", bid, reason)
             batch_ids.append(bid)
     for (ttype, tid), items in deal_groups.items():
         eff = min(f for _, f, _ in items.values())
@@ -807,6 +811,7 @@ def fix_po_lines(
                       [{"stock_id": sid, "action": "SET", "eff": f, "exp": e,
                         "entered_as": "U", "incl_excl": "I", "entered_price": p}
                        for sid, (p, f, e) in items.items()])
+        proposals.set_no_proposal_reason(db, "DEAL", lid, reason)
         load_ids.append(lid)
     return {"batch_ids": batch_ids, "load_ids": load_ids, "skipped": skipped}
 

@@ -31,7 +31,9 @@ import { extractErrorMsg, fmtNumber } from "../utils/format";
 import { fmtPrice, floor5 } from "../utils/price";
 import { IncExToggle, vatLabel, type VatMode } from "./IncExToggle";
 import { VatHover, bothVat } from "./VatHover";
-import { today } from "../utils/date";
+import { GroupFilter } from "./GroupFilter";
+import { BatchPropDocs } from "./proposals/PropDocParts";
+import { defaultEvoDate, today } from "../utils/date";
 import {
   ROUND_STEP_LABELS,
   adjustPrice,
@@ -84,6 +86,9 @@ export function PriceBatchEditor({
   const [items, setItems] = useState<CatalogItem[]>([]);
   const [description, setDescription] = useState("");
   const [effective, setEffective] = useState("");
+  // "Update Evolution on" (2026-12-10): follows From unless set by hand.
+  const [evo, setEvo] = useState("");
+  const [evoOwn, setEvoOwn] = useState(false);
   const [listIds, setListIds] = useState<number[]>([]);
   const [listNames, setListNames] = useState<Record<number, string>>({});
   const [adjustNote, setAdjustNote] = useState("");
@@ -148,6 +153,9 @@ export function PriceBatchEditor({
     setItems(d.items);
     setDescription(d.description);
     setEffective(d.effective_date);
+    setEvo(d.evo_date);
+    // Their own date when it isn't the default: then it no longer follows From.
+    setEvoOwn(d.evo_date !== defaultEvoDate(d.effective_date));
     setListIds(d.price_lists.map((l) => l.id));
     setListNames(Object.fromEntries(d.price_lists.map((l) => [l.id, l.name])));
     setAdjustNote(d.adjust_note);
@@ -537,6 +545,7 @@ export function PriceBatchEditor({
     return {
       description: description.trim() || null,
       effective_date: effective,
+      evo_date: evo || null,
       price_list_ids: listIds,
       adjust_note: adjustNote.trim() || null,
       changes,
@@ -909,19 +918,61 @@ export function PriceBatchEditor({
       />
       {error && <div className="w-fit max-w-full self-start rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800">{error}</div>}
 
+      {/* The customer's proposal behind this batch (2026-12-10): needed before
+          it can be sent for approval or approved. */}
+      <div className="self-start">
+        <BatchPropDocs
+          kind="PRICE"
+          batchId={batchId}
+          editable={!!editable}
+          noProposalReason={batch.no_proposal_reason}
+          newDefaults={{
+            title: description || undefined,
+            date_from: effective || undefined,
+            target_code: listIds.map((l) => listNames[l]).filter(Boolean).join(", ") || undefined,
+          }}
+        />
+      </div>
+
       <div className="flex flex-wrap items-center gap-2 text-xs">
         {/* The batch: effective date and description */}
         <span className="text-gray-500">From</span>
         {editable ? (
-          <DateInput
-            value={effective}
-            onChange={(v) => {
-              setEffective(v);
-              setDirty(true);
-            }}
-          />
+          <span style={{ width: 140 }}>
+            <DateInput
+              value={effective}
+              onChange={(v) => {
+                setEffective(v);
+                if (!evoOwn && v) setEvo(defaultEvoDate(v));
+                setDirty(true);
+              }}
+            />
+          </span>
         ) : (
           <span className="font-semibold">{fmtDate(batch.effective_date)}</span>
+        )}
+        <span
+          className="text-gray-500"
+          title="The day the new prices are written to Evolution, so orders keyed in Evolution for the effective date are already right. Normally the last working day before it (Friday for Monday)."
+        >
+          Update Evolution on
+        </span>
+        {editable ? (
+          <span style={{ width: 140 }}>
+            <DateInput
+              value={evo}
+              onChange={(v) => {
+                setEvo(v);
+                setEvoOwn(true);
+                setDirty(true);
+              }}
+            />
+          </span>
+        ) : (
+          <span className="font-semibold">{fmtDate(batch.evo_date)}</span>
+        )}
+        {editable && evo && effective && evo > effective && (
+          <span className="text-red-700">Can't be after the From date.</span>
         )}
         {editable ? (
           <input
@@ -962,39 +1013,7 @@ export function PriceBatchEditor({
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
-        <MenuPopover
-          ariaLabel="Item groups"
-          triggerClass={`inline-flex items-center gap-1 rounded border px-2 py-1 ${
-            groups.size ? "border-blue-400 bg-blue-50 text-blue-800" : "border-gray-300 bg-white text-gray-700 hover:bg-gray-50"
-          }`}
-          trigger={
-            <>
-              {groups.size === 0 ? "All groups" : groups.size === 1 ? [...groups][0] : `${groups.size} groups`}
-              <ChevronDown className="w-3 h-3" />
-            </>
-          }
-          width={180}
-        >
-          <button className="mb-1 text-blue-700 hover:underline" onClick={() => setGroups(new Set())}>
-            All groups
-          </button>
-          {itemGroups.map((g) => (
-            <label key={g} className="flex items-center gap-1.5 py-0.5 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={groups.has(g)}
-                onChange={() =>
-                  setGroups((prev) => {
-                    const n = new Set(prev);
-                    n.has(g) ? n.delete(g) : n.add(g);
-                    return n;
-                  })
-                }
-              />
-              {g}
-            </label>
-          ))}
-        </MenuPopover>
+        <GroupFilter groups={itemGroups} value={groups} onChange={setGroups} />
         <label className="inline-flex items-center gap-1 cursor-pointer" title="Only lines that have a new price">
           <input type="checkbox" checked={changedOnly} onChange={(e) => setChangedOnly(e.target.checked)} />
           New prices only
@@ -1330,7 +1349,7 @@ export function PriceBatchEditor({
                       </td>
                       <td className="px-2 py-1 text-right whitespace-nowrap overflow-hidden">
                         {c.curUnit != null ? (
-                          <VatHover label="Current (as in Evolution)" incl={c.cur?.incl} excl={c.cur?.excl} packSize={it.pack_size}>
+                          <VatHover label="Current" incl={c.cur?.incl} excl={c.cur?.excl} packSize={it.pack_size}>
                             {fmtPrice(inMode(c.mode, c.curUnit, it.pack_size))}
                           </VatHover>
                         ) : "—"}

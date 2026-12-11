@@ -30,7 +30,7 @@ export type AlertLineLike = {
   compare: number | null;
   line_difference: number | null;
   batch_id?: number | null;
-  source?: "batch" | "cancelled" | "deal";
+  source?: "batch" | "cancelled" | "deal" | "early";
   line_id?: number;
   status?: string | null;
   credit_note_no?: string | null;
@@ -192,7 +192,12 @@ export function AlertLinesTable<L extends AlertLineLike>({
                     batch #{l.batch_id} cancelled
                   </span>
                 )}
-                {l.source !== "cancelled" && l.batch_id != null && <span>batch #{l.batch_id}</span>}
+                {l.source === "early" && (
+                  <span title="Evolution already had this batch's new price (updated before its effective date); this delivery is before it starts, so the old price is right">
+                    batch #{l.batch_id} not started yet
+                  </span>
+                )}
+                {l.source !== "cancelled" && l.source !== "early" && l.batch_id != null && <span>batch #{l.batch_id}</span>}
                 {l.source === "deal" && (() => {
                   const k = dealKindOf(l.price_list);
                   return k ? (

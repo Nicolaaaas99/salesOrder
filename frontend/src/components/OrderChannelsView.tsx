@@ -19,11 +19,17 @@ import { extractErrorMsg } from "../utils/format";
  *  aren't imported. Loads on open, date change and Refresh only (no timers —
  *  PERFORMANCE.md). Dates are the date the order was CREATED. */
 
-const CHANNELS: OrderChannel[] = ["IMPORTED", "TYPED_IN_APP", "ORDER_ASSISTANT", "EDI", "EVOLUTION", "OTHER_APP"];
+const CHANNELS: OrderChannel[] = [
+  "IMPORTED", "SHOPRITE_EDI", "TYPED_IN_APP", "ORDER_ASSISTANT", "EDI", "EVOLUTION", "OTHER_APP",
+];
 // Shown only when the range has orders in them.
-const OPTIONAL_CHANNELS: OrderChannel[] = ["EDI", "OTHER_APP"];
+const OPTIONAL_CHANNELS: OrderChannel[] = ["SHOPRITE_EDI", "EDI", "OTHER_APP"];
+// Orders that came in through the app's importers: PO PDFs and our own
+// Shoprite EDI download (both count towards "Imported %").
+const IMPORT_CHANNELS = new Set<OrderChannel>(["IMPORTED", "SHOPRITE_EDI"]);
 const CHANNEL_LABEL: Record<OrderChannel, string> = {
   IMPORTED: "Imported",
+  SHOPRITE_EDI: "Shoprite EDI (App)",
   TYPED_IN_APP: "Typed In App",
   ORDER_ASSISTANT: "Order Assistant",
   EDI: "EDI / Integration",
@@ -32,6 +38,8 @@ const CHANNEL_LABEL: Record<OrderChannel, string> = {
 };
 const CHANNEL_HELP: Record<OrderChannel, string> = {
   IMPORTED: "Imported from the retailer's PO PDF (Order Import)",
+  SHOPRITE_EDI:
+    "Downloaded from Shoprite's EDI by this app and created through Order Import (not the current EDI provider)",
   TYPED_IN_APP: "Typed by hand into Sales Order Entry",
   ORDER_ASSISTANT: "Placed from the Order Assistant",
   EDI: "Created in Evolution by an automatic process with no person's agent on it (e.g. the current EDI)",
@@ -153,7 +161,7 @@ export function OrderChannelsView({ onBack, onOpenOrder, tabs }: Props) {
       if (!wm.has(r.corp_group)) wm.set(r.corp_group, { imported: 0, total: 0 });
       const t = wm.get(r.corp_group)!;
       t.total += r[measure];
-      if (r.channel === "IMPORTED") t.imported += r[measure];
+      if (IMPORT_CHANNELS.has(r.channel)) t.imported += r[measure];
     }
     return Array.from(m.entries()).sort(([a], [b]) => a.localeCompare(b));
   }, [data, measure, importable]);
@@ -181,7 +189,7 @@ export function OrderChannelsView({ onBack, onOpenOrder, tabs }: Props) {
       // gap: the import hints only look at the other orders.
       const total = CHANNELS.reduce((s, c) => s + (c === "EDI" ? 0 : ordersOf(g, c)), 0);
       if (total === 0) continue;
-      const imported = ordersOf(g, "IMPORTED");
+      const imported = ordersOf(g, "IMPORTED") + ordersOf(g, "SHOPRITE_EDI");
       if (imported === 0 && total >= 5) {
         out.push({
           text: `${g}: ${int.format(total)} orders (not counting EDI) and none imported. Check whether its stores email PDF POs, and whether the importer reads them.`,
@@ -205,7 +213,7 @@ export function OrderChannelsView({ onBack, onOpenOrder, tabs }: Props) {
       for (const s of data.stores.filter((x) => x.corp_group === g && x.channel !== "EDI")) {
         const t = ordersByStore.get(s.account) ?? { imported: 0, total: 0 };
         t.total += s.orders;
-        if (s.channel === "IMPORTED") t.imported += s.orders;
+        if (IMPORT_CHANNELS.has(s.channel)) t.imported += s.orders;
         ordersByStore.set(s.account, t);
       }
       const vals = Array.from(ordersByStore.values());
@@ -383,8 +391,8 @@ export function OrderChannelsView({ onBack, onOpenOrder, tabs }: Props) {
                           })}
                           <td className="text-right py-1.5 px-2 tabular-nums font-semibold">{fmt(total, measure)}</td>
                           <td className="text-right py-1.5 px-2 tabular-nums font-semibold">
-                            {isImportable(g) || cell(g, "IMPORTED") > 0
-                              ? pct(cell(g, "IMPORTED"), total)
+                            {isImportable(g) || cell(g, "IMPORTED") + cell(g, "SHOPRITE_EDI") > 0
+                              ? pct(cell(g, "IMPORTED") + cell(g, "SHOPRITE_EDI"), total)
                               : <span className="text-gray-400">n/a</span>}
                           </td>
                           <td className="text-right py-1.5 pl-2 tabular-nums">
@@ -519,7 +527,7 @@ export function OrderChannelsView({ onBack, onOpenOrder, tabs }: Props) {
                         {storeRows
                           .filter((s) => s.group === activeStoreGroup)
                           .map((s) => {
-                            const imported = s.by.get("IMPORTED") ?? 0;
+                            const imported = (s.by.get("IMPORTED") ?? 0) + (s.by.get("SHOPRITE_EDI") ?? 0);
                             // Highlight only stores with orders that COULD have been
                             // imported (an EDI-only store isn't an import gap).
                             const neverImported = imported === 0 && s.total - (s.by.get("EDI") ?? 0) > 0;

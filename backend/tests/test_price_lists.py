@@ -3,14 +3,48 @@
 DB-free. The SQL side (apply procedure, scheduled-price lookup) was checked
 against the dev database when it was built (2026-11-15).
 """
+from datetime import date
+
 import pytest
+from fastapi import HTTPException
 
 from services.price_lists import (
     adjust_price,
+    default_evo_date,
     excl_from_incl,
     pct_change,
+    resolve_evo_date,
     unit_incl_from_entry,
 )
+
+
+# -- "Update Evolution on" (2026-12-10) ------------------------------------------
+
+@pytest.mark.parametrize("eff, expected", [
+    (date(2026, 12, 11), date(2026, 12, 10)),   # Fri 11 -> Thu 10
+    (date(2026, 12, 12), date(2026, 12, 11)),   # Sat 12 -> Fri 11
+    (date(2026, 12, 13), date(2026, 12, 11)),   # Sun 13 -> Fri 11
+    (date(2026, 12, 14), date(2026, 12, 11)),   # Mon 14 -> Fri 11 (Friday's orders for Monday)
+    (date(2026, 12, 15), date(2026, 12, 14)),   # Tue 15 -> Mon 14
+])
+def test_evo_date_is_the_last_working_day_before(eff, expected):
+    assert default_evo_date(eff, today=date(2026, 12, 9)) == expected
+
+
+def test_evo_date_never_before_today():
+    # Effective tomorrow (Fri) seen on Thu: Thu. Effective today: today.
+    assert default_evo_date(date(2026, 12, 11), today=date(2026, 12, 10)) == date(2026, 12, 10)
+    assert default_evo_date(date(2026, 12, 10), today=date(2026, 12, 10)) == date(2026, 12, 10)
+    # Monday 14's prices set up on Saturday 12: Friday has passed -> as soon as approved.
+    assert default_evo_date(date(2026, 12, 14), today=date(2026, 12, 12)) == date(2026, 12, 12)
+
+
+def test_evo_date_given_is_kept_but_not_after_the_effective_date():
+    t = date(2026, 12, 10)
+    assert resolve_evo_date(date(2026, 12, 12), date(2026, 12, 15), t) == date(2026, 12, 12)
+    assert resolve_evo_date(date(2026, 12, 1), date(2026, 12, 15), t) == t      # past -> today
+    with pytest.raises(HTTPException):
+        resolve_evo_date(date(2026, 12, 16), date(2026, 12, 15), t)
 
 
 # -- pack / unit -> unit price incl (the Excel template's formula) ------------

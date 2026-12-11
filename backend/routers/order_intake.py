@@ -310,13 +310,17 @@ CHANNELS_NS = "order_channels"
 CHANNELS_TTL_SECONDS = 60
 
 # Corporate groups that have a PO importer (services/order_import/parsers.py
-# PARSERS). Add a group here when its parser goes live.
-IMPORTABLE_GROUPS = ("Boxer", "Pick n Pay", "OK", "Spar")
+# PARSERS, plus Checkers through our own Shoprite EDI download,
+# services/shoprite_edi). Add a group here when its importer goes live.
+IMPORTABLE_GROUPS = ("Boxer", "Pick n Pay", "OK", "Spar", "Checkers")
 
 # App audit cSourceApp -> channel. No audit row -> EVOLUTION (a person's
-# agent on the order) or EDI (no agent): see channel_of.
+# agent on the order) or EDI (no agent): see channel_of. SHOPRITE_EDI is our
+# own Shoprite download (Order Import from the EDI inbox), kept apart from
+# the PDF imports and from the current provider's EDI.
 _CHANNEL_BY_SOURCE = {
     "ORDER_IMPORT": "IMPORTED",
+    "SHOPRITE_EDI": "SHOPRITE_EDI",
     "SALES_ORDER_ENTRY": "TYPED_IN_APP",
     "ORDER_ASSISTANT": "ORDER_ASSISTANT",
 }
