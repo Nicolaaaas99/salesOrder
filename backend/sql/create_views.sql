@@ -695,13 +695,6 @@ IF COL_LENGTH('[SOAssistant].dbo._tb_SODealBatch', 'cKind') IS NULL
     ALTER TABLE [SOAssistant].dbo._tb_SODealBatch ADD cKind VARCHAR(8) NULL
         CONSTRAINT CK__tb_SODealBatch_Kind CHECK (cKind IN ('EDIT', 'PRICE', 'DATES', 'END', 'REMOVE'));
 GO
--- 2026-12-07: the Evolution deal line a change is for (_etblVDLnAR.IDVDLn),
--- set when a contract's ticked deal is edited / stopped / deleted: only THAT
--- line is touched. NULL = the item's deals as a whole (new deals, "End their
--- deals").
-IF COL_LENGTH('[SOAssistant].dbo._tb_SODealChange', 'iVDLnID') IS NULL
-    ALTER TABLE [SOAssistant].dbo._tb_SODealChange ADD iVDLnID INT NULL;
-GO
 -- A database that got the first version of the check (no EDIT): widen it.
 IF EXISTS (SELECT 1 FROM [SOAssistant].sys.check_constraints
            WHERE name = 'CK__tb_SODealBatch_Kind' AND definition NOT LIKE '%EDIT%')
@@ -792,6 +785,15 @@ BEGIN
             REFERENCES [SOAssistant].dbo._tb_SODealBatch (idBatch) ON DELETE CASCADE
     );
 END;
+GO
+
+-- 2026-12-07: the Evolution deal line a change is for (_etblVDLnAR.IDVDLn),
+-- set when a contract's ticked deal is edited / stopped / deleted: only THAT
+-- line is touched. NULL = the item's deals as a whole (new deals, "End their
+-- deals"). (2026-12-11: moved here, AFTER _tb_SODealChange is created: it
+-- sat above it, so a fresh database never got the column.)
+IF COL_LENGTH('[SOAssistant].dbo._tb_SODealChange', 'iVDLnID') IS NULL
+    ALTER TABLE [SOAssistant].dbo._tb_SODealChange ADD iVDLnID INT NULL;
 GO
 
 -- 2026-12-08: several lines per item in one load. A load that changes a
