@@ -16,20 +16,20 @@ export function GroupFilter({
   const all = [...new Set(groups.filter(Boolean))].sort();
   return (
     <MenuPopover
-      ariaLabel="Item groups"
+      ariaLabel="Categories"
       triggerClass={`inline-flex shrink-0 items-center gap-1 rounded border px-2 py-1 text-xs ${
         value.size ? "border-blue-400 bg-blue-50 text-blue-800" : "border-gray-300 bg-white text-gray-700 hover:bg-gray-50"
       }`}
       trigger={
         <>
-          {value.size === 0 ? "All groups" : value.size === 1 ? [...value][0] : `${value.size} groups`}
+          {value.size === 0 ? "All categories" : value.size === 1 ? [...value][0] : `${value.size} categories`}
           <ChevronDown className="w-3 h-3" />
         </>
       }
       width={180}
     >
       <button className="mb-1 text-blue-700 hover:underline" onClick={() => onChange(new Set())}>
-        All groups
+        All categories
       </button>
       {all.map((g) => (
         <label key={g} className="flex items-center gap-1.5 py-0.5 cursor-pointer">

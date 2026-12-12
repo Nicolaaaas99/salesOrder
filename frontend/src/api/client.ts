@@ -741,9 +741,10 @@ export const api = {
   // ---------- Order Intake dashboard ----------
   /** Hourly buckets for orders created in [from, to] (max 31 days). Called
    *  on screen open / Refresh / date change only — never on a timer. */
-  getOrderIntake: (from: string, to: string) =>
+  /** `categories`: only order lines in these categories (none = every line). */
+  getOrderIntake: (from: string, to: string, categories: string[] = []) =>
     http
-      .get<OrderIntakeSummary>("/analytics/order-intake", { params: { from, to } })
+      .get<OrderIntakeSummary>("/analytics/order-intake", { params: { from, to, category: categories } })
       .then((r) => r.data),
 
   listOrderIntakeOrders: (from: string, to: string, filter: OrderIntakeDrillFilter) =>
@@ -754,10 +755,12 @@ export const api = {
           to,
           hour: filter.hour ?? undefined,
           source: filter.source || undefined,
-          user: filter.user || undefined,
-          corp_group: filter.corp_group || undefined,
-          dist_centre: filter.dist_centre || undefined,
-          route: filter.route || undefined,
+          // A clicked agent cell wins over the ticked agents.
+          user: filter.user ? [filter.user] : filter.users ?? [],
+          corp_group: filter.corp_groups ?? [],
+          dist_centre: filter.dist_centres ?? [],
+          route: filter.routes ?? [],
+          category: filter.categories ?? [],
         },
       })
       .then((r) => r.data),

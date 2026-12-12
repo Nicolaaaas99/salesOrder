@@ -162,7 +162,7 @@ GROUP BY NUM.OrderDate, NUM.InvDate,  ISNULL(AA.cUsername,'Evolution')
 ,CL.Name,OrderNum
 ,iDocVersion;
 
-SELECT * INTO #fn FROM dbo._fn_SOOrderIntake(@d, @d);
+SELECT * INTO #fn FROM dbo._fn_SOOrderIntake(@d, @d, NULL);
 
 -- 5a. Totals
 SELECT 'original' AS side, SUM(OrdersPlaced) AS orders, SUM(OrderedQty) AS qty,
@@ -218,8 +218,10 @@ ORDER BY reason, OrderNum;
 -- 5c. Timing for one day / 31 days (target: < 2 s each; it runs on screen
 -- open or the Refresh button only).
 SET STATISTICS TIME, IO ON;
-SELECT COUNT(*), SUM(OrderedLitres) FROM dbo._fn_SOOrderIntake(@d, @d);
-SELECT COUNT(*), SUM(OrderedLitres) FROM dbo._fn_SOOrderIntake(DATEADD(day, -30, @d), @d);
+SELECT COUNT(*), SUM(OrderedLitres) FROM dbo._fn_SOOrderIntake(@d, @d, NULL);
+SELECT COUNT(*), SUM(OrderedLitres) FROM dbo._fn_SOOrderIntake(DATEADD(day, -30, @d), @d, NULL);
+-- One category (the filter adds a lookup per line): should stay close to the above.
+SELECT COUNT(*), SUM(OrderedLitres) FROM dbo._fn_SOOrderIntake(DATEADD(day, -30, @d), @d, N'|Milk|');
 SET STATISTICS TIME, IO OFF;
 GO
 

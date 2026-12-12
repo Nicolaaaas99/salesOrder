@@ -405,15 +405,13 @@ function InvoicedTab({
 }) {
   const [filter, setFilter] = useState<DiffFilter>("all");
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const [selected, setSelected] = useState<Set<number>>(new Set());
   const [closing, setClosing] = useState<{ order: AlertOrder<Line>; status: "CREDITED" | "CLOSED" } | null>(null);
   const orders = useMemo(() => groupAlertLines(byDiff(lines ?? [], filter)), [lines, filter]);
 
-  // Lines the action applies to: the ticked ones of that invoice, or all its open lines.
+  // The action applies to the whole invoice: one credit note covers all its
+  // lines (2026-12-12, no ticking lines).
   function targetLines(o: AlertOrder<Line>): Line[] {
-    const openLines = o.lines.filter((l) => !l.status);
-    const ticked = openLines.filter((l) => selected.has(l.line_id));
-    return ticked.length > 0 ? ticked : openLines;
+    return o.lines.filter((l) => !l.status);
   }
 
   async function reopen(o: AlertOrder<Line>) {
@@ -444,7 +442,7 @@ function InvoicedTab({
           <input type="checkbox" checked={showClosed} onChange={(e) => setShowClosed(e.target.checked)} />
           Show credited / closed
         </label>
-        <span>Overcharged needs a credit note. Tick lines to act on some of an invoice only.</span>
+        <span>Overcharged needs a credit note (one per invoice).</span>
       </div>
       <div className="border border-gray-200 rounded overflow-auto">
         {orders.length === 0 ? (
@@ -463,9 +461,6 @@ function InvoicedTab({
                 lines={o.lines}
                 compareLabel="Expected (Incl)"
                 alert
-                selectable={(l) => !l.status}
-                selected={selected}
-                onToggle={(id) => setSelected((p) => toggle(p, id))}
               />
             )}
             renderActions={(o) => {
@@ -482,6 +477,7 @@ function InvoicedTab({
                   {over && (
                     <button
                       className="btn btn-secondary py-0.5 text-xs"
+                      title="The whole invoice: one credit note for all its lines"
                       onClick={() => setClosing({ order: o, status: "CREDITED" })}
                     >
                       Mark credited
@@ -489,6 +485,7 @@ function InvoicedTab({
                   )}
                   <button
                     className="btn btn-secondary py-0.5 text-xs ml-1"
+                    title="The whole invoice"
                     onClick={() => setClosing({ order: o, status: "CLOSED" })}
                   >
                     Close
@@ -507,7 +504,6 @@ function InvoicedTab({
           onClose={() => setClosing(null)}
           onDone={(msg) => {
             setClosing(null);
-            setSelected(new Set());
             onChanged(msg);
           }}
           onError={onError}
@@ -718,7 +714,7 @@ function WarehouseTab({
                 <th className="px-3 py-1.5">Price List</th>
                 <th className="px-3 py-1.5">Code</th>
                 <th className="px-3 py-1.5">Description</th>
-                <th className="px-3 py-1.5">Group</th>
+                <th className="px-3 py-1.5">Category</th>
                 <th className="px-3 py-1.5 text-right">Pack</th>
                 <th className="px-3 py-1.5 text-right">01.HOF_MAK (Incl)</th>
                 <th className="px-3 py-1.5 text-right">01.HOF_POL (Incl)</th>

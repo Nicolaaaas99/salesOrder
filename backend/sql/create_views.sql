@@ -23,7 +23,7 @@
                _vw_SODraftOrderLines
    Functions — _fn_SOCustomerPriceAsOf(@asOf date) — resolves deal/list price
                for a given session date; replaces the old _vw_SOCustomerPrice.
-               _fn_SOOrderIntake(@from date, @to date) — one row per order
+               _fn_SOOrderIntake(@from date, @to date, @cats) — one row per order
                created in the range (Order Intake dashboard).
    Tables    — _tb_SOOrderAssistantAudit, _tb_SOCustomerContactLog,
                _tb_SOCustomerAssignmentAudit, _tb_SOTargets, _tb_SOAppUsers,
@@ -2783,7 +2783,11 @@ END;
 GO
 
 -- =============================================================================
--- _fn_SOOrderIntake(@from date, @to date)  — Order Intake dashboard source.
+-- _fn_SOOrderIntake(@from date, @to date, @cats)  — Order Intake dashboard source.
+--
+-- @cats (2026-12-12): NULL = every line; '|Milk|Juice|' = only lines whose
+-- item group (category) is listed, so an order counts when it has a line
+-- in one of them and its figures are those lines only.
 --
 -- One row per sales order CREATED (InvNum_dCreatedDate) in [@from, @to],
 -- with ordered + invoiced qty / litres / excl amount and who placed it.
@@ -2861,7 +2865,7 @@ GO
 DROP FUNCTION IF EXISTS dbo._fn_SOOrderIntake;
 GO
 
-CREATE FUNCTION dbo._fn_SOOrderIntake (@from date, @to date)
+CREATE FUNCTION dbo._fn_SOOrderIntake (@from date, @to date, @cats NVARCHAR(400))
 RETURNS @out TABLE (
     AutoIndex         INT            NOT NULL PRIMARY KEY,
     OrderNum          VARCHAR(50)    NULL,
@@ -2987,6 +2991,15 @@ BEGIN
     JOIN [BA_00_LPD_CON].dbo._btblInvoiceLines LIN ON LIN.iInvoiceID = O.AutoIndex
     JOIN [BA_00_LPD_CON].dbo.StkItem STK           ON STK.StockLink  = LIN.iStockCodeID
     JOIN @dcs D                                     ON D.WhseLink     = LIN.iWarehouseID
+    -- Category filter (2026-12-12): @cats = '|Milk|Juice|' keeps only lines
+    -- whose item group is listed; NULL = every line. EXISTS (not a join) so
+    -- an item with more than one item-level detail row can't double a line.
+    WHERE @cats IS NULL OR EXISTS (
+        SELECT 1
+        FROM [BA_00_LPD_CON].dbo._etblStockDetails DET
+        JOIN [BA_00_LPD_CON].dbo.GrpTbl GRP ON GRP.idGrpTbl = DET.GroupID
+        WHERE DET.StockID = LIN.iStockCodeID AND DET.WhseID < 1
+          AND @cats LIKE N'%|' + (GRP.StGroup COLLATE DATABASE_DEFAULT) + N'|%')
     GROUP BY O.AutoIndex, D.DistCentre;
 
     -- 3. Who / where, plus the totals.
@@ -3236,6 +3249,13 @@ EXEC sp_executesql @sql;
 SET @sql = N'GRANT INSERT, UPDATE, DELETE ON OBJECT :: dbo._tb_SORoleRight TO ' + QUOTENAME(@login) + N';';
 EXEC sp_executesql @sql;
 SET @sql = N'GRANT INSERT, UPDATE, DELETE ON OBJECT :: dbo._tb_SOAppUserRight TO ' + QUOTENAME(@login) + N';';
+EXEC sp_executesql @sql;
+-- Proposal Documents: register, PDFs (soft-removed) and links (drafts deleted).
+SET @sql = N'GRANT INSERT, UPDATE, DELETE ON OBJECT :: dbo._tb_SOProposal TO ' + QUOTENAME(@login) + N';';
+EXEC sp_executesql @sql;
+SET @sql = N'GRANT INSERT, UPDATE, DELETE ON OBJECT :: dbo._tb_SOProposalFile TO ' + QUOTENAME(@login) + N';';
+EXEC sp_executesql @sql;
+SET @sql = N'GRANT INSERT, UPDATE, DELETE ON OBJECT :: dbo._tb_SOProposalLink TO ' + QUOTENAME(@login) + N';';
 EXEC sp_executesql @sql;
 
 PRINT 'Granted SELECT + INSERT on [SOAssistant] to login ' + @login + '.';

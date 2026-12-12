@@ -1,6 +1,5 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Calendar, ChevronDown, ChevronRight, Download, RefreshCw, X, XCircle } from "lucide-react";
-import Select, { type StylesConfig } from "react-select";
 import { api } from "../api/client";
 import type {
   OrderIntakeDrillFilter,
@@ -12,6 +11,8 @@ import type {
 import { DateInput } from "./DateInput";
 import { OrderSummaryModal } from "./OrderSummaryModal";
 import { OrderChannelsView } from "./OrderChannelsView";
+import { TickSelect } from "./TickSelect";
+import { MenuPopover } from "./PriceBatchEditor";
 import { useAuth } from "../context/AuthContext";
 import { today } from "../utils/date";
 import { extractErrorMsg } from "../utils/format";
@@ -137,10 +138,16 @@ function HourlyIntake({ onBack, onOpenOrder, tabs }: Props & { tabs: React.React
   const [metric, setMetric] = useState<MetricKey>("litres");
   const [basis, setBasis] = useState<Basis>("ordered");
   const [sourceFilter, setSourceFilter] = useState<OrderIntakeSource | "ALL">("ALL");
-  const [dcFilter, setDcFilter] = useState("");
-  const [routeFilter, setRouteFilter] = useState("");
-  const [corpFilter, setCorpFilter] = useState("");
-  const [userFilter, setUserFilter] = useState("");
+  // Tick-box filters (2026-12-12): several values each; empty = all.
+  const [dcFilter, setDcFilter] = useState<Set<string>>(new Set());
+  const [routeFilter, setRouteFilter] = useState<Set<string>>(new Set());
+  const [corpFilter, setCorpFilter] = useState<Set<string>>(new Set());
+  const [userFilter, setUserFilter] = useState<Set<string>>(new Set());
+  // Category is applied by the server (it's per order LINE, the other
+  // filters are per order), so changing it reloads the figures.
+  const [catFilter, setCatFilter] = useState<Set<string>>(new Set());
+  const [categories, setCategories] = useState<string[]>([]);
+  const catKey = [...catFilter].sort().join("|");
 
   // Drill page (the orders behind a bar / cell). The report stays mounted
   // underneath, only hidden, so every filter, toggle and the scroll
@@ -161,14 +168,15 @@ function HourlyIntake({ onBack, onOpenOrder, tabs }: Props & { tabs: React.React
     setLoading(true);
     setError(null);
     try {
-      const res = await api.getOrderIntake(fromDate, toDate);
+      const res = await api.getOrderIntake(fromDate, toDate, catKey ? catKey.split("|") : []);
       setRows(res.rows);
+      setCategories(res.categories ?? []);
     } catch (e) {
       setError(extractErrorMsg(e, "Failed to load order intake"));
     } finally {
       setLoading(false);
     }
-  }, [fromDate, toDate]);
+  }, [fromDate, toDate, catKey]);
 
   useEffect(() => {
     load();
@@ -187,9 +195,9 @@ function HourlyIntake({ onBack, onOpenOrder, tabs }: Props & { tabs: React.React
 
   // ---------- filter options + filtered rows ----------
   const dcs = useMemo(() => distinct(rows.map((r) => r.dist_centre)), [rows]);
-  // Routes narrow to the picked DC.
+  // Routes narrow to the ticked DCs.
   const routes = useMemo(
-    () => distinct(rows.filter((r) => !dcFilter || r.dist_centre === dcFilter).map((r) => r.route)),
+    () => distinct(rows.filter((r) => dcFilter.size === 0 || dcFilter.has(r.dist_centre)).map((r) => r.route)),
     [rows, dcFilter],
   );
   const corpGroups = useMemo(() => distinct(rows.map((r) => r.corp_group)), [rows]);
@@ -202,10 +210,10 @@ function HourlyIntake({ onBack, onOpenOrder, tabs }: Props & { tabs: React.React
       rows.filter(
         (r) =>
           (sourceFilter === "ALL" || r.source === sourceFilter) &&
-          (!dcFilter || r.dist_centre === dcFilter) &&
-          (!routeFilter || r.route === routeFilter) &&
-          (!corpFilter || r.corp_group === corpFilter) &&
-          (!userFilter || r.user === userFilter),
+          (dcFilter.size === 0 || dcFilter.has(r.dist_centre)) &&
+          (routeFilter.size === 0 || routeFilter.has(r.route)) &&
+          (corpFilter.size === 0 || corpFilter.has(r.corp_group)) &&
+          (userFilter.size === 0 || userFilter.has(r.user)),
       ),
     [rows, sourceFilter, dcFilter, routeFilter, corpFilter, userFilter],
   );
@@ -263,34 +271,21 @@ function HourlyIntake({ onBack, onOpenOrder, tabs }: Props & { tabs: React.React
             </button>
           )}
           {tabs}
-        </div>
-
-        <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-2">
-        {/* Left column (both rows): stacked dates + Refresh. Right column:
-            toggles on top, the three KPI cards underneath. */}
-        <div className="row-span-2 flex flex-col gap-1.5">
-            <DateBox label="Created From">
-              <DateInput
-                value={fromDate}
-                onChange={(v) => {
-                  setFromDate(v);
-                  if (v > toDate) setToDate(v);
-                }}
-              />
-            </DateBox>
-            <DateBox label="Created To">
-              <DateInput
-                value={toDate}
-                onChange={(v) => {
-                  setToDate(v);
-                  if (v < fromDate) setFromDate(v);
-                }}
-              />
-            </DateBox>
+          {/* Dates, Refresh and Export: one small row (2026-12-12), so the
+              filters and KPI tiles get the full width. */}
+          <div className="ml-auto flex items-center gap-1.5">
+            <DateRangeButton
+              from={fromDate}
+              to={toDate}
+              onChange={(f, t) => {
+                setFromDate(f);
+                setToDate(t);
+              }}
+            />
             <button
               onClick={load}
               disabled={loading}
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-white border rounded-md shadow-sm hover:bg-gray-50 disabled:opacity-60"
+              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1 text-xs font-semibold bg-white border rounded-md shadow-sm hover:bg-gray-50 disabled:opacity-60"
               title="Reload the figures"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
@@ -299,13 +294,16 @@ function HourlyIntake({ onBack, onOpenOrder, tabs }: Props & { tabs: React.React
             <button
               onClick={handleExport}
               disabled={exporting}
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-600 text-white rounded-md shadow-sm hover:bg-emerald-700 disabled:opacity-60"
-              title="Download every order in this range as .xlsx"
+              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1 text-xs font-semibold bg-emerald-600 text-white rounded-md shadow-sm hover:bg-emerald-700 disabled:opacity-60"
+              title="Download every order in this range as .xlsx (one row per order and category)"
             >
               <Download className="w-3.5 h-3.5" />
               {exporting ? "Exporting…" : "Export"}
             </button>
           </div>
+        </div>
+
+        <div className="flex flex-col gap-2">
 
         {/* Filters + metric controls: top row */}
         <div className="flex items-center gap-3 flex-wrap bg-white border rounded p-2 shadow-sm text-xs">
@@ -317,45 +315,57 @@ function HourlyIntake({ onBack, onOpenOrder, tabs }: Props & { tabs: React.React
             value={sourceFilter}
             onChange={(v) => setSourceFilter(v as OrderIntakeSource | "ALL")}
           />
-          <FilterSelect
+          <TickSelect
             allLabel="All DCs"
+            plural="DCs"
             value={dcFilter}
             options={dcs}
             onChange={(v) => {
               setDcFilter(v);
-              // Keep the route only if it belongs to the new DC.
-              if (v && routeFilter && !rows.some((r) => r.dist_centre === v && r.route === routeFilter)) {
-                setRouteFilter("");
+              // Keep only the ticked routes that belong to the ticked DCs.
+              if (v.size && routeFilter.size) {
+                const keep = new Set(rows.filter((r) => v.has(r.dist_centre)).map((r) => r.route));
+                setRouteFilter(new Set([...routeFilter].filter((x) => keep.has(x))));
               }
             }}
-            width="10rem"
+            width={150}
           />
-          <FilterSelect allLabel="All routes" value={routeFilter} options={routes} onChange={setRouteFilter} width="11rem" />
-          <FilterSelect
+          <TickSelect allLabel="All routes" plural="routes" value={routeFilter} options={routes} onChange={setRouteFilter} width={160} />
+          <TickSelect
             allLabel="All corporate groups"
+            plural="corporate groups"
             value={corpFilter}
             options={corpGroups}
             onChange={setCorpFilter}
-            width="13rem"
+            width={190}
           />
-          <FilterSelect allLabel="All agents" value={userFilter} options={users} onChange={setUserFilter} width="12rem" />
-          {(sourceFilter !== "ALL" || dcFilter || routeFilter || corpFilter || userFilter) && (
+          <TickSelect allLabel="All agents" plural="agents" value={userFilter} options={users} onChange={setUserFilter} width={170} />
+          <TickSelect
+            allLabel="All categories"
+            plural="categories"
+            value={catFilter}
+            options={categories}
+            onChange={setCatFilter}
+            width={160}
+          />
+          {(sourceFilter !== "ALL" || dcFilter.size || routeFilter.size || corpFilter.size || userFilter.size || catFilter.size) ? (
             <button
               type="button"
               onClick={() => {
                 setSourceFilter("ALL");
-                setDcFilter("");
-                setRouteFilter("");
-                setCorpFilter("");
-                setUserFilter("");
+                setDcFilter(new Set());
+                setRouteFilter(new Set());
+                setCorpFilter(new Set());
+                setUserFilter(new Set());
+                setCatFilter(new Set());
               }}
               className="inline-flex items-center gap-1 text-blue-700 hover:text-blue-900 hover:underline"
-              title="Show all sources, DCs, routes, corporate groups and agents"
+              title="Show all sources, DCs, routes, corporate groups, agents and categories"
             >
               <X className="w-3.5 h-3.5" />
               Clear filters
             </button>
-          )}
+          ) : null}
           <div className="ml-auto flex items-center gap-2">
             <Segmented
               options={METRICS.map((m) => ({ value: m.key, label: m.label }))}
@@ -445,10 +455,11 @@ function HourlyIntake({ onBack, onOpenOrder, tabs }: Props & { tabs: React.React
           filter={{
             ...drill,
             source: drill.source ?? (sourceFilter === "ALL" ? null : sourceFilter),
-            corp_group: corpFilter || null,
-            dist_centre: dcFilter || null,
-            route: routeFilter || null,
-            user: drill.user ?? (userFilter || null),
+            corp_groups: [...corpFilter],
+            dist_centres: [...dcFilter],
+            routes: [...routeFilter],
+            users: [...userFilter],
+            categories: [...catFilter],
           }}
           pendingOnlyAtStart={basis === "pending"}
           onClose={() => setDrill(null)}
@@ -463,15 +474,75 @@ function HourlyIntake({ onBack, onOpenOrder, tabs }: Props & { tabs: React.React
 // Small pieces
 // ---------------------------------------------------------------------------
 
-function DateBox({ label, children }: { label: string; children: React.ReactNode }) {
+/** yyyy-mm-dd of a local date. */
+const isoOf = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const addDays = (iso: string, n: number) => {
+  const d = new Date(`${iso}T00:00:00`);
+  d.setDate(d.getDate() + n);
+  return isoOf(d);
+};
+
+/** The created-date range as one small button (2026-12-12): the From / To
+ *  boxes and quick picks open on a click instead of taking up a column. */
+function DateRangeButton({
+  from, to, onChange,
+}: {
+  from: string;
+  to: string;
+  onChange: (from: string, to: string) => void;
+}) {
+  const t = today();
+  const dow = (new Date(`${t}T00:00:00`).getDay() + 6) % 7; // Monday = 0
+  const presets: { label: string; from: string; to: string }[] = [
+    { label: "Today", from: t, to: t },
+    { label: "Yesterday", from: addDays(t, -1), to: addDays(t, -1) },
+    { label: "This week", from: addDays(t, -dow), to: t },
+    { label: "Last 7 days", from: addDays(t, -6), to: t },
+    { label: "This month", from: `${t.slice(0, 8)}01`, to: t },
+  ];
   return (
-    <div className="bg-white rounded border p-2 shadow-sm w-44">
-      <label className="flex items-center font-semibold text-gray-800 mb-1 text-xs">
-        <Calendar className="w-3 h-3 mr-1 text-blue-600" />
-        {label}
+    <MenuPopover
+      ariaLabel="Created date range"
+      width={260}
+      fit
+      triggerClass="inline-flex items-center gap-1.5 rounded-md border bg-white px-2.5 py-1 text-xs font-semibold text-gray-800 shadow-sm hover:bg-gray-50"
+      trigger={
+        <>
+          <Calendar className="w-3.5 h-3.5 text-blue-600" />
+          <span className="font-normal text-gray-500">Created</span> {fmtRange(from, to)}
+          <ChevronDown className="w-3 h-3 text-gray-400" />
+        </>
+      }
+    >
+      <div className="mb-2 flex flex-wrap gap-1">
+        {presets.map((p) => (
+          <button
+            key={p.label}
+            type="button"
+            onClick={() => onChange(p.from, p.to)}
+            className={`rounded border px-1.5 py-0.5 ${
+              p.from === from && p.to === to ? "border-blue-500 bg-blue-50 text-blue-800 font-semibold" : "border-gray-200 hover:bg-gray-50"
+            }`}
+          >
+            {p.label}
+          </button>
+        ))}
+      </div>
+      <label className="mb-1.5 flex items-center justify-between gap-2 font-semibold text-gray-700">
+        From
+        <span style={{ width: 150 }}>
+          <DateInput value={from} onChange={(v) => onChange(v, v > to ? v : to)} />
+        </span>
       </label>
-      {children}
-    </div>
+      <label className="flex items-center justify-between gap-2 font-semibold text-gray-700">
+        To
+        <span style={{ width: 150 }}>
+          <DateInput value={to} onChange={(v) => onChange(v < from ? v : from, v)} />
+        </span>
+      </label>
+      <div className="mt-1.5 text-[11px] text-gray-400">Up to 31 days.</div>
+    </MenuPopover>
   );
 }
 
@@ -504,65 +575,9 @@ function Segmented({
 }
 
 const distinct = (vals: string[]) => Array.from(new Set(vals)).sort((a, b) => a.localeCompare(b));
+/** A list as one string, for effect dependencies. */
+const listKey = (vals: string[] | undefined) => [...(vals ?? [])].sort().join("|");
 
-type FilterOpt = { value: string; label: string };
-
-/** Compact react-select, 26px tall to sit in the filter row. Turns blue
- *  while a value is picked, like the active filter style elsewhere. */
-function filterStyles(active: boolean): StylesConfig<FilterOpt, false> {
-  return {
-    control: (b, st) => ({
-      ...b,
-      minHeight: 26,
-      height: 26,
-      fontSize: 12,
-      borderRadius: 4,
-      borderColor: active || st.isFocused ? "#3b82f6" : "#e5e7eb",
-      backgroundColor: active ? "#eff6ff" : "#ffffff",
-      boxShadow: "none",
-      "&:hover": { borderColor: "#3b82f6" },
-    }),
-    valueContainer: (b) => ({ ...b, padding: "0 6px" }),
-    input: (b) => ({ ...b, margin: 0, padding: 0 }),
-    placeholder: (b) => ({ ...b, color: "#374151" }),
-    singleValue: (b) => ({ ...b, color: active ? "#1e40af" : b.color, fontWeight: active ? 600 : 400 }),
-    indicatorsContainer: (b) => ({ ...b, height: 24 }),
-    indicatorSeparator: () => ({ display: "none" }),
-    dropdownIndicator: (b) => ({ ...b, padding: 3 }),
-    clearIndicator: (b) => ({ ...b, padding: 3 }),
-    menu: (b) => ({ ...b, fontSize: 12, minWidth: "100%", width: "max-content", maxWidth: "24rem" }),
-    menuPortal: (b) => ({ ...b, zIndex: 60 }),
-    option: (b) => ({ ...b, padding: "4px 8px" }),
-  };
-}
-
-/** Searchable single-pick filter; "" = all. */
-function FilterSelect({
-  value, options, onChange, allLabel, width,
-}: {
-  value: string;
-  options: string[];
-  onChange: (v: string) => void;
-  allLabel: string;
-  width: string;
-}) {
-  const opts = useMemo(() => options.map((o) => ({ value: o, label: o })), [options]);
-  return (
-    <div style={{ width }}>
-      <Select<FilterOpt, false>
-        options={opts}
-        value={value ? { value, label: value } : null}
-        onChange={(o) => onChange(o?.value ?? "")}
-        placeholder={allLabel}
-        aria-label={allLabel}
-        isClearable
-        isSearchable
-        menuPortalTarget={document.body}
-        styles={filterStyles(!!value)}
-      />
-    </div>
-  );
-}
 
 function Swatch({ color }: { color: string }) {
   return <span className="inline-block w-2.5 h-2.5 rounded-sm flex-shrink-0" style={{ background: color }} />;
@@ -600,48 +615,78 @@ function KpiTile({
         <span className="font-normal text-gray-600 tabular-nums">· {int.format(metrics.orders)} orders</span>
         {share !== null && <span className="ml-auto font-normal text-gray-500">{share}% of orders</span>}
       </div>
-      <dl className="mt-1 grid grid-cols-3 gap-x-3 text-xs tabular-nums">
-        <Stat label="Qty" ordered={metrics.ordered_qty} invoiced={metrics.invoiced_qty} lost={metrics.lost_qty} pending={metrics.pending_qty} k="qty" basis={basis} />
-        <Stat label="Litres" ordered={metrics.ordered_litres} invoiced={metrics.invoiced_litres} lost={metrics.lost_litres} pending={metrics.pending_litres} k="litres" basis={basis} />
-        <Stat label="Amount (excl)" ordered={metrics.ordered_excl} invoiced={metrics.invoiced_excl} lost={metrics.lost_excl} pending={metrics.pending_excl} k="excl" basis={basis} />
-      </dl>
+      <StatTable metrics={metrics} basis={basis} />
     </div>
   );
 }
 
-function Stat({
-  label, ordered, invoiced, lost, pending, k, basis,
-}: {
-  label: string; ordered: number; invoiced: number; lost: number; pending: number; k: MetricKey; basis: Basis;
-}) {
-  // The figure picked on the Ordered / Invoiced / Lost toggle is the big
-  // bold one; the others sit underneath as small labelled lines.
-  const lines: { key: Basis; tag: string; v: number; title: string }[] = [
-    { key: "ordered", tag: "Ord", v: ordered, title: "Ordered" },
-    { key: "invoiced", tag: "Inv", v: invoiced, title: "Invoiced" },
-    { key: "lost", tag: "Lost", v: lost, title: "Lost: ordered but not invoiced on processed (archived) orders" },
-    { key: "pending", tag: "Unpr", v: pending,
-      title: "Unprocessed: on orders not yet processed in Evolution, so not invoiced yet (ordered = inv + lost + unprocessed)" },
+/** A tile's figures as ONE table (2026-12-12): Ordered / Invoiced / Lost /
+ *  Unprocessed down the side once, Qty / Litres / Amount as right-aligned
+ *  columns, so nothing overflows a narrow tile. The line picked on the
+ *  toggle is bold with a dot; hover a figure for its % of ordered. */
+function StatTable({ metrics: m, basis }: { metrics: OrderIntakeMetrics; basis: Basis }) {
+  const cols: { k: MetricKey; label: string }[] = [
+    { k: "qty", label: "Qty" },
+    { k: "litres", label: "Litres" },
+    { k: "excl", label: "Amount (excl)" },
   ];
+  const lines: { key: Basis; tag: string; title: string; cls?: string }[] = [
+    { key: "ordered", tag: "Ordered", title: "Ordered" },
+    { key: "invoiced", tag: "Invoiced", title: "Invoiced" },
+    { key: "lost", tag: "Lost", title: "Lost: ordered but not invoiced on processed (archived) orders", cls: "text-red-700" },
+    { key: "pending", tag: "Unprocessed",
+      title: "Unprocessed: on orders not yet processed in Evolution, so not invoiced yet (ordered = invoiced + lost + unprocessed)",
+      cls: "text-amber-700" },
+  ];
+  const val = (b: Basis, k: MetricKey) => m[`${b}_${k}` as keyof OrderIntakeMetrics];
+  const pct = (b: Basis, k: MetricKey) => {
+    const o = val("ordered", k);
+    return b !== "ordered" && o > 0 ? ` · ${((val(b, k) / o) * 100).toFixed(1)}% of ordered` : "";
+  };
   return (
-    <div>
-      <dt className="text-[11px] text-gray-500">{label}</dt>
-      {lines.map((l) =>
-        l.key === basis ? (
-          <dd key={l.key} className="text-base font-semibold text-gray-900 leading-tight whitespace-nowrap" title={l.title}>
-            <span className="mr-1 text-[11px] font-semibold text-gray-600">{l.tag}</span>
-            {fmtMetric(l.v, k)}
-          </dd>
-        ) : null,
-      )}
-      {lines.map((l) =>
-        l.key !== basis ? (
-          <dd key={l.key} className="text-gray-600 whitespace-nowrap leading-snug" title={l.title}>
-            <span className="font-medium text-gray-700">{l.tag}</span> {fmtMetric(l.v, k)}
-          </dd>
-        ) : null,
-      )}
-    </div>
+    <table className="mt-1 w-full table-fixed text-xs tabular-nums">
+      <colgroup>
+        <col style={{ width: "26%" }} />
+        <col style={{ width: "22%" }} />
+        <col style={{ width: "22%" }} />
+        <col style={{ width: "30%" }} />
+      </colgroup>
+      <thead>
+        <tr className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">
+          <th></th>
+          {cols.map((c) => (
+            <th key={c.k} className="text-right font-semibold">
+              {c.label}
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {lines.map((l) => {
+          const sel = l.key === basis;
+          return (
+            <tr key={l.key} className={sel ? "text-gray-900 font-semibold" : "text-gray-600"}>
+              <td className={`truncate ${sel ? "" : "text-gray-500"}`} title={l.title}>
+                {sel && <span className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-blue-600 align-middle" />}
+                {l.tag}
+              </td>
+              {cols.map((c) => {
+                const v = val(l.key, c.k);
+                return (
+                  <td
+                    key={c.k}
+                    className={`truncate text-right ${sel ? "text-sm" : ""} ${v > 0 && l.cls ? l.cls : ""}`}
+                    title={`${l.tag} ${c.label.toLowerCase()}: ${fmtMetric(v, c.k)}${pct(l.key, c.k)}`}
+                  >
+                    {fmtMetric(v, c.k)}
+                  </td>
+                );
+              })}
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
   );
 }
 
@@ -1054,15 +1099,20 @@ function DrillPage({
     };
     // filter is rebuilt each render by the parent; key on its fields.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [from, to, filter.hour, filter.source, filter.user, filter.corp_group, filter.dist_centre, filter.route]);
+  }, [from, to, filter.hour, filter.source, filter.user, listKey(filter.users), listKey(filter.corp_groups),
+      listKey(filter.dist_centres), listKey(filter.routes), listKey(filter.categories)]);
 
+  // Each ticked filter: its value, or "3 routes" when several are ticked.
+  const many = (vals: string[] | undefined, plural: string) =>
+    !vals?.length ? null : vals.length === 1 ? vals[0] : `${vals.length} ${plural}`;
   const title = [
     filter.hour != null ? hh(filter.hour) : null,
-    filter.user,
+    filter.user ?? many(filter.users, "agents"),
     filter.source,
-    filter.dist_centre,
-    filter.route,
-    filter.corp_group,
+    many(filter.dist_centres, "DCs"),
+    many(filter.routes, "routes"),
+    many(filter.corp_groups, "corporate groups"),
+    many(filter.categories, "categories"),
   ].filter(Boolean).join(" · ") || "All orders";
 
   // Clicking a source card narrows the list to that source; click it again

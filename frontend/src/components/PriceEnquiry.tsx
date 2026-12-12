@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, CheckSquare, ChevronDown, ExternalLink, Search } from "lucide-react";
+import { ArrowLeft, CheckSquare, ChevronDown, ExternalLink, Plus, Search } from "lucide-react";
+import { NewBatchModal } from "./PricingScreen";
 import { GroupFilter } from "./GroupFilter";
 import { PickPropDocModal, PropDocChips } from "./proposals/PropDocParts";
 import { proposalsApi } from "../api/proposals";
@@ -12,6 +13,8 @@ import { DEAL_STYLE } from "../utils/dealStyle";
 import { CustomerPicker } from "./CustomerPicker";
 import { DateInput } from "./DateInput";
 import { VatHover } from "./VatHover";
+import { IncExToggle, type VatMode } from "./IncExToggle";
+import { inMode } from "../utils/priceAdjust";
 import { MenuPopover } from "./PriceBatchEditor";
 import { shortDate } from "./deals/DealParts";
 import { confirmDialog } from "./ConfirmDialog";
@@ -47,6 +50,8 @@ export type EnquiryState = {
   resultFor?: string;
   /** Ticked rows (rowKey), kept when coming back from a list / contract. */
   ticked: string[];
+  /** Prices shown incl or excl VAT; a click shows the other side. */
+  vat: VatMode;
 };
 export const initialEnquiry = (): EnquiryState => ({
   account: "",
@@ -56,6 +61,7 @@ export const initialEnquiry = (): EnquiryState => ({
   groups: new Set(),
   result: null,
   ticked: [],
+  vat: "I",
 });
 
 /** One open price list (Price Batches → Price Lists), kept by the parent so
@@ -66,6 +72,8 @@ export type PriceListState = {
   whses: Whse[];
   groups: Set<string>;
   filter: ListFilter;
+  /** The prices shown incl or excl VAT; a click shows the other side. */
+  vat: VatMode;
 };
 export const openPriceList = (listId: number, search = ""): PriceListState => ({
   listId,
@@ -73,6 +81,7 @@ export const openPriceList = (listId: number, search = ""): PriceListState => ({
   whses: ["MAK", "POL"],
   groups: new Set(),
   filter: "all",
+  vat: "I",
 });
 
 const WHSE_ORDER: Whse[] = ["MAK", "POL"];
@@ -444,6 +453,7 @@ function CustomerPrices({
             </span>
           </label>
           <WhseTicks value={state.whses} onChange={(w) => set({ whses: w })} />
+          <IncExToggle value={state.vat} onChange={(m) => set({ vat: m })} />
           {busy && <span className="text-xs text-gray-500">Checking…</span>}
         </div>
         {picker && (
@@ -510,10 +520,12 @@ function CustomerPrices({
                 <th className="px-2 py-1.5 w-6"></th>
                 <th className="px-2 py-1.5">Code</th>
                 <th className="px-2 py-1.5">Description</th>
-                <th className="px-2 py-1.5">Group</th>
+                <th className="px-2 py-1.5">Category</th>
                 <th className="px-2 py-1.5">Source</th>
                 <th className="px-2 py-1.5">Whse</th>
-                <th className="px-2 py-1.5 text-right">Price (Incl)</th>
+                <th className="px-2 py-1.5 text-right">Unit Price ({state.vat === "E" ? "Excl" : "Incl"})</th>
+                <th className="px-2 py-1.5 text-right" title="Units in a pack">Pack Size</th>
+                <th className="px-2 py-1.5 text-right">Pack Price ({state.vat === "E" ? "Excl" : "Incl"})</th>
                 <th className="px-2 py-1.5">From</th>
                 <th className="px-2 py-1.5">To</th>
                 <th className="px-2 py-1.5">Status</th>
@@ -524,7 +536,7 @@ function CustomerPrices({
             <tbody>
               {shownItems.length === 0 && (
                 <tr>
-                  <td colSpan={12} className="px-2 py-6 text-center text-gray-500">No items.</td>
+                  <td colSpan={14} className="px-2 py-6 text-center text-gray-500">No items.</td>
                 </tr>
               )}
               {shownItems.map((it) => (
@@ -556,16 +568,14 @@ function CustomerPrices({
                           <span className={`rounded border px-1.5 text-[11px] font-normal ${chip.cls}`}>{chip.label}</span>
                         </td>
                         <td className="px-2 py-1 font-normal whitespace-nowrap">
-                          <WhseCell r={r} packSize={it.pack_size} />
+                          <WhseCell r={r} packSize={it.pack_size} vat={state.vat} />
                         </td>
                         <td className="px-2 py-1 text-right font-mono">
-                          {r.incl != null ? (
-                            <VatHover label={chip.label} incl={r.incl} excl={r.excl} packSize={it.pack_size}>
-                              {fmtPrice(r.incl)}
-                            </VatHover>
-                          ) : (
-                            "—"
-                          )}
+                          <SidePrice incl={r.incl} excl={r.excl} packSize={it.pack_size} vat={state.vat} pack={false} />
+                        </td>
+                        <td className="px-2 py-1 text-right font-normal">{i === 0 ? it.pack_size : ""}</td>
+                        <td className="px-2 py-1 text-right font-mono">
+                          <SidePrice incl={r.incl} excl={r.excl} packSize={it.pack_size} vat={state.vat} pack />
                         </td>
                         <td className="px-2 py-1 font-normal whitespace-nowrap">{r.from ? shortDate(r.from) : ""}</td>
                         <td className="px-2 py-1 font-normal whitespace-nowrap">{r.to ? shortDate(r.to) : ""}</td>
@@ -628,7 +638,31 @@ function mergeWarehouses(rows: PriceCheckRow[]): ShownRow[] {
   return rows.filter((r) => r.kind !== "PRICE_LIST" || r === main).map((r) => (r === main ? { ...r, others } : r));
 }
 
-function WhseCell({ r, packSize }: { r: ShownRow; packSize: number }) {
+/** A unit or pack price on the toggled VAT side; a click shows the same
+ *  price on the other side (2026-12-11). */
+function SidePrice({
+  incl,
+  excl,
+  packSize,
+  vat,
+  pack,
+}: {
+  incl: number | null | undefined;
+  excl: number | null | undefined;
+  packSize: number;
+  vat: VatMode;
+  pack: boolean;
+}) {
+  const v = vat === "E" ? excl : incl;
+  if (v == null) return <>—</>;
+  return (
+    <VatHover incl={incl} excl={excl} packSize={packSize} show={{ side: vat === "E" ? "I" : "E", pack }}>
+      {fmtPrice(pack ? inMode("P", v, packSize) : v)}
+    </VatHover>
+  );
+}
+
+function WhseCell({ r, packSize, vat }: { r: ShownRow; packSize: number; vat: VatMode }) {
   if (!r.whse) return <span className="text-gray-500">All</span>;
   const others = r.others ?? [];
   if (!others.length) return <>{r.whse}</>;
@@ -654,13 +688,7 @@ function WhseCell({ r, packSize }: { r: ShownRow; packSize: number }) {
               <tr key={o.whse}>
                 <td className="pr-3 py-0.5">{o.whse}</td>
                 <td className="pr-3 py-0.5 text-right font-mono">
-                  {o.incl != null ? (
-                    <VatHover label={o.whse ?? ""} incl={o.incl} excl={o.excl} packSize={packSize}>
-                      {fmtPrice(o.incl)}
-                    </VatHover>
-                  ) : (
-                    "—"
-                  )}
+                  <SidePrice incl={o.incl} excl={o.excl} packSize={packSize} vat={vat} pack={false} />
                 </td>
                 <td className="pr-3 py-0.5">
                   <span className={`rounded px-1.5 ${STATUS_TEXT[o.status].cls}`}>{STATUS_TEXT[o.status].label}</span>
@@ -783,8 +811,11 @@ export function PriceListScreen({
   const [changing, setChanging] = useState(false);
   // Link a Prop Doc to the ticked items' current prices (2026-12-10).
   const [linkingDoc, setLinkingDoc] = useState(false);
+  // Add Lines (2026-12-11, as a contract's): a new price batch for this list.
+  const [addingLines, setAddingLines] = useState(false);
   const [reload, setReload] = useState(0);
-  const { listId, search, whses, filter, groups } = state;
+  const { listId, search, whses, filter, groups, vat } = state;
+  const vatWord = vat === "E" ? "Excl" : "Incl";
 
   useEffect(() => {
     setPicked(new Set());
@@ -824,6 +855,28 @@ export function PriceListScreen({
             {view?.name ?? "…"}
           </h1>
         </div>
+        {view && (
+          <div className="ml-auto flex items-center gap-1.5">
+            <button
+              className="btn btn-secondary py-0.5 px-2 text-xs"
+              onClick={() => setAddingLines(true)}
+              title="A new draft price batch for this list: type the prices of the items to add (e.g. those at 0,00), approved as usual"
+            >
+              <Plus className="w-3.5 h-3.5" /> Add Lines
+            </button>
+            <button
+              className="btn btn-secondary py-0.5 px-2 text-xs"
+              disabled={picked.size === 0}
+              onClick={() => setLinkingDoc(true)}
+              title="File the customer's proposal against the ticked items' prices (they don't change)"
+            >
+              Link Proposal Document{picked.size ? ` (${picked.size})` : ""}
+            </button>
+            <button className="btn btn-primary py-0.5 px-2 text-xs" disabled={picked.size === 0} onClick={() => setChanging(true)}>
+              Change Price{picked.size ? ` (${picked.size})` : ""}
+            </button>
+          </div>
+        )}
       </div>
       {view && (
         <div className="text-xs text-gray-600">
@@ -832,6 +885,7 @@ export function PriceListScreen({
         </div>
       )}
       <div className="flex flex-wrap items-center gap-2">
+        <IncExToggle value={vat} onChange={(m) => set({ vat: m })} />
         <WhseTicks value={whses} onChange={(w) => set({ whses: w })} />
         {view && (
           <>
@@ -854,17 +908,6 @@ export function PriceListScreen({
                 </button>
               ))}
             </div>
-            <button
-              className="btn btn-secondary ml-auto"
-              disabled={picked.size === 0}
-              onClick={() => setLinkingDoc(true)}
-              title="File the customer's proposal against the ticked items' prices (they don't change)"
-            >
-              Link Proposal Document{picked.size ? ` (${picked.size})` : ""}
-            </button>
-            <button className="btn btn-primary" disabled={picked.size === 0} onClick={() => setChanging(true)}>
-              Change Price{picked.size ? ` (${picked.size})` : ""}
-            </button>
           </>
         )}
       </div>
@@ -889,9 +932,11 @@ export function PriceListScreen({
               </th>
               <th className="px-2 py-1.5">Code</th>
               <th className="px-2 py-1.5">Description</th>
-              <th className="px-2 py-1.5">Group</th>
-              <th className="px-2 py-1.5 text-right">Pack</th>
-              <th className="px-2 py-1.5 text-right">Price (Incl)</th>
+              <th className="px-2 py-1.5">Category</th>
+              <th className="px-2 py-1.5">Whse</th>
+              <th className="px-2 py-1.5 text-right">Unit Price ({vatWord})</th>
+              <th className="px-2 py-1.5 text-right" title="Units in a pack">Pack Size</th>
+              <th className="px-2 py-1.5 text-right">Pack Price ({vatWord})</th>
               <th className="px-2 py-1.5">Problems</th>
               <th className="px-2 py-1.5">Scheduled Changes</th>
               <th className="px-2 py-1.5">Last Changed</th>
@@ -901,11 +946,11 @@ export function PriceListScreen({
           <tbody>
             {loading ? (
               <tr>
-                <td colSpan={10} className="px-2 py-6 text-center text-gray-500">Loading…</td>
+                <td colSpan={12} className="px-2 py-6 text-center text-gray-500">Loading…</td>
               </tr>
             ) : shown.length === 0 ? (
               <tr>
-                <td colSpan={10} className="px-2 py-6 text-center text-gray-500">No items here.</td>
+                <td colSpan={12} className="px-2 py-6 text-center text-gray-500">No items here.</td>
               </tr>
             ) : (
               shown.map((it) => (
@@ -913,6 +958,7 @@ export function PriceListScreen({
                   key={it.stock_id}
                   it={it}
                   whses={whses}
+                  vat={vat}
                   ticked={picked.has(it.stock_id)}
                   onTick={() =>
                     setPicked((p) => {
@@ -942,6 +988,16 @@ export function PriceListScreen({
           }}
         />
       )}
+      {addingLines && view && (
+        <NewBatchModal
+          initialLists={[view.id]}
+          onClose={() => setAddingLines(false)}
+          onCreated={(id) => {
+            setAddingLines(false);
+            onOpenBatch(id);
+          }}
+        />
+      )}
       {changing && view && (
         <ChangePriceModal
           view={view}
@@ -957,27 +1013,86 @@ export function PriceListScreen({
   );
 }
 
-/** One price (the first ticked warehouse that has one); click it for incl /
- *  excl. Warehouses with a different price show in the Problems column
- *  ("MAK ≠ POL"), so the line stays clean (2026-12-10). */
-function PriceCell({ it, whses }: { it: PriceListViewItem; whses: Whse[] }) {
-  const main = (it.whse_prices ?? []).find((w) => whses.includes(w.key as Whse));
+/** The ticked warehouses' prices of one item, the shown one first. */
+function tickedPrices(it: PriceListViewItem, whses: Whse[]) {
+  return (it.whse_prices ?? []).filter((w) => whses.includes(w.key as Whse));
+}
+
+/** The shown price's warehouse; the other ticked warehouses behind a "+1"
+ *  chip (amber "≠" when their price differs), as Price Enquiry's Whse
+ *  column (2026-12-11). */
+function ListWhseCell({ it, whses, vat }: { it: PriceListViewItem; whses: Whse[]; vat: VatMode }) {
+  const [main, ...others] = tickedPrices(it, whses);
+  if (!main) return <td className="px-2 py-1 text-gray-400">—</td>;
+  const differs = others.some((o) => Math.abs(o.incl - main.incl) > 0.000005);
   return (
+    <td className="px-2 py-1 whitespace-nowrap">
+      <span className="inline-flex items-center gap-1">
+        {main.whse}
+        {others.length > 0 && (
+          <MenuPopover
+            ariaLabel="Other warehouses"
+            width={260}
+            fit
+            triggerClass={`rounded-full px-1.5 text-[10px] font-semibold leading-4 ${
+              differs ? "bg-amber-100 text-amber-800 hover:bg-amber-200" : "bg-gray-200 text-gray-700 hover:bg-gray-300"
+            }`}
+            trigger={<>+{others.length}{differs ? " ≠" : ""}</>}
+          >
+            <div className="mb-1 font-semibold text-gray-800">
+              {differs ? "The warehouses have different prices" : "Same price in every warehouse"}
+            </div>
+            <table className="text-[11px]">
+              <tbody>
+                {[main, ...others].map((o) => (
+                  <tr key={o.key}>
+                    <td className="pr-3 py-0.5">{o.whse}</td>
+                    <td className="py-0.5 text-right font-mono">
+                      <VatHover incl={o.incl} excl={o.excl} packSize={it.pack_size} show={{ side: vat === "E" ? "I" : "E", pack: false }}>
+                        {fmtPrice(vat === "E" ? o.excl : o.incl)}
+                      </VatHover>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </MenuPopover>
+        )}
+      </span>
+    </td>
+  );
+}
+
+/** The unit and pack price (the first ticked warehouse that has one), incl
+ *  or excl as toggled; click either for the other side (2026-12-11). Its
+ *  warehouse and the others are in the Whse column. */
+function PriceCells({ it, whses, vat }: { it: PriceListViewItem; whses: Whse[]; vat: VatMode }) {
+  const [main] = tickedPrices(it, whses);
+  const other = vat === "E" ? "I" : "E";
+  const cell = (pack: boolean) => (
     <td className="px-2 py-1 text-right font-mono whitespace-nowrap">
       {main ? (
-        <VatHover label="Price" incl={main.incl} excl={main.excl} packSize={it.pack_size}>
-          {fmtPrice(main.incl)}
+        <VatHover incl={main.incl} excl={main.excl} packSize={it.pack_size} show={{ side: other, pack }}>
+          {fmtPrice(inMode(pack ? "P" : "U", vat === "E" ? main.excl : main.incl, it.pack_size))}
         </VatHover>
       ) : (
         <span className="text-gray-400" title="No price in the ticked warehouses">—</span>
       )}
     </td>
   );
+  return (
+    <>
+      {cell(false)}
+      <td className="px-2 py-1 text-right">{it.pack_size}</td>
+      {cell(true)}
+    </>
+  );
 }
 
 function ListRow({
   it,
   whses,
+  vat,
   ticked,
   onTick,
   onOpenBatch,
@@ -985,6 +1100,7 @@ function ListRow({
 }: {
   it: PriceListViewItem;
   whses: Whse[];
+  vat: VatMode;
   ticked: boolean;
   onTick: () => void;
   onOpenBatch: (id: number) => void;
@@ -999,8 +1115,8 @@ function ListRow({
       <td className="px-2 py-1 font-mono">{it.code}</td>
       <td className="px-2 py-1">{it.description}</td>
       <td className="px-2 py-1 text-gray-600">{it.item_group}</td>
-      <td className="px-2 py-1 text-right">{it.pack_size}</td>
-      <PriceCell it={it} whses={whses} />
+      <ListWhseCell it={it} whses={whses} vat={vat} />
+      <PriceCells it={it} whses={whses} vat={vat} />
       <td className="px-2 py-1 whitespace-nowrap">
         {it.problems.map((p, i) => (
           <MenuPopover

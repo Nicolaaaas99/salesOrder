@@ -370,6 +370,19 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
     setEntries((prev) => new Map([...prev].map(([k, x]) => [k, x.action === "END" ? { ...x, eff: v } : x])));
     setDirty(true);
   };
+  // A change to existing deals (2026-12-11): one From / To for every line
+  // at once (each line can still be changed on its own). Shown when every
+  // line has the same date, else blank.
+  const setDates = [...entries.values()].filter((x) => x.action === "SET");
+  const same = (vals: string[]) => (vals.length && vals.every((x) => x === vals[0]) ? vals[0] : "");
+  const commonFrom = same(setDates.map((x) => x.eff ?? eff));
+  const commonTo = same(setDates.map((x) => x.exp ?? exp));
+  const setAllDates = (field: "eff" | "exp", v: string) => {
+    if (!v) return;
+    const dflt = field === "eff" ? eff : exp;
+    setEntries((prev) => new Map([...prev].map(([k, x]) => [k, x.action === "SET" ? { ...x, [field]: v === dflt ? null : v } : x])));
+    setDirty(true);
+  };
   const approverChanged = d.changes.filter((c) => c.changed_at_approval).length;
   // Price box: room for 5 decimals ("299.13214"), wider when a longer price
   // is typed; its column grows with it (box + gap + incl/excl tag + padding).
@@ -626,6 +639,18 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
           </>
         ) : (
           <span className="text-gray-600">{KIND_TEXT[kind].hint}</span>
+        )}
+        {isEdit && canDates && setDates.length > 0 && (
+          <span className="inline-flex items-center gap-1.5" title="Sets every line's dates (each line can still have its own)">
+            <span className="text-gray-500">All lines from</span>
+            <span style={{ width: 118 }}>
+              <DateInput className="input py-0.5 text-xs" value={commonFrom} onChange={(v) => setAllDates("eff", v)} />
+            </span>
+            <span className="text-gray-500">to</span>
+            <span style={{ width: 118 }}>
+              <DateInput className="input py-0.5 text-xs" value={commonTo} onChange={(v) => setAllDates("exp", v)} />
+            </span>
+          </span>
         )}
         {kind === "END" && editable && (
           <span className="inline-flex items-center gap-1.5" title="Sets every line's last day (each line can still have its own)">
@@ -1325,7 +1350,7 @@ const KIND_TEXT: Record<LoadKind, { title: string; group: string; hint: string }
   NEW: { title: "New deals", group: "New Deal", hint: "" },
   EDIT: { title: "Edit deals", group: "Changed To", hint: "Change the price, the dates or both. A running deal changes from today." },
   PRICE: { title: "Change prices", group: "New Price", hint: "Type the new prices. The dates stay as they are (a running deal changes from today)." },
-  DATES: { title: "Change dates", group: "New Dates", hint: "Change each deal's From and To. The prices stay as they are." },
+  DATES: { title: "Change dates", group: "New Dates", hint: "Change the dates for all lines or per line. The prices stay as they are." },
   END: { title: "Stop early", group: "Stopping", hint: "Each deal stops after its last day." },
   REMOVE: { title: "Delete from contract", group: "Deleting", hint: "Running deals stop today. Deals still to start are deleted." },
 };

@@ -100,7 +100,31 @@ def test_summary_maps_rows(make_client):
     assert row["lost_qty"] == 15 and row["lost_excl"] == 750.5
     assert row["pending_litres"] == 20 and row["pending_excl"] == 249.75
     assert row["dist_centre"] == "Makhado" and row["route"] == "R101"
-    assert db.calls[0][1] == {"from_date": date(2026, 11, 5), "to_date": date(2026, 11, 5)}
+    assert db.calls[0][1] == {"from_date": date(2026, 11, 5), "to_date": date(2026, 11, 5), "cats": None}
+    assert "Milk" in body["categories"] and "Amasi" in body["categories"]
+
+
+def test_summary_category_filter_is_passed_and_cached_apart(make_client):
+    client, db = make_client([SUMMARY_ROW])
+    base = {"from": "2026-11-05", "to": "2026-11-05"}
+    client.get("/api/analytics/order-intake", params={**base, "category": ["milk", "Juice"]})
+    assert db.calls[0][1]["cats"] == "|Juice|Milk|"   # canonical names, sorted
+    client.get("/api/analytics/order-intake", params=base)
+    assert len(db.calls) == 2 and db.calls[1][1]["cats"] is None
+
+
+def test_unknown_category_is_refused(make_client):
+    client, db = make_client([SUMMARY_ROW])
+    r = client.get("/api/analytics/order-intake",
+                   params={"from": "2026-11-05", "category": "Milk|%"})
+    assert r.status_code == 400
+    assert db.calls == []
+
+
+def test_cats_param():
+    assert mod.cats_param([]) is None
+    assert mod.cats_param(["", " "]) is None
+    assert mod.cats_param(["Yoghurt", "amasi", "Amasi"]) == "|Amasi|Yoghurt|"
 
 
 def test_summary_is_cached_per_range(make_client):
@@ -117,7 +141,7 @@ def test_reversed_range_is_swapped(make_client):
     client, db = make_client([])
     r = client.get("/api/analytics/order-intake", params={"from": "2026-11-05", "to": "2026-11-01"})
     assert r.status_code == 200
-    assert db.calls[0][1] == {"from_date": date(2026, 11, 1), "to_date": date(2026, 11, 5)}
+    assert db.calls[0][1] == {"from_date": date(2026, 11, 1), "to_date": date(2026, 11, 5), "cats": None}
 
 
 def test_range_over_cap_is_rejected(make_client):
@@ -133,19 +157,39 @@ def test_defaults_to_today():
     assert mod.resolve_range(None, None) == (date.today(), date.today())
 
 
+ORDER_ROW_2 = {**ORDER_ROW, "OrderNum": "01.HOFSO2", "UserName": "BrendaS", "CorpGroup": "Spar",
+               "DistCentre": "Makhado", "Route": "R101"}
+
+
+def test_orders_drill_multi_pick_filters(make_client):
+    client, db = make_client([ORDER_ROW, ORDER_ROW_2])
+    base = {"from": "2026-11-05", "to": "2026-11-05"}
+    # Several ticked values: either matches.
+    r = client.get("/api/analytics/order-intake/orders",
+                   params={**base, "corp_group": ["Spar", "Non Corporate"]})
+    assert [o["order_no"] for o in r.json()] == ["01.HOFSO1", "01.HOFSO2"]
+    # Filters combine; "SDK" is the agent of an order without one.
+    r = client.get("/api/analytics/order-intake/orders",
+                   params={**base, "user": ["SDK"], "route": ["No route", "R9"]})
+    assert [o["order_no"] for o in r.json()] == ["01.HOFSO1"]
+    r = client.get("/api/analytics/order-intake/orders", params={**base, "dist_centre": "Makhado"})
+    assert [o["order_no"] for o in r.json()] == ["01.HOFSO2"]
+    # Category goes to the query.
+    client.get("/api/analytics/order-intake/orders", params={**base, "category": "Milk"})
+    assert db.calls[-1][1]["cats"] == "|Milk|"
+
+
 def test_orders_drill_passes_filters_and_defaults_user(make_client):
     client, db = make_client([ORDER_ROW])
     r = client.get(
         "/api/analytics/order-intake/orders",
         params={"from": "2026-11-05", "to": "2026-11-05", "hour": 8,
                 "source": "Evolution", "user": "", "corp_group": "Non Corporate",
-                "dist_centre": "Makhado", "route": ""},
+                "route": ""},
     )
     assert r.status_code == 200
     params = db.calls[0][1]
-    assert params["hour"] == 8 and params["source"] == "Evolution"
-    assert params["user_name"] is None and params["corp_group"] == "Non Corporate"
-    assert params["dist_centre"] == "Makhado" and params["route"] is None
+    assert params["hour"] == 8 and params["source"] == "Evolution" and params["cats"] is None
     o = r.json()[0]
     assert o["user"] == "SDK" and o["customer_name"] == "Cust"
     assert o["dist_centre"] == "No DC" and o["route"] == "No route"
@@ -161,10 +205,19 @@ def test_orders_rejects_bad_hour(make_client):
     assert r.status_code == 422
 
 
-def test_export_returns_xlsx(make_client):
-    client, _ = make_client([ORDER_ROW])
+def test_export_returns_xlsx_with_category(make_client):
+    from io import BytesIO
+    from openpyxl import load_workbook
+
+    rows = [{**ORDER_ROW, "Category": "Milk"}, {**ORDER_ROW, "Category": "Juice", "OrderedQty": 4}]
+    client, db = make_client(rows)
     r = client.get("/api/analytics/order-intake/export", params={"from": "2026-11-05"})
     assert r.status_code == 200
     assert r.headers["content-type"].startswith(
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     assert 'order-intake-2026-11-05.xlsx' in r.headers["content-disposition"]
+    assert db.calls[0][1]["cats"] is None
+    ws = load_workbook(BytesIO(r.content)).active
+    head = [c.value for c in ws[1]]
+    cat, qty = head.index("Category"), head.index("OrderedQty")
+    assert [(row[cat], row[qty]) for row in ws.iter_rows(min_row=2, values_only=True)] == [("Milk", 10), ("Juice", 4)]

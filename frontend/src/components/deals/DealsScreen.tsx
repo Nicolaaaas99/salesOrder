@@ -24,6 +24,8 @@ import { confirmDialog } from "../ConfirmDialog";
 import { notifyBatchesChanged } from "../../utils/usePendingReviewCount";
 import { DealLoadEditor } from "./DealLoadEditor";
 import { VatHover, bothVat } from "../VatHover";
+import { IncExToggle, type VatMode } from "../IncExToggle";
+import { inMode } from "../../utils/priceAdjust";
 import { GroupFilter } from "../GroupFilter";
 import { ProposalsTab } from "../proposals/ProposalsTab";
 import { PickPropDocModal, PropDocChips } from "../proposals/PropDocParts";
@@ -339,6 +341,8 @@ function ContractView({
   // Link a Prop Doc to the ticked (existing) deals, 2026-12-10.
   const [linkingDoc, setLinkingDoc] = useState(false);
   const [log, setLog] = useState<WriteLogRow[] | null>(null);
+  // Prices shown incl or excl; a click shows the other side (2026-12-11).
+  const [vat, setVat] = useState<VatMode>("I");
   const load = useCallback(() => {
     dealsApi
       .contract(contractId)
@@ -377,6 +381,19 @@ function ContractView({
   };
   const pickable = lines.filter((l) => l.status !== "EXPIRED");
   const allPicked = pickable.length > 0 && pickable.every((l) => picked.has(l.line_id));
+  const vatWord = vat === "E" ? "Excl" : "Incl";
+  const otherSide = vat === "E" ? "I" : "E";
+  /** One price cell: unit or pack, on the toggled side; a click shows the other side. */
+  const priceCell = (p: { incl: number | null; excl: number | null } | null, packSize: number, pack: boolean) => {
+    const v = p ? (vat === "E" ? p.excl : p.incl) : null;
+    return v != null ? (
+      <VatHover incl={p!.incl} excl={p!.excl} packSize={packSize} show={{ side: otherSide, pack }}>
+        {fmtPrice(pack ? inMode("P", v, packSize) : v)}
+      </VatHover>
+    ) : (
+      "—"
+    );
+  };
   const counts = {
     current: c.deal_lines.filter((l) => l.status !== "EXPIRED").length,
     expired: c.deal_lines.filter((l) => l.status === "EXPIRED").length,
@@ -463,6 +480,7 @@ function ContractView({
         </button>
         <input className="input" style={{ width: 220 }} placeholder="Search code / description…" value={q} onChange={(e) => setQ(e.target.value)} />
         <GroupFilter groups={(c.deal_lines ?? []).map((l) => l.item_group ?? "")} value={groups} onChange={setGroups} />
+        <IncExToggle value={vat} onChange={setVat} />
         {(["current", "expired", "all"] as LineFilter[]).map((f) => (
           <button
             key={f}
@@ -507,8 +525,11 @@ function ContractView({
               <th className="px-2 py-1.5">Description</th>
               <th className="px-2 py-1.5">From</th>
               <th className="px-2 py-1.5">To</th>
-              <th className="px-2 py-1.5 text-right">Deal Price</th>
-              <th className="px-2 py-1.5 text-right">List (Incl)</th>
+              <th className="px-2 py-1.5 text-right" title="Units in a pack">Pack Size</th>
+              <th className="px-2 py-1.5 text-right">Deal Unit ({vatWord})</th>
+              <th className="px-2 py-1.5 text-right">Deal Pack ({vatWord})</th>
+              <th className="px-2 py-1.5 text-right">List Unit ({vatWord})</th>
+              <th className="px-2 py-1.5 text-right">List Pack ({vatWord})</th>
               <th className="px-2 py-1.5 text-right">vs List</th>
               <th className="px-2 py-1.5">Status</th>
               <th className="px-2 py-1.5">Proposal Doc</th>
@@ -518,14 +539,16 @@ function ContractView({
           <tbody>
             {lines.length === 0 ? (
               <tr>
-                <td colSpan={11} className="px-2 py-6 text-center text-gray-500">
+                <td colSpan={14} className="px-2 py-6 text-center text-gray-500">
                   No deals here.
                 </td>
               </tr>
             ) : (
               lines.map((l) => {
-                const incl = l.price != null ? (l.mode === "E" ? null : l.price) : null;
-                const vs = incl != null && l.list_incl ? ((incl - l.list_incl) / l.list_incl) * 100 : null;
+                const pack = l.pack_size ?? 1;
+                const deal = l.price != null ? bothVat(l.price, l.mode, l.tax_rate ?? 0) : null;
+                const list = l.list_incl != null ? { incl: l.list_incl, excl: l.list_excl ?? null } : null;
+                const vs = deal && l.list_incl ? ((deal.incl - l.list_incl) / l.list_incl) * 100 : null;
                 return (
                   <tr key={l.line_id} className={`row-hl border-b border-gray-100 ${l.status === "EXPIRED" ? "text-gray-400" : ""}`}>
                     <td className="px-2 py-1">
@@ -544,29 +567,25 @@ function ContractView({
                       )}
                     </td>
                     <td className="px-2 py-1 font-mono">{l.stock_code}</td>
-                    <td className="px-2 py-1 whitespace-nowrap">{l.description}</td>
+                    <td className="px-2 py-1">
+                      <div className="max-w-[200px] truncate" title={l.description}>
+                        {l.description}
+                      </div>
+                    </td>
                     <td className="px-2 py-1 whitespace-nowrap">{shortDate(l.eff)}</td>
                     <td className="px-2 py-1 whitespace-nowrap">{shortDate(l.exp)}</td>
-                    <td className="px-2 py-1 text-right font-mono whitespace-nowrap">
-                      {l.price != null ? (
-                        <VatHover label="Deal price" {...bothVat(l.price, l.mode, l.tax_rate ?? 0)} packSize={l.pack_size ?? 1}>
-                          {fmtPrice(l.price)}
-                        </VatHover>
-                      ) : "—"}{" "}
-                      <span className="text-gray-400">{modeLabel(l.mode)}</span>
+                    <td className="px-2 py-1 text-right">{pack}</td>
+                    <td className="px-2 py-1 text-right font-mono whitespace-nowrap" title={`Loaded in Evolution as an ${modeLabel(l.mode)} unit price`}>
+                      {priceCell(deal, pack, false)}
                       {l.warning && (
                         <span title={l.warning}>
                           <AlertTriangle className="inline w-3 h-3 ml-1 text-amber-600" />
                         </span>
                       )}
                     </td>
-                    <td className="px-2 py-1 text-right font-mono">
-                      {l.list_incl != null ? (
-                        <VatHover label="Price list" incl={l.list_incl} excl={l.list_excl} packSize={l.pack_size ?? 1}>
-                          {fmtPrice(l.list_incl)}
-                        </VatHover>
-                      ) : "—"}
-                    </td>
+                    <td className="px-2 py-1 text-right font-mono whitespace-nowrap">{priceCell(deal, pack, true)}</td>
+                    <td className="px-2 py-1 text-right font-mono whitespace-nowrap">{priceCell(list, pack, false)}</td>
+                    <td className="px-2 py-1 text-right font-mono whitespace-nowrap">{priceCell(list, pack, true)}</td>
                     <td className="px-2 py-1 text-right">{vs != null ? `${vs > 0 ? "+" : ""}${vs.toFixed(1)}%` : ""}</td>
                     <td className="px-2 py-1">
                       <LineStatus status={l.status} />

@@ -22,6 +22,7 @@ export function VatHover({
   packSize,
   children,
   label,
+  show,
 }: {
   incl: number | null | undefined;
   excl: number | null | undefined;
@@ -29,6 +30,11 @@ export function VatHover({
   children: ReactNode;
   /** Optional first line, e.g. "Current" or "New". */
   label?: string;
+  /** Just one price: this VAT side ("I" incl / "E" excl), unit or pack —
+   *  the other side of the column clicked, on screens with a column each
+   *  (Price Lists, contracts, 2026-12-11). Default: the incl / excl x unit /
+   *  pack table. */
+  show?: { side: "I" | "E"; pack: boolean };
 }) {
   const ref = useRef<HTMLSpanElement>(null);
   const [pos, setPos] = useState<{ x: number; y: number; up: boolean } | null>(null);
@@ -75,7 +81,7 @@ export function VatHover({
     <span
       ref={ref}
       role="button"
-      title={pos ? undefined : "Click for incl and excl"}
+      title={pos ? undefined : show ? `Click for ${show.side === "E" ? "excl" : "incl"}` : "Click for incl and excl"}
       className="cursor-pointer underline decoration-dotted decoration-gray-300 underline-offset-2 hover:decoration-gray-500"
       onClick={toggle}
     >
@@ -86,6 +92,20 @@ export function VatHover({
             className="pointer-events-none fixed z-[1000] rounded border border-gray-300 bg-white px-2 py-1 text-[11px] text-gray-800 shadow-lg"
             style={{ left: pos.x, top: pos.y, transform: `translate(-100%, ${pos.up ? "-100%" : "0"})` }}
           >
+            {show ? (
+              <div className="flex items-baseline gap-3 whitespace-nowrap">
+                <span className="font-sans text-gray-500">
+                  {show.pack ? "Pack" : "Unit"} Price {show.side === "E" ? "Excl" : "Incl"}
+                </span>
+                <span className="font-mono font-semibold">
+                  {(() => {
+                    const v = show.side === "E" ? excl : incl;
+                    return v != null ? fmtPrice(show.pack ? inMode("P", v, packSize) : v) : "—";
+                  })()}
+                </span>
+              </div>
+            ) : (
+            <>
             {label && <div className="mb-0.5 font-sans font-semibold text-gray-700">{label}</div>}
             <table className="font-mono">
               <thead>
@@ -100,6 +120,8 @@ export function VatHover({
                 {row("Excl", excl)}
               </tbody>
             </table>
+            </>
+            )}
           </div>,
           document.body,
         )}

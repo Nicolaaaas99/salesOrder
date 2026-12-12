@@ -616,6 +616,8 @@ export type OrderIntakeSummary = {
   from_date: string;
   to_date: string;
   rows: OrderIntakeRow[];
+  /** The categories (item groups) the Category filter offers. */
+  categories: string[];
 };
 
 export type OrderIntakeOrder = Omit<OrderIntakeMetrics, "orders"> & {
@@ -636,10 +638,14 @@ export type OrderIntakeOrder = Omit<OrderIntakeMetrics, "orders"> & {
 export type OrderIntakeDrillFilter = {
   hour?: number | null;
   source?: string | null;
+  /** One agent: the agent x hour cell clicked. */
   user?: string | null;
-  corp_group?: string | null;
-  dist_centre?: string | null;
-  route?: string | null;
+  // The report's ticked filters (2026-12-12); empty / missing = all.
+  users?: string[];
+  corp_groups?: string[];
+  dist_centres?: string[];
+  routes?: string[];
+  categories?: string[];
 };
 
 // ---------- Order Channels (Order Intake → Order Channels view) ----------

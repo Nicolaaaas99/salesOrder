@@ -575,6 +575,8 @@ class OrderIntakeSummary(BaseModel):
     from_date: date
     to_date: date
     rows: List[OrderIntakeRow] = []
+    # The categories (item groups) the Category filter offers (2026-12-12).
+    categories: List[str] = []
 
 
 class OrderIntakeOrder(BaseModel):

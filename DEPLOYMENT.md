@@ -18,10 +18,23 @@ and "the app is live".
 
 Order matters where noted. Everything else can be done in any order.
 
+### Next release: pricing screen changes, Order Intake category + tick-box filters
+**SQL first, then the app** (the Order Intake report calls the function with a new parameter:
+the new app on the old function, or the old app on the new one, makes the report fail).
+- [ ] Re-run `backend/sql/create_views.sql` (safe to re-run). `_fn_SOOrderIntake` gains a third
+      parameter `@cats` (category filter). The grants template now also covers the three Proposal
+      Document tables (only matters if the app's login isn't db_owner).
+- [ ] Verify: `SELECT COUNT(*) FROM [SOAssistant].dbo._fn_SOOrderIntake(CAST(GETDATE() AS date), CAST(GETDATE() AS date), NULL);`
+      runs, and with `N'|Milk|'` instead of `NULL` gives fewer (or the same) orders.
+- [ ] `pip install -r requirements.txt` (nothing new expected), then `deploy.ps1`.
+- [ ] Check: Analytics → Order Intake shows the Category drop-down; ticking two DCs / agents works.
+
 ### Release 2026-12-11 — Price Enquiry, "Update Evolution on", Proposal Documents (EDI shipped switched off)
 **Python package first, then SQL, then the app.**
-- [ ] **Install the new Python package BEFORE deploy.ps1** (the backend loads it at start-up; without it
-      the backend won't start): `C:\inetpub\salesOrder\backend\.venv\Scripts\python.exe -m pip install "fpdf2>=2.8,<3"`
+- [x] **Install the new Python packages BEFORE deploy.ps1** (fpdf2 and httpx; the backend loads them at
+      start-up, and without them it won't start and login hangs on "Signing in…"). Always install the
+      whole list: `cd C:\inetpub\salesOrder\backend` then
+      `.\.venv\Scripts\python.exe -m pip install -r requirements.txt` (done on the server 2026-12-11)
 - [ ] Re-run `backend/sql/create_views.sql` (safe to re-run). It adds: `_tb_SOPriceBatch.dEvoDate`
       ("Update Evolution on"); the new `_sp_SOApplyScheduledPrices` (writes a batch on its "Update
       Evolution on" day) and `_fn_SOCustomerPriceAsOf` (old price for deliveries before the effective
@@ -125,11 +138,14 @@ Order matters where noted. Everything else can be done in any order.
       Price batches + Price alerts for supervisors / admins; Price review for all —
       moved out of Sales Order Entry).
       On start-up the backend applies any due scheduled prices (logged).
-- [ ] Create the SQL Agent job (template "Pricing module — SQL Agent job" near the
+- [x] Create the SQL Agent job (template "Pricing module — SQL Agent job" near the
       bottom of `create_views.sql`): daily 00:05,
       `EXEC dbo._sp_SOApplyScheduledPrices @AppliedBy = 'SQL Agent'`.
-- [ ] **Disable the old 01:00 zzPriceUpdates price-update job** once the new job is
+      (Done on live 2026-12-12: "SOAssistant - apply scheduled prices", owner sa; test run succeeded.)
+- [x] **Disable the old 01:00 zzPriceUpdates price-update job** once the new job is
       live (keep it, disabled, until the first batch has applied correctly).
+      (Done 2026-12-12: "Price Update" disabled, kept. zzPriceUpdates' 2,256 rows are all
+      dated 24/06/2026 or earlier, so nothing was still due.)
 - [ ] Verify: `SELECT TOP 1 ScheduledChangeID FROM [SOAssistant].dbo._fn_SOCustomerPriceAsOf(CAST(GETDATE() AS date));` runs;
       `EXEC [SOAssistant].dbo._sp_SOApplyScheduledPrices @AppliedBy = 'deploy check';`
       returns one row of zeros.

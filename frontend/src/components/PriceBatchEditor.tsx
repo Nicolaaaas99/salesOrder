@@ -1227,7 +1227,7 @@ export function PriceBatchEditor({
               >
                 Description
               </th>
-              <th rowSpan={2} className="px-2 py-1 text-left border-b border-gray-300">Group</th>
+              <th rowSpan={2} className="px-2 py-1 text-left border-b border-gray-300">Category</th>
               <th rowSpan={2} className="px-2 py-1 text-right border-b border-gray-300">Pack</th>
               <th
                 rowSpan={2}

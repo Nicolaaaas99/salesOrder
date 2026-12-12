@@ -18,6 +18,7 @@ import {
   type PriceListState,
 } from "./PriceEnquiry";
 import { TabBtn } from "./deals/DealsScreen";
+import { CountBadge } from "./CountBadge";
 import { ProposalsTab } from "./proposals/ProposalsTab";
 import { PriceReviewScreen } from "./PriceReviewScreen";
 import { PriceAlertsScreen, type PriceAlertsTab } from "./PriceAlertsScreen";
@@ -82,7 +83,7 @@ export function PricingScreen({
   const [enquiryContract, setEnquiryContract] = useState<{ id: number; lines?: number[] } | null>(null);
   // Price Batches' two tabs (2026-12-10, like Contracts / Deal Loads) and the
   // price list open from either place.
-  const [batchTab, setBatchTab] = useState<BatchTab>("batches");
+  const [batchTab, setBatchTab] = useState<BatchTab>("lists");
   const [plist, setPlist] = useState<PriceListState | null>(null);
   // The Proposal Document open on the Proposal Documents tab: kept here so
   // Back from a list / contract / batch opened from its lines returns to it.
@@ -168,6 +169,7 @@ export function PricingScreen({
           onOpenDealLoad={canDeals ? setDealLoadId : undefined}
           propDocId={propDocId}
           onPropDoc={setPropDocId}
+          badge={batchBadge}
         />
       </div>
     );
@@ -283,14 +285,14 @@ export function PricingScreen({
               onClick={() => setSection("batches")}
             />
           )}
-          {canManage && (
+          {canDeals && (
             <HubCard
-              icon={<Bell className="w-6 h-6" />}
-              iconClass="bg-red-100 text-red-700"
-              title="Price Alerts"
-              badge={badges?.price_alerts ?? 0}
-              description="Wrong prices on orders, invoices and price lists."
-              onClick={() => setSection("alerts")}
+              icon={<HeartHandshake className="w-6 h-6" />}
+              iconClass="bg-emerald-100 text-emerald-700"
+              title="Volume Discount Contracts"
+              badge={dealBadge}
+              description="Load and approve customer and group deals."
+              onClick={() => setSection("deals")}
             />
           )}
           {canManage && (
@@ -302,14 +304,14 @@ export function PricingScreen({
               onClick={() => setSection("enquiry")}
             />
           )}
-          {canDeals && (
+          {canManage && (
             <HubCard
-              icon={<HeartHandshake className="w-6 h-6" />}
-              iconClass="bg-emerald-100 text-emerald-700"
-              title="Volume Discount Contracts"
-              badge={dealBadge}
-              description="Load and approve customer and group deals."
-              onClick={() => setSection("deals")}
+              icon={<Bell className="w-6 h-6" />}
+              iconClass="bg-red-100 text-red-700"
+              title="Price Alerts"
+              badge={badges?.price_alerts ?? 0}
+              description="Wrong prices on orders, invoices and price lists."
+              onClick={() => setSection("alerts")}
             />
           )}
           {canReview && (
@@ -341,7 +343,10 @@ function BatchList({
   onOpenDealLoad,
   propDocId,
   onPropDoc,
+  badge,
 }: {
+  /** Batches waiting for this user (to approve / sent back): the card's badge, on the tab too. */
+  badge: number;
   onOpen: (id: number) => void;
   onBack: () => void;
   /** "pricing.approve": Apply now. */
@@ -475,11 +480,12 @@ function BatchList({
 
       {/* Two tabs, like Contracts / Deal Loads (2026-12-10). */}
       <div className="flex gap-1 border-b border-gray-200">
-        <TabBtn active={tab === "batches"} onClick={() => onTab("batches")}>
-          Price Batches
-        </TabBtn>
         <TabBtn active={tab === "lists"} onClick={() => onTab("lists")}>
           Price Lists
+        </TabBtn>
+        <TabBtn active={tab === "batches"} onClick={() => onTab("batches")}>
+          Price Batches
+          <CountBadge count={badge} title="waiting for you" />
         </TabBtn>
         <TabBtn active={tab === "propdocs"} onClick={() => onTab("propdocs")}>
           Proposal Documents
@@ -627,9 +633,18 @@ function BatchList({
   );
 }
 
-function NewBatchModal({ onClose, onCreated }: { onClose: () => void; onCreated: (id: number) => void }) {
+export function NewBatchModal({
+  onClose,
+  onCreated,
+  initialLists = [],
+}: {
+  onClose: () => void;
+  onCreated: (id: number) => void;
+  /** Lists ticked to start with (a price list's Add Lines, 2026-12-11). */
+  initialLists?: number[];
+}) {
   const [lists, setLists] = useState<PriceListOption[]>([]);
-  const [picked, setPicked] = useState<number[]>([]);
+  const [picked, setPicked] = useState<number[]>(initialLists);
   const [search, setSearch] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
   const [effective, setEffective] = useState(nextBusinessDay());

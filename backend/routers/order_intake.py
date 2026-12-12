@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 import schemas
 from auth import get_current_user, require_min_role, require_right
 from database import get_db
+from services import price_lists as pl
 from services import short_cache
 
 logger = logging.getLogger(__name__)
@@ -41,7 +42,11 @@ MAX_RANGE_DAYS = 31
 CACHE_TTL_SECONDS = 60
 CACHE_NS = "order_intake"
 
-_FN = "[SOAssistant].dbo._fn_SOOrderIntake(:from_date, :to_date)"
+# :cats = '|Milk|Juice|' (only lines in those categories) or NULL (every line).
+_FN = "[SOAssistant].dbo._fn_SOOrderIntake(:from_date, :to_date, :cats)"
+
+# The Category filter offers the pricing module's categories (item groups).
+CATEGORIES = pl.ITEM_GROUPS
 
 _METRICS_SQL = """
     COUNT(*)                AS orders,
@@ -79,12 +84,21 @@ ORDERS_SQL = f"""
     FROM {_FN}
     WHERE (:hour IS NULL OR CreatedHour = :hour)
       AND (:source IS NULL OR OrderSource = :source)
-      AND (:user_name IS NULL OR UserName = :user_name)
-      AND (:corp_group IS NULL OR CorpGroup = :corp_group)
-      AND (:dist_centre IS NULL OR DistCentre = :dist_centre)
-      AND (:route IS NULL OR Route = :route)
     ORDER BY CreatedAt
 """
+
+
+def cats_param(categories: Optional[List[str]]) -> Optional[str]:
+    """'|Milk|Juice|' for the function's @cats, or None for every line.
+    Only known categories (case-insensitive) — anything else is refused."""
+    picked = sorted({c.strip() for c in (categories or []) if c and c.strip()})
+    if not picked:
+        return None
+    known = {c.lower(): c for c in CATEGORIES}
+    bad = [c for c in picked if c.lower() not in known]
+    if bad:
+        raise HTTPException(400, f"Unknown category: {', '.join(bad)}")
+    return "|" + "|".join(sorted({known[c.lower()] for c in picked})) + "|"
 
 
 def resolve_range(from_date: Optional[date], to_date: Optional[date]) -> Tuple[date, date]:
@@ -130,9 +144,9 @@ def _pending(r) -> dict:
     )
 
 
-def _fetch_summary(db: Session, frm: date, to: date) -> List[schemas.OrderIntakeRow]:
+def _fetch_summary(db: Session, frm: date, to: date, cats: Optional[str] = None) -> List[schemas.OrderIntakeRow]:
     rows = db.execute(
-        text(SUMMARY_SQL), {"from_date": frm, "to_date": to}
+        text(SUMMARY_SQL), {"from_date": frm, "to_date": to, "cats": cats}
     ).mappings().all()
     return [
         schemas.OrderIntakeRow(
@@ -154,34 +168,34 @@ def _fetch_summary(db: Session, frm: date, to: date) -> List[schemas.OrderIntake
 def order_intake_summary(
     from_date: Optional[date] = Query(None, alias="from"),
     to_date: Optional[date] = Query(None, alias="to"),
+    category: List[str] = Query([]),
     db: Session = Depends(get_db),
 ):
     """Rows grouped by (date, hour, source, app screen, user, corp group, DC,
-    route).
+    route), for the ticked categories (none = every line).
     A few hundred rows at most — the frontend pivots and filters them."""
     frm, to = resolve_range(from_date, to_date)
+    cats = cats_param(category)
     rows = short_cache.get_or_compute(
-        CACHE_NS, (frm, to), CACHE_TTL_SECONDS,
-        lambda: _fetch_summary(db, frm, to),
+        CACHE_NS, (frm, to, cats), CACHE_TTL_SECONDS,
+        lambda: _fetch_summary(db, frm, to, cats),
     )
-    return schemas.OrderIntakeSummary(from_date=frm, to_date=to, rows=rows)
+    return schemas.OrderIntakeSummary(from_date=frm, to_date=to, rows=rows, categories=list(CATEGORIES))
 
 
 def _fetch_orders(
     db: Session, frm: date, to: date,
-    hour: Optional[int], source: Optional[str],
-    user_name: Optional[str], corp_group: Optional[str],
-    dist_centre: Optional[str] = None, route: Optional[str] = None,
+    hour: Optional[int] = None, source: Optional[str] = None, cats: Optional[str] = None,
 ):
     return db.execute(
         text(ORDERS_SQL),
-        {
-            "from_date": frm, "to_date": to, "hour": hour,
-            "source": source or None, "user_name": user_name or None,
-            "corp_group": corp_group or None,
-            "dist_centre": dist_centre or None, "route": route or None,
-        },
+        {"from_date": frm, "to_date": to, "hour": hour, "source": source or None, "cats": cats},
     ).mappings().all()
+
+
+def _picked(values: List[str]) -> set:
+    """The ticked values of a multi-pick filter ('' ignored); empty = all."""
+    return {v for v in values if v}
 
 
 @router.get("/orders", response_model=List[schemas.OrderIntakeOrder])
@@ -190,15 +204,26 @@ def order_intake_orders(
     to_date: Optional[date] = Query(None, alias="to"),
     hour: Optional[int] = Query(None, ge=0, le=23),
     source: Optional[str] = Query(None),
-    user: Optional[str] = Query(None),
-    corp_group: Optional[str] = Query(None),
-    dist_centre: Optional[str] = Query(None),
-    route: Optional[str] = Query(None),
+    # Multi-pick filters (2026-12-12): repeat the key for each ticked value.
+    user: List[str] = Query([]),
+    corp_group: List[str] = Query([]),
+    dist_centre: List[str] = Query([]),
+    route: List[str] = Query([]),
+    category: List[str] = Query([]),
     db: Session = Depends(get_db),
 ):
-    """The individual orders behind one chart bar / table cell."""
+    """The individual orders behind one chart bar / table cell. Hour, source
+    and category narrow the query; the other filters are applied to its rows
+    (one day to a month of orders, on a click only)."""
     frm, to = resolve_range(from_date, to_date)
-    rows = _fetch_orders(db, frm, to, hour, source, user, corp_group, dist_centre, route)
+    users, groups, dcs, routes = _picked(user), _picked(corp_group), _picked(dist_centre), _picked(route)
+    rows = [
+        r for r in _fetch_orders(db, frm, to, hour, source, cats_param(category))
+        if (not users or (r["UserName"] or "SDK").strip() in users)
+        and (not groups or r["CorpGroup"] in groups)
+        and (not dcs or r["DistCentre"] in dcs)
+        and (not routes or r["Route"] in routes)
+    ]
     return [
         schemas.OrderIntakeOrder(
             order_no=r["OrderNum"] or "",
@@ -228,9 +253,56 @@ def order_intake_orders(
     ]
 
 
+# Export (2026-12-12): one row per order AND category, so the category can be
+# a column. The orders come from the function (all lines); their DC lines are
+# then summed per category with the function's rules: the same DC warehouses
+# (keep in step with @dcs in _fn_SOOrderIntake) and Lost on archived orders
+# only, never below 0 per line. An order's category rows add up to the order.
+# Category = the item group; items without one show 'No category'.
+EXPORT_SQL = f"""
+SET NOCOUNT ON;
+IF OBJECT_ID('tempdb..#intake') IS NOT NULL DROP TABLE #intake;
+SELECT * INTO #intake FROM {_FN};
+SELECT F.CreatedAt, F.CreatedHour, F.OrderNum, F.OrderSource, F.AppScreen, F.UserName,
+       F.DistCentre, F.Route, F.CorpGroup, F.CustomerAccount, F.CustomerName, F.DocState,
+       C.Category, C.OrderedQty, C.OrderedLitres, C.OrderedExclAmnt,
+       C.InvoicedQty, C.InvoicedLitres, C.InvoicedExclAmnt,
+       C.LostQty, C.LostLitres, C.LostExclAmnt
+FROM #intake F
+JOIN (
+    SELECT LIN.iInvoiceID AS AutoIndex,
+           ISNULL(G.StGroup COLLATE DATABASE_DEFAULT, 'No category') AS Category,
+           SUM(LIN.fQuantity) AS OrderedQty,
+           SUM(STK.ulIISize * LIN.fQuantity) AS OrderedLitres,
+           SUM(LIN.fQuantityLineTotExcl) AS OrderedExclAmnt,
+           SUM(LIN.fQtyProcessed) AS InvoicedQty,
+           SUM(STK.ulIISize * LIN.fQtyProcessed) AS InvoicedLitres,
+           SUM(LIN.fQtyProcessedLineTotExcl) AS InvoicedExclAmnt,
+           SUM(CASE WHEN O.DocState = 4 AND LIN.fQuantity > LIN.fQtyProcessed
+                    THEN LIN.fQuantity - LIN.fQtyProcessed ELSE 0 END) AS LostQty,
+           SUM(CASE WHEN O.DocState = 4 AND LIN.fQuantity > LIN.fQtyProcessed
+                    THEN STK.ulIISize * (LIN.fQuantity - LIN.fQtyProcessed) ELSE 0 END) AS LostLitres,
+           SUM(CASE WHEN O.DocState = 4 AND LIN.fQuantityLineTotExcl > LIN.fQtyProcessedLineTotExcl
+                    THEN LIN.fQuantityLineTotExcl - LIN.fQtyProcessedLineTotExcl ELSE 0 END) AS LostExclAmnt
+    FROM #intake O
+    JOIN [BA_00_LPD_CON].dbo._btblInvoiceLines LIN ON LIN.iInvoiceID = O.AutoIndex
+    JOIN [BA_00_LPD_CON].dbo.StkItem STK ON STK.StockLink = LIN.iStockCodeID
+    OUTER APPLY (
+        SELECT TOP 1 GRP.StGroup
+        FROM [BA_00_LPD_CON].dbo._etblStockDetails DET
+        JOIN [BA_00_LPD_CON].dbo.GrpTbl GRP ON GRP.idGrpTbl = DET.GroupID
+        WHERE DET.StockID = LIN.iStockCodeID AND DET.WhseID < 1
+        ORDER BY DET.WhseID DESC
+    ) G
+    WHERE LIN.iWarehouseID IN (48, 62, 49, 61)
+    GROUP BY LIN.iInvoiceID, ISNULL(G.StGroup COLLATE DATABASE_DEFAULT, 'No category')
+) C ON C.AutoIndex = F.AutoIndex
+ORDER BY F.CreatedAt, F.OrderNum, C.Category;
+"""
+
 EXPORT_HEADERS = [
     "CreatedAt", "Hour", "OrderNum", "OrderSource", "AppScreen", "Agent",
-    "DistCentre", "Route", "CorpGroup", "CustomerAccount", "CustomerName",
+    "DistCentre", "Route", "CorpGroup", "Category", "CustomerAccount", "CustomerName",
     "OrderedQty", "OrderedLitres", "OrderedExclAmnt",
     "InvoicedQty", "InvoicedLitres", "InvoicedExclAmnt",
     "LostQty", "LostLitres", "LostExclAmnt",
@@ -244,12 +316,13 @@ def order_intake_export(
     to_date: Optional[date] = Query(None, alias="to"),
     db: Session = Depends(get_db),
 ):
-    """Order-level Excel export for the range (one row per order)."""
+    """Excel export for the range: one row per order and category (an
+    order's category rows add up to the order; count orders by OrderNum)."""
     from openpyxl import Workbook
     from openpyxl.styles import Font
 
     frm, to = resolve_range(from_date, to_date)
-    rows = _fetch_orders(db, frm, to, None, None, None, None)
+    rows = db.execute(text(EXPORT_SQL), {"from_date": frm, "to_date": to, "cats": None}).mappings().all()
 
     wb = Workbook()
     ws = wb.active
@@ -263,7 +336,7 @@ def order_intake_export(
         ws.append([
             r["CreatedAt"], int(r["CreatedHour"]), r["OrderNum"], r["OrderSource"],
             r["AppScreen"] or "", (r["UserName"] or "SDK").strip(),
-            r["DistCentre"], r["Route"], r["CorpGroup"],
+            r["DistCentre"], r["Route"], r["CorpGroup"], r["Category"],
             r["CustomerAccount"], (r["CustomerName"] or "").strip(),
             _f(r["OrderedQty"]), _f(r["OrderedLitres"]), _f(r["OrderedExclAmnt"]),
             _f(r["InvoicedQty"]), _f(r["InvoicedLitres"]), _f(r["InvoicedExclAmnt"]),
@@ -271,7 +344,7 @@ def order_intake_export(
             pend["pending_qty"], pend["pending_litres"], pend["pending_excl"],
             "Unprocessed" if int(r["DocState"] or 0) == 1 else "Processed",
         ])
-    for i, width in enumerate((19, 6, 16, 13, 18, 16, 14, 14, 14, 16, 40, 11, 13, 15, 11, 13, 15, 11, 13, 15, 11, 13, 15, 11)):
+    for i, width in enumerate((19, 6, 16, 13, 18, 16, 14, 14, 14, 12, 16, 40, 11, 13, 15, 11, 13, 15, 11, 13, 15, 11, 13, 15, 11)):
         ws.column_dimensions[chr(ord("A") + i)].width = width
     ws.freeze_panes = "A2"
 

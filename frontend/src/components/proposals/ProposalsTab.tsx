@@ -549,7 +549,7 @@ function ProposalScreen({
               <tr className="border-b border-gray-200">
                 <th className={TH}>Code</th>
                 <th className={TH}>Description</th>
-                <th className={TH}>Group</th>
+                <th className={TH}>Category</th>
                 <th className={`${TH} text-right`}>Pack</th>
                 <th className={TH}>Price List</th>
                 <th className={`${TH} text-right`}>Price (Incl)</th>
