@@ -320,3 +320,103 @@ def price_check(db: Session, account: str, stock_codes: Optional[List[str]], on_
                     "item_group": it.get("item_group") or "",
                     "pack_size": it["pack_size"], "tax_rate": it["tax_rate"], "rows": rows})
     return {**_head(cl), "date": day, "items": out}
+
+
+# ---------------------------------------------------------------------------
+# Item prices: one item (or a category) on every price list (2026-12-12, 2e)
+# ---------------------------------------------------------------------------
+
+MAX_ITEM_PRICES = 150     # the biggest category (Yoghurt) is ~70 items
+
+
+def pricing_items(db: Session) -> List[dict]:
+    """Every item the module prices (the By Item picker)."""
+    from services import deals as dl
+    return [{"stock_id": i["stock_id"], "code": i["code"], "description": i["description"],
+             "item_group": i["item_group"]} for i in dl._items(db)]
+
+
+def item_prices(db: Session, codes: Optional[List[str]], group: Optional[str], on_date: date) -> dict:
+    """For each item (picked by code, or every item of a category): its price
+    on every price list in 01.HOF_MAK / 01.HOF_POL with the list's customer
+    count, the lists it isn't priced on, prices waiting to reach Evolution,
+    and the deals running on `on_date` (with how many customers each covers).
+    Read-only; on a click."""
+    from services import deals as dl
+    want = {c.strip() for c in (codes or []) if c and c.strip()}
+    grp = (group or "").strip()
+    if not want and not grp:
+        raise HTTPException(400, "Pick an item or a category.")
+    items = [i for i in dl._items(db) if i["code"] in want or (grp and i["item_group"] == grp)]
+    if len(items) > MAX_ITEM_PRICES:
+        raise HTTPException(400, f"{len(items)} items: pick at most {MAX_ITEM_PRICES} (one category or a few items).")
+    day = on_date.isoformat()
+    if not items:
+        return {"date": day, "items": []}
+    sids = [i["stock_id"] for i in items]
+    lists = {int(l["id"]): l for l in pl.list_price_lists(db)}
+
+    # Price rows (a list can hold duplicate rows: the first priced one counts).
+    prices: Dict[int, Dict[int, Dict[str, dict]]] = {}
+    for r in db.execute(text(
+        """
+        SELECT P.iStockID, P.iPriceListNameID, P.iWarehouseID, P.fInclPrice, P.fExclPrice
+        FROM dbo._etblPriceListPrices P
+        WHERE P.iStockID IN :sids AND P.iWarehouseID IN (:mak, :pol)
+        """).bindparams(bindparam("sids", expanding=True)),
+            {"sids": sids, "mak": pl.WHSE_MAK, "pol": pl.WHSE_POL}).mappings().all():
+        w = "MAK" if int(r["iWarehouseID"]) == pl.WHSE_MAK else "POL"
+        slot = prices.setdefault(int(r["iStockID"]), {}).setdefault(int(r["iPriceListNameID"]), {})
+        incl, excl = float(r["fInclPrice"] or 0), float(r["fExclPrice"] or 0)
+        if w not in slot or (slot[w]["incl"] <= 0 < incl):
+            slot[w] = {"whse": WHSE[w][1], "key": w, "incl": incl, "excl": excl}
+
+    sched: Dict[int, Dict[int, List[dict]]] = {}
+    for r in db.execute(text(
+        f"""
+        SELECT C.iStockID, C.iPriceListID, C.fNewPriceIncl, C.fNewPriceExcl, B.idBatch, B.cStatus, B.dEffectiveDate
+        FROM {pl.T_CHANGE} C JOIN {pl.T_BATCH} B ON B.idBatch = C.idBatch
+        WHERE C.iStockID IN :sids AND C.dtAppliedAt IS NULL AND B.cStatus IN ('DRAFT', 'SUBMITTED', 'SCHEDULED')
+        ORDER BY B.dEffectiveDate, B.idBatch
+        """).bindparams(bindparam("sids", expanding=True)), {"sids": sids}).mappings().all():
+        sched.setdefault(int(r["iStockID"]), {}).setdefault(int(r["iPriceListID"]), []).append({
+            "batch_id": int(r["idBatch"]), "status": r["cStatus"], "effective_date": _day(r["dEffectiveDate"]),
+            "new_incl": float(r["fNewPriceIncl"]), "new_excl": float(r["fNewPriceExcl"])})
+
+    deals: Dict[int, List[dict]] = {}
+    for d in db.execute(text(
+        """
+        SELECT AD.iStockID, AD.DealType, AD.iVDID, AD.iVDLnID, AD.dEffDate, AD.dExpDate,
+               AD.fPriceDiscIncl, AD.fPriceDiscExcl,
+               MIN(AD.Account) AS Account, MIN(AD.CustGroup) AS CustGroup, COUNT(DISTINCT AD.DCLink) AS Customers
+        FROM [SOAssistant].dbo._vw_SOActiveDeals AD
+        WHERE AD.iStockID IN :sids AND AD.dEffDate <= :d AND AD.dExpDate >= :d
+        GROUP BY AD.iStockID, AD.DealType, AD.iVDID, AD.iVDLnID, AD.dEffDate, AD.dExpDate,
+                 AD.fPriceDiscIncl, AD.fPriceDiscExcl
+        ORDER BY AD.iStockID, AD.DealType, AD.dEffDate DESC
+        """).bindparams(bindparam("sids", expanding=True)), {"sids": sids, "d": on_date}).mappings().all():
+        group_deal = d["DealType"] != "Customer Deal"
+        deals.setdefault(int(d["iStockID"]), []).append({
+            "kind": "GROUP_DEAL" if group_deal else "CUSTOMER_DEAL",
+            "contract_id": int(d["iVDID"]), "line_id": int(d["iVDLnID"]),
+            "target": (d["CustGroup"] if group_deal else d["Account"]) or "",
+            "customers": int(d["Customers"] or 0),
+            "from": _day(d["dEffDate"]), "to": _day(d["dExpDate"]),
+            "incl": float(d["fPriceDiscIncl"]), "excl": float(d["fPriceDiscExcl"])})
+
+    out = []
+    for it in sorted(items, key=lambda i: (i["item_group"] or "", i["code"])):
+        sid = it["stock_id"]
+        mine, waiting = prices.get(sid, {}), sched.get(sid, {})
+        on_lists, not_priced = [], []
+        for lid, l in sorted(lists.items(), key=lambda kv: kv[1]["name"].lower()):
+            wp = [p for p in (mine.get(lid, {}).get(k) for k in WHSE) if p and p["incl"] > 0]
+            if wp or waiting.get(lid):
+                on_lists.append({"list_id": lid, "name": l["name"], "customers": int(l["customers"] or 0),
+                                 "whse_prices": wp, "scheduled": waiting.get(lid, [])})
+            elif l["customers"]:
+                not_priced.append({"list_id": lid, "name": l["name"], "customers": int(l["customers"])})
+        out.append({"stock_id": sid, "code": it["code"], "description": it["description"],
+                    "item_group": it["item_group"], "pack_size": it["pack_size"], "tax_rate": it["tax_rate"],
+                    "lists": on_lists, "not_priced": not_priced, "deals": deals.get(sid, [])})
+    return {"date": day, "items": out}

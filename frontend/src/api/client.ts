@@ -73,6 +73,8 @@ import type {
   OtherBatchPrice,
   PriceCheck,
   PriceCheckItems,
+  PricingItem,
+  ItemPrices,
   PriceListView,
   PriceBatchSave,
   PriceBatchStatus,
@@ -87,6 +89,22 @@ import type {
 
 // Serialize array params as repeated keys (`states=1&states=3`) rather than
 // axios's default `states[]=…` form, so FastAPI's `List[int]` reads them.
+/** A PDF the server makes (needs the login header, so not a plain link):
+ *  the tab is opened first so popup blockers allow it, then shows the file. */
+export async function openPdf(url: string, params: Record<string, unknown>) {
+  const tab = window.open("", "_blank");
+  try {
+    const resp = await http.get<Blob>(url, { params, responseType: "blob" });
+    const blobUrl = URL.createObjectURL(new Blob([resp.data], { type: "application/pdf" }));
+    if (tab) tab.location.href = blobUrl;
+    else window.open(blobUrl, "_blank");
+    window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+  } catch (e) {
+    tab?.close();
+    throw e;
+  }
+}
+
 export const http = axios.create({
   baseURL: "/api",
   paramsSerializer: (params) => {
@@ -530,6 +548,16 @@ export const api = {
         params: { account, stock_codes: stockCodes, on_date: onDate, warehouse },
       })
       .then((r) => r.data),
+  /** Price Enquiry → By Item (2026-12-12): the items, then one item / a
+   *  category on every price list and running deal. */
+  listPricingItems: () => http.get<PricingItem[]>("/pricing/items").then((r) => r.data),
+  itemPrices: (codes: string[], group: string | null, onDate: string) =>
+    http
+      .get<ItemPrices>("/pricing/item-prices", { params: { code: codes, group: group || undefined, on_date: onDate } })
+      .then((r) => r.data),
+  /** A4 print of a price list (PDF in a new tab), incl or excl as on screen. */
+  printPriceList: (listId: number, vat: "I" | "E", groups: string[]) =>
+    openPdf(`/pricing/price-lists/${listId}/print`, { vat, group: groups }),
   getPricingCatalog: (priceListIds: number[]) =>
     http
       .get<{ item_groups: string[]; items: CatalogItem[] }>("/pricing/catalog", {

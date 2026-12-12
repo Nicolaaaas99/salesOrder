@@ -455,6 +455,18 @@ After scenarios 2 and 3 (deals loaded incl and excl):
 
 ---
 
+## 18. Deal Editor Keys, Search And Print
+
+1. New Deal for **BOX005**. Type a price on a line, press **Arrow Down** / **Arrow Up**.
+   - [ ] The cursor moves to the price box on the line below / above; nothing typed changes.
+   - [ ] In a **From** or **To** date box, Arrow Down / Up moves to the same date column on the next line (it doesn't change the date).
+2. Type **juice** in the search box.
+   - [ ] Only juice lines, with **"N of M lines"**. Lines hidden by the search keep their prices and are saved.
+3. Open BOX005's contract → **Print** (with Incl, then Excl).
+   - [ ] A PDF with the company, the contract, "Customer: BOX005", printed on / by on every page; running and future deals by category; an excl deal shows its incl as the app charges it (e.g. 28,33333 excl → 32,58332 incl).
+
+---
+
 ### When You're Done
 
 1. Run `reset_deal_test_data.sql` with `@Go = 1`. It undoes every deal change the app made in Evolution and deletes the loads.

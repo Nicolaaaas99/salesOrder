@@ -28,6 +28,9 @@ the new app on the old function, or the old app on the new one, makes the report
       runs, and with `N'|Milk|'` instead of `NULL` gives fewer (or the same) orders.
 - [ ] `pip install -r requirements.txt` (nothing new expected), then `deploy.ps1`.
 - [ ] Check: Analytics → Order Intake shows the Category drop-down; ticking two DCs / agents works.
+- [ ] Pricing round 2, Phase 2 (same deploy, **no SQL**): editor keys / search, Price Enquiry warehouse
+      lines and **By Item**, **Print** on a price list and a contract (PDF; fpdf2 is already installed).
+      Check: Price Batches → Price Lists → a list → Print opens a PDF.
 
 ### Release 2026-12-11 — Price Enquiry, "Update Evolution on", Proposal Documents (EDI shipped switched off)
 **Python package first, then SQL, then the app.**

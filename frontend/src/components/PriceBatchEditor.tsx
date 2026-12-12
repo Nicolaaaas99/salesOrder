@@ -265,7 +265,10 @@ export function PriceBatchEditor({
     return items.filter(
       (it) =>
         (groups.size === 0 || groups.has(it.item_group)) &&
-        (!q || it.code.toLowerCase().includes(q) || it.description.toLowerCase().includes(q)) &&
+        // Code, description or category (2026-12-12). Only hides lines:
+        // buildSave() walks every item, so a hidden price is still saved.
+        (!q || it.code.toLowerCase().includes(q) || it.description.toLowerCase().includes(q)
+          || (it.item_group ?? "").toLowerCase().includes(q)) &&
         // A search looks through every item, even with "only items with a
         // new price" ticked — otherwise searching for an item to price finds nothing.
         (!changedOnly ||
@@ -1008,11 +1011,15 @@ export function PriceBatchEditor({
         {/* Which items */}
         <input
           className="input"
-          style={{ width: 150 }}
-          placeholder="Search item…"
+          style={{ width: 170 }}
+          placeholder="Search code, item, category…"
+          title="Filters the lines by code, description or category. Hidden lines keep their prices and are saved."
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
+        <span className="text-gray-500 whitespace-nowrap" title="Lines shown / all lines. Hidden lines are still saved.">
+          {visible.length} of {items.length} lines
+        </span>
         <GroupFilter groups={itemGroups} value={groups} onChange={setGroups} />
         <label className="inline-flex items-center gap-1 cursor-pointer" title="Only lines that have a new price">
           <input type="checkbox" checked={changedOnly} onChange={(e) => setChangedOnly(e.target.checked)} />
@@ -1411,12 +1418,15 @@ export function PriceBatchEditor({
                                   if (r < 0 || r >= visible.length) break;
                                   if (focusCell(r, col)) break;
                                 }
-                              } else if (e.key === "Enter" || e.key === "ArrowDown") {
+                              } else if (e.key === "Enter" || e.key === "ArrowDown" || e.key === "ArrowUp") {
+                                // Same column, the line below / above, like Excel;
+                                // lines the item isn't priced on (no box) are skipped.
+                                // Moving only moves focus: no value changes.
                                 e.preventDefault();
-                                focusCell(rowIdx + 1, colIdx);
-                              } else if (e.key === "ArrowUp") {
-                                e.preventDefault();
-                                focusCell(rowIdx - 1, colIdx);
+                                const step = e.key === "ArrowUp" ? -1 : 1;
+                                for (let r = rowIdx + step; r >= 0 && r < visible.length; r += step) {
+                                  if (focusCell(r, colIdx)) break;
+                                }
                               }
                             }}
                           />

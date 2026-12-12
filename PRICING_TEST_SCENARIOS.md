@@ -633,3 +633,26 @@ The maths is covered by `backend/tests/test_incl_excl_loads.py` (screen, backend
    - [ ] **WARN**; D5 lists it as **DIFFERENT NOW**. Put it back (or re-run the batch).
 
 ---
+
+## 19. Screens: Keys, Search, Warehouses, By Item, Print
+
+1. **Batch editor keys.** New batch on **Shoprite + Boxer**. Type a price in the Boxer column of a line, then press **Arrow Down** three times and **Arrow Up** once.
+   - [ ] The cursor stays in the **Boxer** column, one line at a time. No price changes, and the typed one is still there.
+   - [ ] On a line where the item isn't on Boxer (no box), the arrow skips to the next line that has one. **Tab** still goes across the lists.
+2. **Batch editor search.** Type **yog** in the search box.
+   - [ ] Only yoghurt lines show and it says e.g. **"66 of 211 lines"**. Typing a category name (**Juice**) works too.
+   - [ ] Type a price on a line, search for something else so that line is hidden, then **Save**, close and reopen: the hidden line's price is saved.
+3. **Customer Prices: warehouses.** Price Enquiry → By Customer, **SHO24D**.
+   - [ ] There's no warehouse dropdown next to the customer. An item with the same price in both warehouses shows **one** price-list line, Whse **MAK + POL**.
+   - [ ] Item **020** (different price in 01.HOF_POL, scenario 10) shows **two** lines, amber, marked **≠ differs**.
+   - [ ] The warehouse tick-box next to the search still hides a warehouse, without loading again.
+4. **Price list: warehouses.** Price Batches → Price Lists → **Shoprite**.
+   - [ ] Same as above: one line per item, two amber lines for 020.
+5. **By Item.** Price Enquiry → **By Item**, pick **120**.
+   - [ ] Every price list with its price, customers and **MAK + POL**; lists with customers but no price under **Not priced**.
+   - [ ] Running deals for 120 with the number of customers each covers; the contract opens on a click.
+   - [ ] Pick the category **Yoghurt** instead: every yoghurt item, one block each.
+6. **Print a price list.** Shoprite price list → **Print**, with **Excl** ticked and the category **Milk** picked.
+   - [ ] A PDF opens: company, "Price list: Shoprite", "Prices excl VAT", printed on / by on **every** page, only Milk items, unit and pack price excl.
+
+---

@@ -1382,6 +1382,43 @@ export type PriceCheckItems = PriceCheckHead & {
   items: { stock_id: number; code: string; description: string; item_group: string }[];
 };
 
+/** Price Enquiry → By Item (2026-12-12, services/price_enquiry.item_prices). */
+export type PricingItem = { stock_id: number; code: string; description: string; item_group: string };
+export type WhsePrice = InclExclPair & { whse: string; key: string };
+export type ItemPrices = {
+  date: string;
+  items: {
+    stock_id: number;
+    code: string;
+    description: string;
+    item_group: string;
+    pack_size: number;
+    tax_rate: number;
+    /** Lists with a price above 0 (or a price waiting to reach Evolution). */
+    lists: {
+      list_id: number;
+      name: string;
+      customers: number;
+      whse_prices: WhsePrice[];
+      scheduled: { batch_id: number; status: string; effective_date: string; new_incl: number; new_excl: number }[];
+    }[];
+    /** Lists with customers where the item has no price (0,00 or no row). */
+    not_priced: { list_id: number; name: string; customers: number }[];
+    /** Deals running on the date, with the customers each one covers. */
+    deals: {
+      kind: "CUSTOMER_DEAL" | "GROUP_DEAL";
+      contract_id: number;
+      line_id: number;
+      target: string;
+      customers: number;
+      from: string;
+      to: string;
+      incl: number;
+      excl: number;
+    }[];
+  }[];
+};
+
 export type PriceChangeInput = {
   price_list_id: number;
   stock_id: number;

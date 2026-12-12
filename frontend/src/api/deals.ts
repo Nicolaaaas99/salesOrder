@@ -1,7 +1,7 @@
 /**
  * Volume Discount Contracts API (backend routers/deals.py, services/deals.py).
  */
-import { http } from "./client";
+import { http, openPdf } from "./client";
 
 export type TargetType = "CUSTOMER" | "GROUP";
 export type InclExcl = "I" | "E";
@@ -219,6 +219,9 @@ export const dealsApi = {
   contracts: (q?: string) => http.get<ContractSummary[]>("/deals/contracts", { params: { q } }).then((r) => r.data),
   contract: (id: number) => http.get<ContractDetail>(`/deals/contracts/${id}`).then((r) => r.data),
   contractLog: (id: number) => http.get<WriteLogRow[]>(`/deals/contracts/${id}/log`).then((r) => r.data),
+  /** A4 print of the contract's deals running on / after onDate (PDF in a new tab). */
+  printContract: (id: number, vat: "I" | "E", onDate?: string) =>
+    openPdf(`/deals/contracts/${id}/print`, { vat, on_date: onDate }),
   createContract: (body: { target_type: TargetType; target_id: number; name: string; on_hold: boolean; description: string }) =>
     http.post<ContractDetail>("/deals/contracts", body).then((r) => r.data),
   updateContract: (id: number, body: { name: string; on_hold: boolean; description: string }) =>

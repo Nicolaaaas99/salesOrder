@@ -248,17 +248,26 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
     }
   }
 
-  /** Enter / arrow down / arrow up in a price box moves to the next / previous item's box. */
-  function moveFrom(ev: React.KeyboardEvent<HTMLInputElement>, idx: number) {
+  /** Enter / Arrow Down / Arrow Up in a line's box (price, From, To) moves to
+   *  the same column on the line below / above, like Excel (2026-12-12);
+   *  lines without that box are skipped. Only the focus moves: no value
+   *  changes (a date box commits what was typed when it loses focus, as on
+   *  Tab). The boxes carry data-field="deal-<column>:<row>". */
+  function moveInGrid(ev: React.KeyboardEvent<HTMLElement>) {
     const step = ev.key === "Enter" || ev.key === "ArrowDown" ? 1 : ev.key === "ArrowUp" ? -1 : 0;
-    if (!step) return;
+    const m = (ev.target as HTMLElement).getAttribute?.("data-field")?.match(/^(deal-\w+):(\d+)$/);
+    if (!step || !m) return;
     ev.preventDefault();
-    const next = document.querySelector<HTMLInputElement>(`input[data-deal-price="${idx + step}"]`);
-    if (next) {
-      next.focus();
-      next.select();
+    for (let r = Number(m[2]) + step; r >= 0 && r < visible.length; r += step) {
+      const next = document.querySelector<HTMLInputElement>(`input[data-field="${m[1]}:${r}"]`);
+      if (next) {
+        next.focus();
+        next.select();
+        return;
+      }
     }
   }
+  const totalLines = isEdit ? [...entries.values()].filter(isLine).length : items.length;
 
   function unitOf(it: DealCatalogItem, e: Entry): number | null {
     const p = parsePrice(e.text);
@@ -715,7 +724,17 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
           </label>
         )}
 
-        <input className="input" style={{ width: 150 }} placeholder="Search item…" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <input
+          className="input"
+          style={{ width: 170 }}
+          placeholder="Search code, item, category…"
+          title="Filters the lines by code, description or category. Hidden lines keep their prices and are saved."
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+        <span className="text-gray-500 whitespace-nowrap" title="Lines shown / all lines. Hidden lines are still saved.">
+          {visible.length} of {totalLines} lines
+        </span>
         <GroupFilter groups={items.map((i) => i.item_group)} value={groups} onChange={setGroups} />
         {/* Totals and tools */}
         <span className="ml-auto text-gray-600">
@@ -843,7 +862,7 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
               <th className="px-1 py-1 border-b border-gray-300 bg-blue-50" title="Type or pick a date to change it for that line (blue = the line's own date)">To</th>
             </tr>
           </thead>
-          <tbody>
+          <tbody onKeyDown={moveInGrid}>
             {catalog == null ? (
               <tr>
                 <td colSpan={ticks ? 14 : 13} className="px-2 py-6 text-center text-gray-500">
@@ -1009,7 +1028,7 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
                       ) : canPrice ? (
                         <span className="inline-flex items-center gap-1">
                           <input
-                            data-deal-price={rowIdx}
+                            data-field={`deal-price:${rowIdx}`}
                             onFocus={(ev) => {
                               const el = ev.currentTarget;
                               requestAnimationFrame(() => el.select());
@@ -1018,7 +1037,6 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
                             style={{ width: priceBox }}
                             value={e?.text ?? ""}
                             placeholder={rowAs === "P" ? "pack" : "unit"}
-                            onKeyDown={(ev) => moveFrom(ev, rowIdx)}
                             onChange={(ev) => {
                               const t = cut5(ev.target.value);
                               if (!t.trim() && e && !e.eff && !e.exp && e.lineId == null) setEntry(rk, sid, null);
@@ -1086,6 +1104,7 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
                     <td className="px-1 py-0.5 whitespace-nowrap">
                       {isSet && (
                         <LineDate
+                          field={`deal-from:${rowIdx}`}
                           value={e!.eff ?? eff}
                           own={!!e!.eff && e!.eff !== eff}
                           editable={canDates}
@@ -1097,6 +1116,7 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
                     <td className="px-1 py-0.5 whitespace-nowrap">
                       {isSet && (
                         <LineDate
+                          field={`deal-to:${rowIdx}`}
                           value={e!.exp ?? exp}
                           own={!!e!.exp && e!.exp !== exp}
                           editable={canDates}
@@ -1108,7 +1128,7 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
                           DASH
                         ) : (
                           // The last day the item's current deals apply.
-                          <LineDate value={e.eff ?? dayBefore(today())} own editable={editable} onChange={(v) => setEntry(rk, sid, { eff: v })} />
+                          <LineDate field={`deal-to:${rowIdx}`} value={e.eff ?? dayBefore(today())} own editable={editable} onChange={(v) => setEntry(rk, sid, { eff: v })} />
                         ))}
                     </td>
                   </tr>
@@ -1364,11 +1384,13 @@ function dayMonth(iso: string): string {
 /** A line's From / To: a small round date box. Type dd/mm/yyyy, or click
  *  the calendar to pick (opens on the first click). Blue = the line's own
  *  date, not the deal's. */
-function LineDate({ value, own, editable, onChange }: { value: string; own: boolean; editable: boolean; onChange: (iso: string) => void }) {
+function LineDate({ value, own, editable, onChange, field }: {
+  value: string; own: boolean; editable: boolean; onChange: (iso: string) => void; field?: string;
+}) {
   if (!editable) return <span className={own ? "text-blue-700 font-semibold" : "text-gray-700"}>{shortDate(value)}</span>;
   return (
     <div title={own ? "This line's own date" : "The deal's date: change it to give this line its own"}>
-      <DateInput className={`input date-pill${own ? " date-pill-own" : ""}`} value={value} onChange={onChange} selectOnFocus />
+      <DateInput className={`input date-pill${own ? " date-pill-own" : ""}`} value={value} onChange={onChange} selectOnFocus field={field} />
     </div>
   );
 }

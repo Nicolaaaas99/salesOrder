@@ -18,6 +18,7 @@ from auth import get_current_rights, get_current_user, require_right
 from database import get_db
 from services import price_enquiry as pe
 from services import price_lists as pl
+from services import price_print as pp
 
 router = APIRouter(
     prefix="/pricing",
@@ -70,6 +71,27 @@ class ListChangeDraft(BaseModel):
 def price_list_view(list_id: int, db: Session = Depends(get_db)):
     """Price enquiry: one price list's items, coming / pending prices, problems."""
     return pe.price_list_view(db, list_id)
+
+
+@router.get("/price-lists/{list_id}/print")
+def price_list_print(list_id: int, vat: Literal["I", "E"] = "I", group: List[str] = Query(default=[]),
+                     db: Session = Depends(get_db), username: str = Depends(get_current_user)):
+    """A4 PDF of the list (2026-12-12): grouped by category, incl or excl as on screen."""
+    name, data = pp.price_list_pdf(db, list_id, vat, group, username)
+    return pp.pdf_response(name, data)
+
+
+@router.get("/items")
+def pricing_items(db: Session = Depends(get_db)):
+    """Every item the module prices (Price Enquiry → By Item picker)."""
+    return pe.pricing_items(db)
+
+
+@router.get("/item-prices")
+def item_prices(on_date: date, code: List[str] = Query(default=[]), group: Optional[str] = None,
+                db: Session = Depends(get_db)):
+    """An item (or a category) on every price list and running deal (2026-12-12)."""
+    return pe.item_prices(db, code, group, on_date)
 
 
 @router.post("/price-lists/{list_id}/change-draft", status_code=201)

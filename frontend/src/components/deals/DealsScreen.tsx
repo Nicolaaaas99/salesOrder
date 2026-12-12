@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, ArrowLeft, ChevronDown, FileText, History, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ChevronDown, FileText, History, Pencil, Plus, Printer, RefreshCw, Trash2, X } from "lucide-react";
 import {
   dealsApi,
   type ContractDetail,
@@ -433,6 +433,13 @@ function ContractView({
         {c.description && <div className="text-gray-600">{c.description}</div>}
         <button
           className="ml-auto inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-blue-700 hover:bg-blue-50"
+          onClick={() => dealsApi.printContract(c.id, vat).catch((e) => setError(extractErrorMsg(e, "Could not print the deals")))}
+          title={`A4 print of this contract's running and future deals, ${vat === "E" ? "excl" : "incl"} VAT, grouped by category`}
+        >
+          <Printer className="w-3.5 h-3.5" /> Print
+        </button>
+        <button
+          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-blue-700 hover:bg-blue-50"
           onClick={() => (log ? setLog(null) : dealsApi.contractLog(c.id).then(setLog).catch(() => setLog([])))}
           title={log ? "Hide the change log" : "Show what this app has written to Evolution for this contract"}
           aria-expanded={!!log}
