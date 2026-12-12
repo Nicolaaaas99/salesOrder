@@ -30,7 +30,7 @@ from pathlib import Path
 SQL = Path(__file__).resolve().parents[1] / "sql" / "create_views.sql"
 
 # Tables the go-live check covers (pricing, deals, Prop Docs, rights, PO prices).
-TABLE_PREFIXES = ("_tb_SOPrice", "_tb_SODeal", "_tb_SOProposal", "_tb_SORoleRight",
+TABLE_PREFIXES = ("_tb_SOPrice", "_tb_SOPricing", "_tb_SODeal", "_tb_SOProposal", "_tb_SORoleRight",
                   "_tb_SOAppUserRight", "_tb_SOAppUsers", "_tb_SOImportPriceDecision")
 # Modules the pricing / deals / intake code calls.
 PRICING_MODULES = {"_sp_SOApplyScheduledPrices", "_fn_SOCustomerPriceAsOf", "_vw_SOActiveDeals",

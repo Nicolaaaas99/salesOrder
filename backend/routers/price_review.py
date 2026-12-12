@@ -28,7 +28,7 @@ from services.order_import.validate import (
     _tax_rates,
     load_customer,
 )
-from services import alert_counts, proposals
+from services import alert_counts, pricing_whse, proposals
 from services.pricing import inclusive_unit_price, resolve_customer_prices
 
 logger = logging.getLogger(__name__)
@@ -160,7 +160,7 @@ CROSS APPLY (
 ) C
 WHERE PR.fExclPrice > 0
   AND STK.ItemActive = 1
-  AND PR.iWarehouseID IN (48, 49)
+  AND PR.iWarehouseID IN :whse    -- the pricing warehouses (services/pricing_whse.py)
   AND EXISTS (SELECT 1 FROM dbo.Client CL WHERE CL.iARPriceListNameID = PR.iPriceListNameID)
   AND ABS(CAST(ISNULL(PR.fInclPrice, 0) AS decimal(19, 6)) - C.CorrectIncl) > 0.02
 ORDER BY CASE WHEN CAST(PR.fInclPrice AS decimal(19, 6)) > C.CorrectIncl THEN 0 ELSE 1 END,
@@ -254,7 +254,8 @@ ORDER BY AD.StockCode, CASE AD.DealType WHEN 'Customer Deal' THEN 1 ELSE 2 END,
 
 @router.get("/broken-rows", response_model=List[BrokenPriceRow])
 def broken_rows(db: Session = Depends(get_db)):
-    rows = db.execute(text(BROKEN_SQL)).mappings().all()
+    rows = db.execute(text(BROKEN_SQL).bindparams(bindparam("whse", expanding=True)),
+                      {"whse": pricing_whse.ids(db)}).mappings().all()
     alert_counts.record("broken", len(rows))
     return [
         BrokenPriceRow(

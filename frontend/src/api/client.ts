@@ -75,6 +75,7 @@ import type {
   PriceCheckItems,
   PricingItem,
   ItemPrices,
+  IntendedWhseDiff,
   PriceListView,
   PriceBatchSave,
   PriceBatchStatus,
@@ -542,7 +543,7 @@ export const api = {
   priceCheckItems: (account: string) =>
     http.get<PriceCheckItems>("/pricing/price-check/items", { params: { account } }).then((r) => r.data),
   /** No stock codes = every item on the customer's price list. */
-  priceCheck: (account: string, stockCodes: string[], onDate: string, warehouse: "ALL" | "MAK" | "POL") =>
+  priceCheck: (account: string, stockCodes: string[], onDate: string, warehouse: string) =>
     http
       .get<PriceCheck>("/pricing/price-check", {
         params: { account, stock_codes: stockCodes, on_date: onDate, warehouse },
@@ -551,6 +552,9 @@ export const api = {
   /** Price Enquiry → By Item (2026-12-12): the items, then one item / a
    *  category on every price list and running deal. */
   listPricingItems: () => http.get<PricingItem[]>("/pricing/items").then((r) => r.data),
+  /** The pricing warehouses, main first (the setting, 2026-12-12). */
+  listPricingWarehouses: () =>
+    http.get<{ id: number; code: string; key: string; main: boolean }[]>("/pricing/warehouses").then((r) => r.data),
   itemPrices: (codes: string[], group: string | null, onDate: string) =>
     http
       .get<ItemPrices>("/pricing/item-prices", { params: { code: codes, group: group || undefined, on_date: onDate } })
@@ -633,6 +637,18 @@ export const api = {
     http
       .post<{ batch_ids: number[] }>("/price-alerts/warehouse-differences/fix", { pairs, use })
       .then((r) => r.data),
+  /** "The difference is intended" (2026-12-12): list, mark (with a reason), undo. */
+  listIntendedWhseDiffs: () =>
+    http.get<IntendedWhseDiff[]>("/price-alerts/warehouse-differences/intended").then((r) => r.data),
+  markWhseDiffsIntended: (
+    pairs: { price_list_id: number; stock_id: number; other_whse_id?: number }[],
+    reason: string,
+  ) =>
+    http
+      .post<{ marked: number }>("/price-alerts/warehouse-differences/intended", { pairs, reason })
+      .then((r) => r.data),
+  undoWhseDiffIntended: (id: number) =>
+    http.post(`/price-alerts/warehouse-differences/intended/${id}/undo`).then((r) => r.data),
 
   placeOrder: (payload: SalesOrderCreate) =>
     http.post<SalesOrderCreateResponse>("/sales-orders", payload).then((r) => r.data),

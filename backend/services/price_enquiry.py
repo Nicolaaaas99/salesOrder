@@ -26,11 +26,16 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
 
 from services import price_lists as pl
-from services import proposals
+from services import pricing_whse, proposals
 from services.pricing import price_list_row_broken, resolve_customer_prices
 
-WHSE = {"MAK": (pl.WHSE_MAK, "01.HOF_MAK"), "POL": (pl.WHSE_POL, "01.HOF_POL")}
 PRICE_EPS = 0.000005
+
+
+def _wh(db: Session) -> Dict[str, tuple]:
+    """{key: (warehouse id, code)} of the pricing warehouses, the main one
+    first (services/pricing_whse.py; default MAK 49, POL 48)."""
+    return {w.key: (w.id, w.code) for w in pricing_whse.warehouses(db)}
 
 
 def _iso(v):
@@ -41,12 +46,13 @@ def _day(v) -> Optional[str]:
     return str(v)[:10] if v is not None else None
 
 
-def _whse_keys(whse: str) -> List[str]:
+def _whse_keys(db: Session, whse: str) -> List[str]:
+    wh = _wh(db)
     w = (whse or "ALL").upper()
     if w == "ALL":
-        return ["MAK", "POL"]
-    if w not in WHSE:
-        raise HTTPException(400, "Warehouse must be ALL, MAK or POL.")
+        return list(wh)
+    if w not in wh:
+        raise HTTPException(400, f"Warehouse must be ALL or one of {', '.join(wh)}.")
     return [w]
 
 
@@ -65,14 +71,16 @@ def _list_row(db: Session, list_id: int) -> dict:
 
 
 def _list_prices(db: Session, list_id: int) -> Dict[int, Dict[str, dict]]:
-    """{stock_id: {"MAK": {incl, excl}, "POL": {...}}} for one price list."""
+    """{stock_id: {"MAK": {incl, excl}, "POL": {...}}} for one price list
+    (keyed by the pricing warehouses' keys)."""
+    key_of = {wid: k for k, (wid, _code) in _wh(db).items()}
     out: Dict[int, Dict[str, dict]] = {}
     for r in db.execute(text(
         """
         SELECT P.iStockID, P.iWarehouseID, P.fInclPrice, P.fExclPrice FROM dbo._etblPriceListPrices P
-        WHERE P.iPriceListNameID = :l AND P.iWarehouseID IN (:mak, :pol)
-        """), {"l": list_id, "mak": pl.WHSE_MAK, "pol": pl.WHSE_POL}).mappings().all():
-        w = "MAK" if int(r["iWarehouseID"]) == pl.WHSE_MAK else "POL"
+        WHERE P.iPriceListNameID = :l AND P.iWarehouseID IN :whse
+        """).bindparams(bindparam("whse", expanding=True)), {"l": list_id, "whse": list(key_of)}).mappings().all():
+        w = key_of[int(r["iWarehouseID"])]
         out.setdefault(int(r["iStockID"]), {})[w] = {"incl": float(r["fInclPrice"] or 0),
                                                      "excl": float(r["fExclPrice"] or 0)}
     return out
@@ -113,23 +121,28 @@ def price_list_view(db: Session, list_id: int) -> dict:
     opens = _open_batches(db, list_id)
     last = _last_applied(db, list_id)
     docs = proposals.for_list_prices(db, list_id)
+    wh = _wh(db)
+    keys = list(wh)
     out = []
     for it in items:
         p = prices.get(it["stock_id"], {})
-        mak, pol = p.get("MAK"), p.get("POL")
+        # "mak" / "pol" = the main pricing warehouse and the next one (the
+        # names from when there were only those two).
+        mak = p.get(keys[0])
+        pol = p.get(keys[1]) if len(keys) > 1 else None
         problems = []
-        for w, row in (("MAK", mak), ("POL", pol)):
+        for w in keys:
+            row = p.get(w)
             if row and price_list_row_broken("Price List", row["excl"], row["incl"], it["tax_rate"]):
-                problems.append({"kind": "BROKEN", "whse": WHSE[w][1]})
-        if mak and pol and abs(mak["incl"] - pol["incl"]) > PRICE_EPS:
+                problems.append({"kind": "BROKEN", "whse": wh[w][1]})
+        if mak and any(p.get(w) and abs(mak["incl"] - p[w]["incl"]) > PRICE_EPS for w in keys[1:]):
             problems.append({"kind": "WHSE_DIFF"})
         out.append({
             "stock_id": it["stock_id"], "code": it["code"], "description": it["description"],
             "item_group": it["item_group"], "pack_size": it["pack_size"], "tax_rate": it["tax_rate"],
             "mak": mak, "pol": pol, "problems": problems,
-            # Every warehouse's price, in a list (2026-12-10): the screen shows
-            # one and the rest behind a click, however many warehouses there are.
-            "whse_prices": [{"whse": WHSE[w][1], "key": w, **p[w]} for w in WHSE if p.get(w)],
+            # Every pricing warehouse's price, main first (2026-12-10).
+            "whse_prices": [{"whse": wh[w][1], "key": w, **p[w]} for w in keys if p.get(w)],
             "scheduled": opens.get(it["stock_id"], []),
             "last_change": last.get(it["stock_id"]),
             "prop_docs": docs.get(it["stock_id"], []),
@@ -201,7 +214,8 @@ def price_check(db: Session, account: str, stock_codes: Optional[List[str]], on_
     date), WAITING (in a draft / waiting for approval), NO_PRICE (no row in
     that warehouse: the order needs a price typed in)."""
     cl = _customer(db, account)
-    keys = _whse_keys(whse)
+    keys = _whse_keys(db, whse)
+    WHSE = _wh(db)
     list_id = int(cl["list_id"]) if cl["list_id"] else None
     catalog = pl.load_catalog(db, [list_id]) if list_id else []
     codes = {c.strip() for c in (stock_codes or []) if c and c.strip()}
@@ -357,15 +371,19 @@ def item_prices(db: Session, codes: Optional[List[str]], group: Optional[str], o
     lists = {int(l["id"]): l for l in pl.list_price_lists(db)}
 
     # Price rows (a list can hold duplicate rows: the first priced one counts).
+    WHSE = _wh(db)
+    key_of = {wid: k for k, (wid, _code) in WHSE.items()}
     prices: Dict[int, Dict[int, Dict[str, dict]]] = {}
     for r in db.execute(text(
         """
         SELECT P.iStockID, P.iPriceListNameID, P.iWarehouseID, P.fInclPrice, P.fExclPrice
         FROM dbo._etblPriceListPrices P
-        WHERE P.iStockID IN :sids AND P.iWarehouseID IN (:mak, :pol)
-        """).bindparams(bindparam("sids", expanding=True)),
-            {"sids": sids, "mak": pl.WHSE_MAK, "pol": pl.WHSE_POL}).mappings().all():
-        w = "MAK" if int(r["iWarehouseID"]) == pl.WHSE_MAK else "POL"
+        WHERE P.iStockID IN :sids AND P.iWarehouseID IN :whse
+        """).bindparams(bindparam("sids", expanding=True), bindparam("whse", expanding=True)),
+            {"sids": sids, "whse": list(key_of)}).mappings().all():
+        w = key_of.get(int(r["iWarehouseID"]))
+        if w is None:
+            continue
         slot = prices.setdefault(int(r["iStockID"]), {}).setdefault(int(r["iPriceListNameID"]), {})
         incl, excl = float(r["fInclPrice"] or 0), float(r["fExclPrice"] or 0)
         if w not in slot or (slot[w]["incl"] <= 0 < incl):

@@ -31,6 +31,10 @@ the new app on the old function, or the old app on the new one, makes the report
 - [ ] Pricing round 2, Phase 2 (same deploy, **no SQL**): editor keys / search, Price Enquiry warehouse
       lines and **By Item**, **Print** on a price list and a contract (PDF; fpdf2 is already installed).
       Check: Price Batches → Price Lists → a list → Print opens a PDF.
+- [ ] Pricing round 2, Phase 3: run `backend/sql/rollout/pricing_round2_phase3.sql` (or `create_views.sql`;
+      safe to re-run) BEFORE the app. Creates `_tb_SOPricingWarehouse` (seeded 49 01.HOF_MAK MAIN + 48
+      01.HOF_POL) and `_tb_SOPriceWhseException`. The app works without them too (same two warehouses).
+      Check: the script's last SELECT shows the two rows; Price Alerts → Warehouse Prices has **Intended**.
 
 ### Release 2026-12-11 — Price Enquiry, "Update Evolution on", Proposal Documents (EDI shipped switched off)
 **Python package first, then SQL, then the app.**

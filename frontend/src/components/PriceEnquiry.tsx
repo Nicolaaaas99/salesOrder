@@ -45,14 +45,16 @@ import { groupByPrice, samePrice, whseLabel } from "../utils/whsePrices";
  *
  * PERFORMANCE: loads on a click only (no timers).
  */
-export type Whse = "MAK" | "POL";
+/** A pricing warehouse's short key ("MAK", "POL", ...): the warehouses come
+ *  from the setting (GET /pricing/warehouses, 2026-12-12). */
+export type Whse = string;
 type ListFilter = "all" | "scheduled" | "problems";
 export type EnquiryState = {
   account: string;
   /** Empty = every item on the customer's price list. */
   codes: string[];
   date: string;
-  /** The warehouses ticked (at least one). */
+  /** The warehouses shown; empty = every pricing warehouse. */
   whses: Whse[];
   groups: Set<string>;
   result: PriceCheck | null;
@@ -74,7 +76,7 @@ export const initialEnquiry = (): EnquiryState => ({
   account: "",
   codes: [],
   date: nextBusinessDay(),
-  whses: ["MAK", "POL"],
+  whses: [],
   groups: new Set(),
   result: null,
   ticked: [],
@@ -95,18 +97,58 @@ export type PriceListState = {
 export const openPriceList = (listId: number, search = ""): PriceListState => ({
   listId,
   search,
-  whses: ["MAK", "POL"],
+  whses: [],
   groups: new Set(),
   filter: "all",
   vat: "I",
 });
 
-const WHSE_ORDER: Whse[] = ["MAK", "POL"];
-const whseCode = (w: Whse) => `01.HOF_${w}`;
+type PricingWhse = { key: string; code: string };
+const DEFAULT_WHSES: PricingWhse[] = [
+  { key: "MAK", code: "01.HOF_MAK" },
+  { key: "POL", code: "01.HOF_POL" },
+];
+let whseCache: PricingWhse[] | null = null;
+let whseLoad: Promise<PricingWhse[]> | null = null;
 
-/** Warehouse tick boxes in a drop-down (at least one stays ticked). */
+/** The pricing warehouses (the setting), main first; loaded once. Until it
+ *  answers (or if it can't): 01.HOF_MAK + 01.HOF_POL, as always. */
+function usePricingWhses(): PricingWhse[] {
+  const [ws, setWs] = useState<PricingWhse[]>(whseCache ?? DEFAULT_WHSES);
+  useEffect(() => {
+    if (!whseLoad) {
+      whseLoad = api
+        .listPricingWarehouses()
+        .then((r) => (r.length ? r.map((w) => ({ key: w.key, code: w.code })) : DEFAULT_WHSES))
+        .catch(() => DEFAULT_WHSES);
+    }
+    let off = false;
+    whseLoad.then((r) => {
+      whseCache = r;
+      if (!off) setWs(r);
+    });
+    return () => {
+      off = true;
+    };
+  }, []);
+  return ws;
+}
+
+/** The codes of the warehouses shown: `value` empty = all of them. */
+const shownCodes = (value: Whse[], all: PricingWhse[]) =>
+  all.filter((w) => !value.length || value.includes(w.key)).map((w) => w.code);
+
+/** Warehouse tick boxes in a drop-down (at least one stays ticked; all
+ *  ticked = stored as "all", so a warehouse added to the setting shows too). */
 function WhseTicks({ value, onChange }: { value: Whse[]; onChange: (w: Whse[]) => void }) {
-  const label = value.length === WHSE_ORDER.length ? "All warehouses" : value.map(whseCode).join(", ");
+  const all = usePricingWhses();
+  const shown = all.filter((w) => !value.length || value.includes(w.key));
+  const label = shown.length === all.length ? "All warehouses" : shown.map((w) => w.code).join(", ");
+  const toggle = (k: string) => {
+    const keys = shown.map((w) => w.key);
+    const next = keys.includes(k) ? keys.filter((x) => x !== k) : all.map((w) => w.key).filter((x) => x === k || keys.includes(x));
+    onChange(next.length === all.length ? [] : next);
+  };
   return (
     <MenuPopover
       ariaLabel="Warehouses"
@@ -119,17 +161,15 @@ function WhseTicks({ value, onChange }: { value: Whse[]; onChange: (w: Whse[]) =
         </>
       }
     >
-      {WHSE_ORDER.map((w) => (
-        <label key={w} className="flex items-center gap-1.5 py-0.5 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={value.includes(w)}
-            disabled={value.length === 1 && value.includes(w)}
-            onChange={() => onChange(value.includes(w) ? value.filter((x) => x !== w) : WHSE_ORDER.filter((x) => x === w || value.includes(x)))}
-          />
-          {whseCode(w)}
-        </label>
-      ))}
+      {all.map((w) => {
+        const on = shown.some((s) => s.key === w.key);
+        return (
+          <label key={w.key} className="flex items-center gap-1.5 py-0.5 cursor-pointer">
+            <input type="checkbox" checked={on} disabled={on && shown.length === 1} onChange={() => toggle(w.key)} />
+            {w.code}
+          </label>
+        );
+      })}
     </MenuPopover>
   );
 }
@@ -221,7 +261,8 @@ function ItemPricesView({
   const [error, setError] = useState<string | null>(null);
   const codes = state.itemCodes ?? [];
   const group = state.itemGroup ?? "";
-  const showWhses = state.whses.map(whseCode);
+  const allWhses = usePricingWhses();
+  const showWhses = shownCodes(state.whses, allWhses);
 
   useEffect(() => {
     api.listPricingItems().then(setItems).catch((e) => setError(extractErrorMsg(e, "Could not load the items")));
@@ -652,7 +693,8 @@ function CustomerPrices({
   // choose which are shown, so changing them doesn't check again.
   const w = "ALL" as const;
   const inputs = `${state.account}|${state.codes.join(",")}|${state.date}|${w}`;
-  const showWhses = state.whses.map(whseCode);
+  const allWhses = usePricingWhses();
+  const showWhses = shownCodes(state.whses, allWhses);
   const seq = useRef(0);
   useEffect(() => {
     if (!state.account || !state.date || state.date.length < 10) return;
@@ -699,7 +741,7 @@ function CustomerPrices({
     const listItems: { stock_id: number; code: string }[] = [];
     const contracts = new Map<number, { lines: number[]; group: boolean }>();
     (res?.items ?? []).forEach((it) =>
-      byWarehouse(it.rows, WHSE_ORDER.map(whseCode)).forEach((r) => {
+      byWarehouse(it.rows, allWhses.map((w) => w.code)).forEach((r) => {
         if (!tickable(r) || !ticked.has(rowKey(it.stock_id, r))) return;
         if (r.kind === "PRICE_LIST") listItems.push({ stock_id: it.stock_id, code: it.code });
         else if (r.contract_id != null && r.line_id != null) {
@@ -1301,9 +1343,9 @@ export function PriceListScreen({
   );
 }
 
-/** The ticked warehouses' prices of one item, the shown one first. */
+/** The shown warehouses' prices of one item (none ticked = all), main first. */
 function tickedPrices(it: PriceListViewItem, whses: Whse[]) {
-  return (it.whse_prices ?? []).filter((w) => whses.includes(w.key as Whse));
+  return (it.whse_prices ?? []).filter((w) => !whses.length || whses.includes(w.key));
 }
 
 type ListGroup = ReturnType<typeof groupByPrice<PriceListViewItem["whse_prices"][number]>>[number];

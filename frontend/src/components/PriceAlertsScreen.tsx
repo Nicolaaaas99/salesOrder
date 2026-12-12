@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowLeft, RefreshCw, X } from "lucide-react";
 import { Toast } from "./Toast";
 import { api } from "../api/client";
-import type { PriceAlertLine, WarehouseFixChoice, WarehousePriceDiff } from "../api/types";
+import type { IntendedWhseDiff, PriceAlertLine, WarehouseFixChoice, WarehousePriceDiff } from "../api/types";
+import { useAuth } from "../context/AuthContext";
 import { extractErrorMsg, fmtNumber } from "../utils/format";
 import { fmtPrice } from "../utils/price";
 import { backdropClose } from "../utils/backdrop";
@@ -591,12 +592,14 @@ function CloseDialog({
 
 // -- Warehouse prices -------------------------------------------------------------
 
-const FIX_LABELS: Record<WarehouseFixChoice, string> = {
-  MAK: "Use the 01.HOF_MAK price",
-  POL: "Use the 01.HOF_POL price",
+/** "MAK" = the main pricing warehouse, "POL" = the other one (2026-12-12:
+ *  the codes come from the rows, i.e. the setting). */
+const fixLabels = (main: string, other: string): Record<WarehouseFixChoice, string> => ({
+  MAK: `Use the ${main} price`,
+  POL: `Use the ${other} price`,
   HIGHER: "Use the higher price",
   LOWER: "Use the lower price",
-};
+});
 
 /** Search: every word typed must match. A word matches a code from its
  *  start ("15" finds 150, 152 — not 015), a price list or group from the
@@ -632,7 +635,22 @@ function WarehouseTab({
   const [list, setList] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
-  const k = (r: WarehousePriceDiff) => `${r.price_list_id}:${r.stock_id}`;
+  const [showIntended, setShowIntended] = useState(false);
+  const [intended, setIntended] = useState<IntendedWhseDiff[] | null>(null);
+  const { can } = useAuth();
+  const canApprove = can("pricing.approve");
+  const k = (r: WarehousePriceDiff) => `${r.price_list_id}:${r.stock_id}:${r.other_whse_id ?? ""}`;
+  // Warehouse names from the rows (the setting); today 01.HOF_MAK / 01.HOF_POL.
+  const mainCode = rows?.[0]?.main_whse ?? "01.HOF_MAK";
+  const otherCodes = [...new Set((rows ?? []).map((r) => r.other_whse ?? "01.HOF_POL"))];
+  const otherCode = otherCodes.length === 1 ? otherCodes[0] : otherCodes.length ? "Other Warehouse" : "01.HOF_POL";
+  const loadIntended = useCallback(
+    () => api.listIntendedWhseDiffs().then(setIntended).catch((e) => onError(extractErrorMsg(e, "Could not load"))),
+    [onError],
+  );
+  useEffect(() => {
+    if (showIntended) loadIntended();
+  }, [showIntended, loadIntended]);
   const q = search.trim();
   const lists = [...new Set((rows ?? []).map((r) => r.price_list))].sort();
   const shown = (rows ?? []).filter((r) => (!list || r.price_list === list) && (!q || matchesSearch(r, q)));
@@ -646,7 +664,9 @@ function WarehouseTab({
     const lists = new Set(picked.map((p) => p.price_list_id)).size;
     const ok = await confirmDialog({
       title: "Fix These Prices in a Price Batch?",
-      message: <UsePicker count={picked.length} lists={lists} onChange={(u) => (choice.use = u)} />,
+      message: (
+        <UsePicker count={picked.length} lists={lists} labels={fixLabels(mainCode, otherCode)} onChange={(u) => (choice.use = u)} />
+      ),
       confirmLabel: "Fix in a price batch",
     });
     if (!ok) return;
@@ -663,6 +683,61 @@ function WarehouseTab({
       onError(extractErrorMsg(e, "Could not create the batch"));
     } finally {
       setBusy(false);
+    }
+  }
+
+  /** "The difference is intended" (2026-12-12): a reason, then the alert stays
+   *  quiet until either price changes. Approvers only. */
+  async function markIntended() {
+    const box = { reason: "" };
+    const ok = await confirmDialog({
+      title: "Is This Difference Intended?",
+      message: (
+        <div className="space-y-2 text-left">
+          <p>
+            {picked.length} price{picked.length === 1 ? "" : "s"} stay different. The alert is hidden until either warehouse's
+            price changes; the list of intended differences shows them and can undo it.
+          </p>
+          <textarea
+            className="input w-full text-xs"
+            rows={3}
+            maxLength={400}
+            placeholder="Why (e.g. POL includes the delivery to Polokwane)"
+            autoFocus
+            onChange={(e) => (box.reason = e.target.value)}
+          />
+        </div>
+      ),
+      confirmLabel: "Mark as intended",
+    });
+    if (!ok) return;
+    if (!box.reason.trim()) {
+      onError("Say why the difference is intended.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.markWhseDiffsIntended(
+        picked.map((p) => ({ price_list_id: p.price_list_id, stock_id: p.stock_id, other_whse_id: p.other_whse_id })),
+        box.reason.trim(),
+      );
+      setSelected(new Set());
+      onRefresh();
+      if (showIntended) loadIntended();
+    } catch (e) {
+      onError(extractErrorMsg(e, "Could not save"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function undoIntended(id: number) {
+    try {
+      await api.undoWhseDiffIntended(id);
+      loadIntended();
+      onRefresh();
+    } catch (e) {
+      onError(extractErrorMsg(e, "Could not undo"));
     }
   }
 
@@ -685,9 +760,27 @@ function WarehouseTab({
           ))}
         </select>
         <span>
-          {shown.length} of {rows?.length ?? 0} · same price list and item, different price in 01.HOF_MAK and 01.HOF_POL.
+          {shown.length} of {rows?.length ?? 0} · same price list and item, different price in {mainCode} and{" "}
+          {otherCodes.length > 1 ? "another pricing warehouse" : otherCode}.
         </span>
+        <button
+          className={`rounded border px-2 py-0.5 ${showIntended ? "border-blue-600 bg-blue-600 text-white" : "border-gray-300 bg-white"}`}
+          onClick={() => setShowIntended((v) => !v)}
+          title="Differences marked as intended: hidden from the list while their prices stay the same"
+        >
+          Intended{intended ? ` (${intended.length})` : ""}
+        </button>
         <span className="ml-auto">{picked.length} ticked</span>
+        {canApprove && (
+          <button
+            className="btn btn-secondary py-1"
+            disabled={busy || picked.length === 0}
+            onClick={markIntended}
+            title="These prices are meant to differ: hide the alert until a price changes (with a reason)"
+          >
+            Difference Is Intended…
+          </button>
+        )}
         <button className="btn btn-primary py-1" disabled={busy || picked.length === 0} onClick={fix}>
           {busy ? "Creating…" : "Fix in a price batch"}
         </button>
@@ -695,9 +788,15 @@ function WarehouseTab({
           <RefreshCw className="w-4 h-4" /> {loading ? "Loading…" : "Refresh"}
         </button>
       </div>
+      {showIntended && (
+        <IntendedPanel rows={intended} canUndo={canApprove} onUndo={undoIntended} />
+      )}
       <div className="border border-gray-200 rounded overflow-auto">
         {shown.length === 0 ? (
-          <Empty loading={loading || rows == null} text={rows?.length ? "Nothing matches the search." : "01.HOF_MAK and 01.HOF_POL prices are the same everywhere."} />
+          <Empty
+            loading={loading || rows == null}
+            text={rows?.length ? "Nothing matches the search." : "The pricing warehouses' prices are the same everywhere (or the differences are intended)."}
+          />
         ) : (
           <table className="w-full text-xs border-collapse">
             <thead className="bg-gray-100 sticky top-0 z-10">
@@ -716,9 +815,9 @@ function WarehouseTab({
                 <th className="px-3 py-1.5">Description</th>
                 <th className="px-3 py-1.5">Category</th>
                 <th className="px-3 py-1.5 text-right">Pack</th>
-                <th className="px-3 py-1.5 text-right">01.HOF_MAK (Incl)</th>
-                <th className="px-3 py-1.5 text-right">01.HOF_POL (Incl)</th>
-                <th className="px-3 py-1.5 text-right">01.HOF_POL − 01.HOF_MAK</th>
+                <th className="px-3 py-1.5 text-right">{mainCode} (Incl)</th>
+                <th className="px-3 py-1.5 text-right">{otherCode} (Incl)</th>
+                <th className="px-3 py-1.5 text-right">{otherCodes.length > 1 ? "Other" : otherCode} − {mainCode}</th>
                 <th className="px-3 py-1.5"></th>
               </tr>
             </thead>
@@ -747,6 +846,7 @@ function WarehouseTab({
                     )}
                   </td>
                   <td className={`px-3 py-1 text-right font-mono ${r.pol_incl === 0 ? "text-red-700 font-semibold" : ""}`}>
+                    {otherCodes.length > 1 && <span className="mr-1 font-sans text-[10px] text-gray-500">{r.other_whse}</span>}
                     {fmtPrice(r.pol_incl)}
                     {r.pol_also != null && (
                       <span
@@ -780,7 +880,94 @@ function WarehouseTab({
 
 /** Warehouse Prices: which price both warehouses get, chosen in the
  *  confirmation. */
-function UsePicker({ count, lists, onChange }: { count: number; lists: number; onChange: (u: WarehouseFixChoice) => void }) {
+/** Differences marked intended (2026-12-12): who, why, and whether the
+ *  prices are still the same (QUIET) or the alert is back. */
+function IntendedPanel({
+  rows,
+  canUndo,
+  onUndo,
+}: {
+  rows: IntendedWhseDiff[] | null;
+  canUndo: boolean;
+  onUndo: (id: number) => void;
+}) {
+  const STATE: Record<IntendedWhseDiff["state"], { label: string; cls: string; title: string }> = {
+    QUIET: { label: "Hidden", cls: "bg-gray-100 text-gray-700", title: "Prices unchanged: not in the list above" },
+    CHANGED: { label: "Price changed", cls: "bg-amber-100 text-amber-800", title: "A price changed since: it's in the list above again" },
+    SAME_NOW: { label: "Same now", cls: "bg-emerald-100 text-emerald-800", title: "The warehouses have the same price now" },
+  };
+  return (
+    <div className="rounded border border-gray-200 bg-white">
+      <div className="border-b border-gray-200 bg-gray-50 px-3 py-1.5 text-xs font-semibold text-gray-700">
+        Intended Differences {rows ? `(${rows.length})` : ""}
+      </div>
+      {rows == null ? (
+        <div className="px-3 py-3 text-xs text-gray-500">Loading…</div>
+      ) : rows.length === 0 ? (
+        <div className="px-3 py-3 text-xs text-gray-500">None marked.</div>
+      ) : (
+        <table className="w-full text-xs border-collapse">
+          <thead className="text-left text-gray-600">
+            <tr className="border-b border-gray-200">
+              <th className="px-3 py-1">Price List</th>
+              <th className="px-3 py-1">Code</th>
+              <th className="px-3 py-1 text-right">Prices Then</th>
+              <th className="px-3 py-1 text-right">Prices Now</th>
+              <th className="px-3 py-1">Why</th>
+              <th className="px-3 py-1">By</th>
+              <th className="px-3 py-1">State</th>
+              <th className="px-3 py-1"></th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.id} className="border-b border-gray-100">
+                <td className="px-3 py-1 whitespace-nowrap">{r.price_list}</td>
+                <td className="px-3 py-1 font-mono">{r.stock_code}</td>
+                <td className="px-3 py-1 text-right font-mono whitespace-nowrap" title={`${r.main_whse} / ${r.other_whse}`}>
+                  {fmtPrice(r.main_incl)} / {fmtPrice(r.other_incl)}
+                </td>
+                <td className="px-3 py-1 text-right font-mono whitespace-nowrap">
+                  {r.now_main_incl != null ? `${fmtPrice(r.now_main_incl)} / ${fmtPrice(r.now_other_incl ?? 0)}` : "same"}
+                </td>
+                <td className="px-3 py-1">{r.reason}</td>
+                <td className="px-3 py-1 whitespace-nowrap text-gray-600">
+                  {r.by}
+                  {r.at ? ` · ${r.at.slice(0, 10)}` : ""}
+                </td>
+                <td className="px-3 py-1">
+                  <span className={`rounded px-1.5 ${STATE[r.state].cls}`} title={STATE[r.state].title}>
+                    {STATE[r.state].label}
+                  </span>
+                </td>
+                <td className="px-3 py-1 text-right">
+                  {canUndo && (
+                    <button className="text-blue-600 hover:underline" onClick={() => onUndo(r.id)} title="Show the alert again">
+                      Undo
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
+function UsePicker({
+  count,
+  lists,
+  labels,
+  onChange,
+}: {
+  count: number;
+  lists: number;
+  labels: Record<WarehouseFixChoice, string>;
+  onChange: (u: WarehouseFixChoice) => void;
+}) {
+  const FIX_LABELS = labels;
   const [use, setUse] = useState<WarehouseFixChoice>("MAK");
   const batches = Math.ceil(lists / 8);
   return (

@@ -1517,6 +1517,33 @@ export type WarehousePriceDiff = {
   pol_also: number | null;
   /** A draft / scheduled batch already changes this price. */
   pending_batch_id: number | null;
+  /** The main pricing warehouse ("mak_*") and the one that differs ("pol_*"),
+   *  from the setting (2026-12-12). */
+  main_whse?: string;
+  other_whse?: string;
+  other_whse_id?: number;
+  /** Marked "the difference is intended" (only when asked for). */
+  intended?: { id: number; reason: string; by: string; at: string | null } | null;
+};
+/** A difference marked intended, and whether its prices are still the same. */
+export type IntendedWhseDiff = {
+  id: number;
+  reason: string;
+  by: string;
+  at: string | null;
+  price_list_id: number;
+  price_list: string;
+  stock_id: number;
+  stock_code: string;
+  main_whse: string;
+  other_whse: string;
+  main_incl: number;
+  other_incl: number;
+  now_main_incl: number | null;
+  now_other_incl: number | null;
+  /** QUIET: prices unchanged (no alert); CHANGED: a price changed, alert back;
+   *  SAME_NOW: the warehouses agree now. */
+  state: "QUIET" | "CHANGED" | "SAME_NOW";
 };
 
 export type WarehouseFixChoice = "MAK" | "POL" | "HIGHER" | "LOWER";

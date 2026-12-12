@@ -19,6 +19,7 @@ from database import get_db
 from services import price_enquiry as pe
 from services import price_lists as pl
 from services import price_print as pp
+from services import pricing_whse as pw
 
 router = APIRouter(
     prefix="/pricing",
@@ -79,6 +80,12 @@ def price_list_print(list_id: int, vat: Literal["I", "E"] = "I", group: List[str
     """A4 PDF of the list (2026-12-12): grouped by category, incl or excl as on screen."""
     name, data = pp.price_list_pdf(db, list_id, vat, group, username)
     return pp.pdf_response(name, data)
+
+
+@router.get("/warehouses")
+def pricing_warehouses(db: Session = Depends(get_db)):
+    """The pricing warehouses, main first (services/pricing_whse.py, 2026-12-12)."""
+    return [{"id": w.id, "code": w.code, "key": w.key, "main": w.main} for w in pw.warehouses(db)]
 
 
 @router.get("/items")

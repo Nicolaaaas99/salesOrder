@@ -93,3 +93,37 @@ def warehouse_differences(db: Session = Depends(get_db)):
 def fix_warehouses(body: FixWarehouses, db: Session = Depends(get_db),
                    username: str = Depends(get_current_user)):
     return {"batch_ids": pa.create_fix_batches(db, username, [p.model_dump() for p in body.pairs], body.use)}
+
+
+# "The difference is intended" (2026-12-12): a supervisor decision that
+# silences an alert, so it needs the approve right; anyone with Price Alerts
+# sees the list.
+class IntendedPair(BaseModel):
+    price_list_id: int
+    stock_id: int
+    other_whse_id: Optional[int] = None
+
+
+class MarkIntended(BaseModel):
+    pairs: List[IntendedPair]
+    reason: str = Field(..., min_length=1, max_length=400)
+
+
+@router.get("/warehouse-differences/intended")
+def intended(db: Session = Depends(get_db)):
+    return pa.list_intended(db)
+
+
+@router.post("/warehouse-differences/intended", dependencies=[Depends(require_right("pricing.approve"))])
+def mark_intended(body: MarkIntended, db: Session = Depends(get_db), username: str = Depends(get_current_user)):
+    n = pa.mark_intended(db, username, [p.model_dump() for p in body.pairs], body.reason)
+    alert_counts.record("warehouse", len(pa.warehouse_differences(db)))
+    return {"marked": n}
+
+
+@router.post("/warehouse-differences/intended/{exception_id}/undo",
+             dependencies=[Depends(require_right("pricing.approve"))])
+def undo_intended(exception_id: int, db: Session = Depends(get_db), username: str = Depends(get_current_user)):
+    pa.undo_intended(db, username, exception_id)
+    alert_counts.record("warehouse", len(pa.warehouse_differences(db)))
+    return {"ok": True}

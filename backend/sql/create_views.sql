@@ -1005,6 +1005,62 @@ BEGIN
 END;
 GO
 
+-- Pricing warehouses (2026-12-12, round 2 Phase 3): the warehouses the
+-- pricing screens show and compare, and the MAIN one (the "current" price in
+-- batches, the base of the warehouse-difference alerts). Read by
+-- services/pricing_whse.py (cached 5 min); a missing / empty / invalid table
+-- = 49 01.HOF_MAK (main) + 48 01.HOF_POL, exactly as before. Change it by hand
+-- (exactly one MAIN). The apply procedure and _fn_SOCustomerPriceAsOf don't
+-- use it: the procedure writes every warehouse the item is stocked in.
+IF OBJECT_ID('[SOAssistant].dbo._tb_SOPricingWarehouse', 'U') IS NULL
+BEGIN
+    CREATE TABLE [SOAssistant].dbo._tb_SOPricingWarehouse (
+        iWhseID   INT          NOT NULL,   -- WhseMst.WhseLink
+        cRole     VARCHAR(8)   NOT NULL,   -- MAIN (one) / PRICING
+        iSort     INT          NOT NULL CONSTRAINT DF__tb_SOPricingWarehouse_Sort DEFAULT (0),
+        cBy       VARCHAR(50)  NULL,
+        dtAt      DATETIME2(0) NOT NULL CONSTRAINT DF__tb_SOPricingWarehouse_At DEFAULT (SYSDATETIME()),
+        CONSTRAINT PK__tb_SOPricingWarehouse PRIMARY KEY CLUSTERED (iWhseID),
+        CONSTRAINT CK__tb_SOPricingWarehouse_Role CHECK (cRole IN ('MAIN', 'PRICING'))
+    );
+END;
+GO
+IF NOT EXISTS (SELECT 1 FROM [SOAssistant].dbo._tb_SOPricingWarehouse)
+    INSERT INTO [SOAssistant].dbo._tb_SOPricingWarehouse (iWhseID, cRole, iSort, cBy)
+    VALUES (49, 'MAIN', 1, 'create_views'), (48, 'PRICING', 2, 'create_views');
+GO
+
+-- Price Alerts -> Warehouse Prices: "the difference is intended" (2026-12-12).
+-- One row per price list + item + the warehouse that differs from the main
+-- one, with the prices as they were: the alert stays quiet while both prices
+-- are still these, and comes back when either changes. Undone = bActive 0,
+-- kept on record.
+IF OBJECT_ID('[SOAssistant].dbo._tb_SOPriceWhseException', 'U') IS NULL
+BEGIN
+    CREATE TABLE [SOAssistant].dbo._tb_SOPriceWhseException (
+        idException   INT IDENTITY(1,1) NOT NULL,
+        iPriceListID  INT            NOT NULL,
+        iStockID      INT            NOT NULL,
+        cStockCode    VARCHAR(20)    NOT NULL,
+        iMainWhseID   INT            NOT NULL,
+        iOtherWhseID  INT            NOT NULL,
+        fMainIncl     DECIMAL(19, 5) NOT NULL,   -- the prices when it was saved
+        fOtherIncl    DECIMAL(19, 5) NOT NULL,
+        fMainAlso     DECIMAL(19, 5) NULL,       -- a second price on duplicate rows
+        fOtherAlso    DECIMAL(19, 5) NULL,
+        cReason       NVARCHAR(400)  NOT NULL,
+        cBy           VARCHAR(50)    NOT NULL,
+        dtAt          DATETIME2(0)   NOT NULL CONSTRAINT DF__tb_SOPriceWhseException_At DEFAULT (SYSDATETIME()),
+        bActive       BIT            NOT NULL CONSTRAINT DF__tb_SOPriceWhseException_Active DEFAULT (1),
+        cUndoneBy     VARCHAR(50)    NULL,
+        dtUndoneAt    DATETIME2(0)   NULL,
+        CONSTRAINT PK__tb_SOPriceWhseException PRIMARY KEY CLUSTERED (idException)
+    );
+    CREATE INDEX IX__tb_SOPriceWhseException_Item
+        ON [SOAssistant].dbo._tb_SOPriceWhseException (iPriceListID, iStockID, iOtherWhseID, bActive);
+END;
+GO
+
 -- -----------------------------------------------------------------------------
 -- _sp_SOApplyScheduledPrices — writes every DUE scheduled change to Evolution.
 --
@@ -3231,6 +3287,10 @@ SET @sql = N'GRANT INSERT, DELETE ON OBJECT :: dbo._tb_SOPriceBatchSubmitted TO 
 EXEC sp_executesql @sql;
 -- Broken price-list rows fixed from Price Alerts (log).
 SET @sql = N'GRANT INSERT ON OBJECT :: dbo._tb_SOPriceRowFixLog TO ' + QUOTENAME(@login) + N';';
+EXEC sp_executesql @sql;
+-- Warehouse differences marked "intended" (Price Alerts, 2026-12-12); the
+-- pricing-warehouse setting is only read (SELECT on the schema above).
+SET @sql = N'GRANT INSERT, UPDATE ON OBJECT :: dbo._tb_SOPriceWhseException TO ' + QUOTENAME(@login) + N';';
 EXEC sp_executesql @sql;
 -- Volume discount contracts (section 5b): deal loads + the write log.
 SET @sql = N'GRANT INSERT, UPDATE, DELETE ON OBJECT :: dbo._tb_SODealBatch TO ' + QUOTENAME(@login) + N';';

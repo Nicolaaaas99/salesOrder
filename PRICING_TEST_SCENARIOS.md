@@ -656,3 +656,20 @@ The maths is covered by `backend/tests/test_incl_excl_loads.py` (screen, backend
    - [ ] A PDF opens: company, "Price list: Shoprite", "Prices excl VAT", printed on / by on **every** page, only Milk items, unit and pack price excl.
 
 ---
+
+## 20. Warehouse Differences: Intended, And The Warehouse Setting
+
+Needs `backend/sql/rollout/pricing_round2_phase3.sql` run on the database (it seeds 01.HOF_MAK main + 01.HOF_POL).
+
+1. Price Alerts → **Warehouse Prices**: tick item **020** on Shoprite (different in 01.HOF_POL, scenario 10) → **Difference Is Intended…**, reason "POL delivery cost".
+   - [ ] 020 leaves the list. **Intended (1)** shows it as **Hidden**, with the reason, who and when. The card's count drops by one.
+   - [ ] Agents / drafters without *Price batches: approve* don't see the button.
+2. Change 020's 01.HOF_POL price (a batch, or by hand in Evolution) and **Refresh**.
+   - [ ] 020 is back in the list; Intended shows it as **Price changed**.
+3. **Undo** it in Intended.
+   - [ ] Gone from Intended; the alert stays in the list. The record is kept (`_tb_SOPriceWhseException`, bActive 0).
+4. **The setting doesn't change anything today:** with the table as seeded, every pricing screen looks as before (batch grid "current" = 01.HOF_MAK with 01.HOF_POL alongside; Price Enquiry warehouses; the fix batch reason "01.HOF_MAK and 01.HOF_POL made the same").
+5. *(Optional, dev only)* add a third warehouse: `INSERT INTO [SOAssistant].dbo._tb_SOPricingWarehouse (iWhseID, cRole, iSort) VALUES (92, 'PRICING', 3);`, restart the backend.
+   - [ ] Price Enquiry's warehouse tick-box lists 01.HOF_ROS; Warehouse Prices compares it with 01.HOF_MAK too. Delete the row afterwards.
+
+---

@@ -32,7 +32,7 @@ from fastapi import HTTPException
 from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
 
-from services import proposals
+from services import pricing_whse, proposals
 from services.pricing import floor5, price5
 
 logger = logging.getLogger(__name__)
@@ -53,8 +53,10 @@ ITEM_GROUPS = (
 )
 EXCLUDED_CODE_PREFIXES = ("SD", "SS", "GR", "MO", "97")
 
-# "Current" price shown on the screen = the 01.HOF_MAK row (as the
-# template); POL is shown alongside when it differs.
+# "Current" price shown on the screen = the MAIN pricing warehouse's row (as
+# the template: 01.HOF_MAK); the next pricing warehouse is shown alongside
+# when it differs. The warehouses come from services/pricing_whse.py
+# (2026-12-12); these two are its default and stay for old references.
 WHSE_MAK = 49   # 01.HOF_MAK
 WHSE_POL = 48   # 01.HOF_POL
 
@@ -191,7 +193,7 @@ JOIN dbo.GrpTbl GRP ON GRP.idGrpTbl = DET.GroupID
 LEFT JOIN dbo.TaxRate TAX ON TAX.idTaxRate = DET.TTInvID
 JOIN dbo._etblPriceListPrices PRIC
      ON PRIC.iStockID = STK.StockLink
-    AND PRIC.iWarehouseID IN (:mak, :pol)
+    AND PRIC.iWarehouseID IN :whse
     AND PRIC.iPriceListNameID IN :lists
 LEFT JOIN dbo._etblStockCosts COST
      ON COST.StockID = PRIC.iStockID AND COST.WhseID = PRIC.iWarehouseID AND COST.LotID = 0
@@ -205,40 +207,56 @@ ORDER BY STK.Code
 def load_catalog(db: Session, price_list_ids: List[int],
                  extra_stock_ids: Iterable[int] = ()) -> List[dict]:
     """Items the batch can price: the template's item groups, with the
-    current MAK (and POL) price on each list. `has_row` False on a list =
-    Evolution has no MAK / POL row for it, so the change couldn't apply."""
+    current price on each list: the MAIN pricing warehouse's ("incl" /
+    "excl", 01.HOF_MAK) and the next one's ("pol_incl", 01.HOF_POL) — the
+    field names are kept from when there were only those two. `has_row`
+    False on a list = Evolution has no row for it in any pricing warehouse,
+    so the change couldn't apply."""
     if not price_list_ids:
         return []
+    ws = pricing_whse.warehouses(db)
+    main_id = ws[0].id
+    rank = {w.id: i for i, w in enumerate(ws)}
     rows = db.execute(
         text(CATALOG_SQL).bindparams(
             bindparam("lists", expanding=True),
             bindparam("groups", expanding=True),
             bindparam("excluded", expanding=True),
+            bindparam("whse", expanding=True),
         ),
         {"lists": list(price_list_ids), "groups": list(ITEM_GROUPS),
-         "excluded": list(EXCLUDED_CODE_PREFIXES), "mak": WHSE_MAK, "pol": WHSE_POL},
+         "excluded": list(EXCLUDED_CODE_PREFIXES), "whse": [w.id for w in ws]},
     ).mappings().all()
     items: Dict[int, dict] = {}
+    seen: Dict[int, Dict[int, Optional[float]]] = {}          # item -> warehouse -> cost
+    row_of: Dict[tuple, Dict[int, tuple]] = {}                # (item, list) -> warehouse -> (incl, excl)
     for r in rows:
-        it = items.setdefault(int(r["stock_id"]), {
-            "stock_id": int(r["stock_id"]), "code": r["code"], "description": r["description"],
+        sid, wid = int(r["stock_id"]), int(r["whse_id"])
+        items.setdefault(sid, {
+            "stock_id": sid, "code": r["code"], "description": r["description"],
             "item_group": r["item_group"], "pack_size": float(r["pack_size"] or 1),
             "tax_rate": float(r["tax_rate"] or 0), "prices": {},
             "cost_mak": None, "cost_pol": None,
         })
-        cost = float(r["avg_cost"]) if r["avg_cost"] and float(r["avg_cost"]) > 0 else None
-        it["cost_mak" if int(r["whse_id"]) == WHSE_MAK else "cost_pol"] = cost
-        p = it["prices"].setdefault(str(int(r["price_list_id"])), {
-            "has_row": True, "incl": None, "excl": None, "pol_incl": None,
-        })
-        if int(r["whse_id"]) == WHSE_MAK:
-            p["incl"], p["excl"] = float(r["incl"] or 0), float(r["excl"] or 0)
-        else:
-            p["pol_incl"] = float(r["incl"] or 0)
-    for it in items.values():
-        for p in it["prices"].values():
-            if p["incl"] is None and p["pol_incl"] is not None:
-                p["incl"] = p["pol_incl"]   # POL-only row: show it as current
+        seen.setdefault(sid, {})[wid] = float(r["avg_cost"]) if r["avg_cost"] and float(r["avg_cost"]) > 0 else None
+        # A duplicate row for the same warehouse: the last one read counts (as before).
+        row_of.setdefault((sid, int(r["price_list_id"])), {})[wid] = (float(r["incl"] or 0), float(r["excl"] or 0))
+    for sid, by_whse in seen.items():
+        it = items[sid]
+        it["cost_mak"] = by_whse.get(main_id)
+        nxt = sorted((w for w in by_whse if w != main_id), key=lambda w: rank.get(w, 99))
+        if nxt:
+            it["cost_pol"] = by_whse[nxt[0]]
+    for (sid, lid), by_whse in row_of.items():
+        p = {"has_row": True, "incl": None, "excl": None, "pol_incl": None}
+        if main_id in by_whse:
+            p["incl"], p["excl"] = by_whse[main_id]
+        nxt = sorted((w for w in by_whse if w != main_id), key=lambda w: rank.get(w, 99))
+        if nxt:
+            p["pol_incl"] = by_whse[nxt[0]][0]
+        if p["incl"] is None and p["pol_incl"] is not None:
+            p["incl"] = p["pol_incl"]   # no main-warehouse row: show the other as current
+        items[sid]["prices"][str(lid)] = p
     return sorted(items.values(), key=lambda i: i["code"])
 
 
@@ -589,7 +607,7 @@ def save_batch(db: Session, batch_id: int, username: str, description: Optional[
         cur = it["prices"].get(str(lid))
         if not cur or not cur.get("has_row"):
             raise HTTPException(
-                400, f"{it['code']} has no price on {names[lid]} in 01.HOF_MAK / 01.HOF_POL. "
+                400, f"{it['code']} has no price on {names[lid]} in {' / '.join(pricing_whse.codes(db))}. "
                      "Create the price-list row in Evolution first.")
         ie = c.get("incl_excl") or "I"
         try:

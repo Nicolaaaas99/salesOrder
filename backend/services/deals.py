@@ -46,7 +46,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
 
 from services import price_lists as pl
-from services import proposals
+from services import pricing_whse, proposals
 from services.pricing import floor5, price5
 
 logger = logging.getLogger(__name__)
@@ -477,10 +477,13 @@ def _line_out(r, today: date) -> dict:
 
 
 def _list_prices(db: Session, list_id: Optional[int], stock_ids: Optional[List[int]] = None) -> Dict[int, dict]:
-    """Price list incl / excl in 01.HOF_MAK (POL when MAK has none) per item."""
+    """Price list incl / excl per item in the main pricing warehouse
+    (01.HOF_MAK), else another pricing warehouse (01.HOF_POL)."""
     if not list_id:
         return {}
-    extra, params, binds = "", {"l": list_id, "mak": pl.WHSE_MAK, "pol": pl.WHSE_POL}, []
+    main_id = pricing_whse.main(db).id
+    binds = [bindparam("whse", expanding=True)]
+    extra, params = "", {"l": list_id, "whse": pricing_whse.ids(db)}
     if stock_ids is not None:
         if not stock_ids:
             return {}
@@ -490,12 +493,12 @@ def _list_prices(db: Session, list_id: Optional[int], stock_ids: Optional[List[i
     rows = db.execute(text(f"""
         SELECT P.iStockID, P.iWarehouseID, P.fInclPrice, P.fExclPrice
         FROM dbo._etblPriceListPrices P
-        WHERE P.iPriceListNameID = :l AND P.iWarehouseID IN (:mak, :pol) {extra}
+        WHERE P.iPriceListNameID = :l AND P.iWarehouseID IN :whse {extra}
     """).bindparams(*binds), params).mappings().all()
     out: Dict[int, dict] = {}
     for r in rows:
         sid = int(r["iStockID"])
-        if int(r["iWarehouseID"]) == pl.WHSE_MAK or sid not in out:
+        if int(r["iWarehouseID"]) == main_id or sid not in out:
             out[sid] = {"incl": float(r["fInclPrice"] or 0), "excl": float(r["fExclPrice"] or 0)}
     return out
 
@@ -583,7 +586,9 @@ ORDER BY STK.Code
 def _items(db: Session, stock_ids: Optional[Iterable[int]] = None) -> List[dict]:
     """Items deals can be loaded for: the price-batch item groups (every deal
     in Evolution is in them — checked 2026-11-17), plus any given items."""
-    params = {"mak": pl.WHSE_MAK, "pol": pl.WHSE_POL, "groups": list(pl.ITEM_GROUPS),
+    # Average cost: the main pricing warehouse's, else the next one's (2026-12-12).
+    ws = pricing_whse.warehouses(db)
+    params = {"mak": ws[0].id, "pol": (ws[1] if len(ws) > 1 else ws[0]).id, "groups": list(pl.ITEM_GROUPS),
               "excluded": list(pl.EXCLUDED_CODE_PREFIXES)}
     binds = [bindparam("groups", expanding=True), bindparam("excluded", expanding=True)]
     scope = "STK.ItemActive = 1 AND GRP.StGroup IN :groups AND LEFT(STK.Code, 2) NOT IN :excluded"

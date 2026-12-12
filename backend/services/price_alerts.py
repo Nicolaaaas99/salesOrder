@@ -38,6 +38,7 @@ into a table variable, then one set-based join to their lines.
 """
 from __future__ import annotations
 
+import logging
 from datetime import date, timedelta
 from typing import Dict, Iterable, List, Literal, Optional
 
@@ -46,7 +47,9 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
 
 from services import price_lists as pl
-from services import proposals
+from services import pricing_whse, proposals
+
+logger = logging.getLogger(__name__)
 
 T_ALERT = "[SOAssistant].dbo._tb_SOPriceInvoiceAlert"
 T_BATCH, T_LIST, T_CHANGE, T_USE = pl.T_BATCH, pl.T_LIST, pl.T_CHANGE, pl.T_USE
@@ -460,13 +463,14 @@ WITH R AS (
            lo = MIN(P.fInclPrice) OVER (PARTITION BY P.iPriceListNameID, P.iStockID, P.iWarehouseID),
            hi = MAX(P.fInclPrice) OVER (PARTITION BY P.iPriceListNameID, P.iStockID, P.iWarehouseID)
     FROM dbo._etblPriceListPrices P
-    WHERE P.iWarehouseID IN (:mak, :pol)
+    WHERE P.iWarehouseID IN :whse
 ), A AS (SELECT * FROM R WHERE rn = 1)
 SELECT PN.IDPriceListName AS price_list_id, PN.cName AS price_list,
        STK.StockLink AS stock_id, LTRIM(RTRIM(STK.Code)) AS stock_code,
        LTRIM(RTRIM(STK.Description_1)) AS description, GRP.StGroup AS item_group,
        CAST(ISNULL(NULLIF(STK.ulIIPerCrate, 0), 1) AS float) AS pack_size,
        MAK.incl AS mak_incl, MAK.lo AS mak_lo, MAK.hi AS mak_hi,
+       POL.W AS other_whse_id,
        POL.incl AS pol_incl, POL.lo AS pol_lo, POL.hi AS pol_hi,
        PendingBatch = (SELECT TOP 1 C.idBatch FROM {T_CHANGE} C
                        JOIN {T_BATCH} B ON B.idBatch = C.idBatch
@@ -474,7 +478,7 @@ SELECT PN.IDPriceListName AS price_list_id, PN.cName AS price_list,
                          AND C.dtAppliedAt IS NULL AND B.cStatus IN ('DRAFT', 'SUBMITTED', 'SCHEDULED')
                        ORDER BY B.dEffectiveDate DESC, C.idBatch DESC)
 FROM A MAK
-JOIN A POL ON POL.L = MAK.L AND POL.S = MAK.S AND POL.W = :pol
+JOIN A POL ON POL.L = MAK.L AND POL.S = MAK.S AND POL.W IN :others
 JOIN dbo._etblPriceListName PN ON PN.IDPriceListName = MAK.L
 JOIN dbo.StkItem STK ON STK.StockLink = MAK.S
 JOIN dbo._etblStockDetails DET ON DET.StockID = STK.StockLink AND DET.WhseID < 1
@@ -485,7 +489,7 @@ WHERE MAK.W = :mak
   AND STK.ItemActive = 1
   AND GRP.StGroup IN :groups
   AND LEFT(STK.Code, 2) NOT IN :excluded
-ORDER BY PN.cName, STK.Code
+ORDER BY PN.cName, STK.Code, POL.W
 """
 
 
@@ -497,31 +501,165 @@ def _other_price(newest: float, lo: float, hi: float) -> Optional[float]:
     return round(lo if abs(newest - hi) < 0.000005 else hi, 5)
 
 
-def warehouse_differences(db: Session) -> List[dict]:
-    """Price list + item priced differently in 01.HOF_MAK and 01.HOF_POL
-    (the price-batch items: same item groups as the batch screen). One row
-    per price list + item; prices are each warehouse's newest row, with the
-    other price when a warehouse has duplicate rows that disagree."""
+def warehouse_differences(db: Session, include_intended: bool = False) -> List[dict]:
+    """Price list + item priced differently in the main pricing warehouse
+    (01.HOF_MAK) and another one (01.HOF_POL) — the price-batch items, same
+    item groups as the batch screen. One row per price list + item + other
+    warehouse; prices are each warehouse's newest row, with the other price
+    when a warehouse has duplicate rows that disagree. "mak_*" = the main
+    warehouse, "pol_*" = the other (names from when there were only those
+    two); main_whse / other_whse carry the codes.
+
+    A difference marked intended (2026-12-12) is left out while both prices
+    are still the ones it was marked with; include_intended=True keeps it,
+    with `intended` set."""
+    ws = pricing_whse.warehouses(db)
+    if len(ws) < 2:
+        return []
+    code_of = {w.id: w.code for w in ws}
     rows = db.execute(
         text(WAREHOUSE_DIFF_SQL).bindparams(bindparam("groups", expanding=True),
-                                             bindparam("excluded", expanding=True)),
-        {"mak": pl.WHSE_MAK, "pol": pl.WHSE_POL, "groups": list(pl.ITEM_GROUPS),
-         "excluded": list(pl.EXCLUDED_CODE_PREFIXES)},
+                                             bindparam("excluded", expanding=True),
+                                             bindparam("whse", expanding=True),
+                                             bindparam("others", expanding=True)),
+        {"mak": ws[0].id, "whse": [w.id for w in ws], "others": [w.id for w in ws[1:]],
+         "groups": list(pl.ITEM_GROUPS), "excluded": list(pl.EXCLUDED_CODE_PREFIXES)},
     ).mappings().all()
     out = []
     for r in rows:
         mak, pol = float(r["mak_incl"] or 0), float(r["pol_incl"] or 0)
+        other_id = int(r["other_whse_id"]) if r.get("other_whse_id") is not None else ws[1].id
         out.append({
             "price_list_id": int(r["price_list_id"]), "price_list": r["price_list"],
             "stock_id": int(r["stock_id"]), "stock_code": r["stock_code"],
             "description": r["description"] or "", "item_group": r["item_group"],
             "pack_size": float(r["pack_size"] or 1),
+            "main_whse": ws[0].code, "other_whse": code_of.get(other_id, str(other_id)),
+            "other_whse_id": other_id,
             "mak_incl": round(mak, 5), "pol_incl": round(pol, 5), "difference": round(pol - mak, 5),
             "mak_also": _other_price(mak, float(r["mak_lo"] or 0), float(r["mak_hi"] or 0)),
             "pol_also": _other_price(pol, float(r["pol_lo"] or 0), float(r["pol_hi"] or 0)),
             "pending_batch_id": int(r["PendingBatch"]) if r["PendingBatch"] is not None else None,
         })
+    return _apply_intended(db, ws[0].id, out, include_intended)
+
+
+# ---------------------------------------------------------------------------
+# "The difference is intended" (2026-12-12)
+# ---------------------------------------------------------------------------
+
+T_EXCEPTION = "[SOAssistant].dbo._tb_SOPriceWhseException"
+
+
+def _same(a: Optional[float], b: Optional[float]) -> bool:
+    if a is None or b is None:
+        return a is None and b is None
+    return abs(float(a) - float(b)) < 0.000005
+
+
+def still_matches(ex: dict, row: dict) -> bool:
+    """The prices are still the ones the difference was marked with."""
+    return (_same(ex["fMainIncl"], row["mak_incl"]) and _same(ex["fOtherIncl"], row["pol_incl"])
+            and _same(ex["fMainAlso"], row["mak_also"]) and _same(ex["fOtherAlso"], row["pol_also"]))
+
+
+def _active_exceptions(db: Session) -> List[dict]:
+    try:
+        if db.execute(text(f"SELECT OBJECT_ID('{T_EXCEPTION}', 'U')")).scalar() is None:
+            return []                       # not rolled out yet
+        return [dict(r) for r in db.execute(text(
+            f"SELECT * FROM {T_EXCEPTION} WHERE bActive = 1 ORDER BY idException")).mappings().all()]
+    except Exception as e:  # noqa: BLE001 — never hide the alerts because of this
+        logger.warning("Warehouse price exceptions not read: %s", e)
+        return []
+
+
+def _apply_intended(db: Session, main_id: int, rows: List[dict], include: bool) -> List[dict]:
+    exs = _active_exceptions(db)
+    if not exs:
+        return rows
+    by_key = {(int(e["iPriceListID"]), int(e["iStockID"]), int(e["iOtherWhseID"])): e
+              for e in exs if int(e["iMainWhseID"]) == main_id}
+    out = []
+    for r in rows:
+        ex = by_key.get((r["price_list_id"], r["stock_id"], r["other_whse_id"]))
+        quiet = ex is not None and still_matches(ex, r)
+        if quiet and not include:
+            continue
+        out.append({**r, "intended": _exception_out(ex) if quiet else None})
     return out
+
+
+def _exception_out(e: dict) -> dict:
+    return {"id": int(e["idException"]), "reason": e["cReason"], "by": e["cBy"],
+            "at": e["dtAt"].isoformat() if e.get("dtAt") else None}
+
+
+def mark_intended(db: Session, username: str, pairs: List[dict], reason: str) -> int:
+    """Save "the difference is intended" for the picked rows (price list +
+    item + other warehouse), with the prices as they are now. The alert
+    stays quiet until either price changes. Needs a reason."""
+    reason = (reason or "").strip()
+    if not reason:
+        raise HTTPException(400, "Say why the difference is intended.")
+    current = {(d["price_list_id"], d["stock_id"], d["other_whse_id"]): d for d in warehouse_differences(db)}
+    main_id = pricing_whse.main(db).id
+    picked = []
+    for p in pairs:
+        k = (int(p["price_list_id"]), int(p["stock_id"]),
+             int(p.get("other_whse_id") or pricing_whse.others(db)[0].id))
+        if k in current:
+            picked.append(current[k])
+    if not picked:
+        raise HTTPException(409, "These prices are no longer different (or already marked). Refresh.")
+    for r in picked:
+        # One active exception per row: an older one (prices since changed) is closed.
+        db.execute(text(
+            f"""UPDATE {T_EXCEPTION} SET bActive = 0, cUndoneBy = :u, dtUndoneAt = SYSDATETIME()
+                WHERE iPriceListID = :l AND iStockID = :s AND iOtherWhseID = :o AND bActive = 1"""),
+            {"u": username[:50], "l": r["price_list_id"], "s": r["stock_id"], "o": r["other_whse_id"]})
+        db.execute(text(
+            f"""INSERT INTO {T_EXCEPTION} (iPriceListID, iStockID, cStockCode, iMainWhseID, iOtherWhseID,
+                    fMainIncl, fOtherIncl, fMainAlso, fOtherAlso, cReason, cBy)
+                VALUES (:l, :s, :c, :m, :o, :mi, :oi, :ma, :oa, :why, :u)"""),
+            {"l": r["price_list_id"], "s": r["stock_id"], "c": (r["stock_code"] or "")[:20], "m": main_id,
+             "o": r["other_whse_id"], "mi": r["mak_incl"], "oi": r["pol_incl"], "ma": r["mak_also"],
+             "oa": r["pol_also"], "why": reason[:400], "u": username[:50]})
+    db.commit()
+    return len(picked)
+
+
+def list_intended(db: Session) -> List[dict]:
+    """Every active "intended" difference, and whether it is still quiet
+    (prices unchanged) or the alert is back (a price changed since)."""
+    exs = _active_exceptions(db)
+    if not exs:
+        return []
+    now = {(d["price_list_id"], d["stock_id"], d["other_whse_id"]): d
+           for d in warehouse_differences(db, include_intended=True)}
+    names = pl._price_list_names(db, [int(e["iPriceListID"]) for e in exs])
+    code_of = {w.id: w.code for w in pricing_whse.warehouses(db)}
+    out = []
+    for e in exs:
+        cur = now.get((int(e["iPriceListID"]), int(e["iStockID"]), int(e["iOtherWhseID"])))
+        state = "QUIET" if cur is not None and cur.get("intended") else ("SAME_NOW" if cur is None else "CHANGED")
+        out.append({**_exception_out(e), "price_list_id": int(e["iPriceListID"]),
+                    "price_list": names.get(int(e["iPriceListID"]), ""), "stock_id": int(e["iStockID"]),
+                    "stock_code": e["cStockCode"], "main_whse": code_of.get(int(e["iMainWhseID"]), ""),
+                    "other_whse": code_of.get(int(e["iOtherWhseID"]), str(e["iOtherWhseID"])),
+                    "main_incl": float(e["fMainIncl"]), "other_incl": float(e["fOtherIncl"]),
+                    "now_main_incl": cur["mak_incl"] if cur else None,
+                    "now_other_incl": cur["pol_incl"] if cur else None, "state": state})
+    return out
+
+
+def undo_intended(db: Session, username: str, exception_id: int) -> None:
+    n = db.execute(text(
+        f"""UPDATE {T_EXCEPTION} SET bActive = 0, cUndoneBy = :u, dtUndoneAt = SYSDATETIME()
+            WHERE idException = :id AND bActive = 1"""), {"u": username[:50], "id": exception_id}).rowcount
+    if not n:
+        raise HTTPException(404, "Not found, or already undone.")
+    db.commit()
 
 
 def create_fix_batches(db: Session, username: str, pairs: List[dict], use: str) -> List[int]:
@@ -553,6 +691,7 @@ def create_fix_batches(db: Session, username: str, pairs: List[dict], use: str) 
                         "adjust_pct": None} for r in chunk])
         # The app's own correction: no customer Prop Doc (2026-12-10).
         proposals.set_no_proposal_reason(
-            db, "PRICE", bid, f"Warehouse price fix: 01.HOF_MAK and 01.HOF_POL made the same ({use.lower()})")
+            db, "PRICE", bid,
+            f"Warehouse price fix: {' and '.join(pricing_whse.codes(db))} made the same ({use.lower()})")
         batch_ids.append(bid)
     return batch_ids
