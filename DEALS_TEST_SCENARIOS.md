@@ -442,6 +442,19 @@ Price Alerts now also lists order lines **not at the deal price** for their deli
 
 ---
 
+## 17. Go-Live Check: Deals Written as Loaded
+
+After scenarios 2 and 3 (deals loaded incl and excl):
+
+1. Run `backend/sql/diagnostics/check_pricing_golive.sql` (read-only).
+   - [ ] Section 6, **Deals: Evolution now = what the app wrote**: **PASS** for **loaded INCL** and for **loaded EXCL**, every line **OK**.
+2. In Evolution, change one of the scenario 3 deal prices by hand (e.g. 020 from 22.00 to 22.01), then run the check again.
+   - [ ] **WARN**, and D6 lists that line as **PRICE DIFFERENT NOW**. Change it back: **PASS** again.
+3. A pack price typed excl: New Deal for **SHO23D**, Excl VAT, item **120**, **PACK 100.00** (a pack of 10 → 10.00 excl), approve.
+   - [ ] Evolution: the deal line is **Exclusive**, price **10.00000**. An order in the app charges **11.50** incl.
+
+---
+
 ### When You're Done
 
 1. Run `reset_deal_test_data.sql` with `@Go = 1`. It undoes every deal change the app made in Evolution and deletes the loads.

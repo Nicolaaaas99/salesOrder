@@ -25,8 +25,8 @@
       D1 a summary per price list, D2 the rows. Inclusive saves charge the
       stored incl, as Evolution does.
 
- Everything is limited to the app's two DCs (@Whse: 48 = 01.HOF_MAK,
- 49 = 01.HOF_POL).
+ Everything is limited to the app's two DCs (@Whse: 49 = 01.HOF_MAK,
+ 48 = 01.HOF_POL).
    E. Active deals: today's charge vs the new charge vs the agreed price.
       The new charge must never be above the agreed incl.
    F. For the biggest C2 groups: which price list or deal carries the price
@@ -39,7 +39,7 @@ DECLARE @Days int = 30;      -- how far back to compare staff-captured orders
 DECLARE @From date = DATEADD(DAY, -@Days, CAST(GETDATE() AS date));
 
 -- The DCs the app creates orders from (same as _vw_SOAgentDefaultWhse):
--- 48 = 01.HOF_MAK, 49 = 01.HOF_POL. Everything below is limited to these.
+-- 49 = 01.HOF_MAK, 48 = 01.HOF_POL. Everything below is limited to these.
 DECLARE @Whse TABLE (WhseLink int PRIMARY KEY);
 INSERT INTO @Whse VALUES (48), (49);
 

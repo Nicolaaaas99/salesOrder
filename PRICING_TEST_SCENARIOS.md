@@ -76,6 +76,8 @@ ORDER BY S.Code, N.cName, W.Code;
 | Guard rails | 14 |
 | **Rounding on large quantities** (pack → unit, inclusive vs exclusive VAT) | 15 |
 | **Two batches pricing the same item:** the dot in the batch grid and the warning on Send / Approve | 16 |
+| Prices **typed excl** VAT | 17 |
+| **Go-live check:** incl and excl land exactly in Evolution and on orders (`check_pricing_golive.sql`) | 18 |
 
 ---
 
@@ -605,5 +607,29 @@ UPDATE P SET fInclPrice = 13.49, fExclPrice = 11.73 FROM [BA_00_LPD_CON].dbo._et
    - [ ] Evolution: excl **10,00000** exactly, incl **11,50000**.
 6. A price whose incl isn't exact, e.g. pack 170 excl on a pack of 6:
    - [ ] Evolution: excl **28,33333**, incl **32,58332** (rounded down, never up).
+
+---
+
+## 18. Go-Live Check: Incl and Excl Land Exactly
+
+The maths is covered by `backend/tests/test_incl_excl_loads.py` (screen, backend and SQL give the same numbers). This checks the real database.
+
+1. One batch on **Shoprite** for today, lines typed as below. Switch each line's Incl / Excl as shown:
+
+   | Item | Typed | VAT | Evolution after Apply Now (incl / excl) |
+   |---|---|---|---|
+   | 120 | unit **19.99 excl** | 15% | **22.98850** / **19.99000** |
+   | 305 | pack **49.50 incl** (pack 6 → 8.25) | 15% | **8.25000** / **7.17391** |
+   | 003 | pack **49.50 excl** (pack 7) | 0% | **7.07142** / **7.07142** |
+   | 012 | unit **19.99 incl** | 0% | **19.99000** / **19.99000** |
+
+2. Approve, **Apply Now**, then run the SQL at the top of this file.
+   - [ ] Every row is as in the table, in 01.HOF_MAK and 01.HOF_POL. The typed side is exact; the other side is never rounded up.
+3. Order in the app for **SHO24D**, 12 of each, delivery today.
+   - [ ] The line prices are the incl column above; 120's line is 12 × 22.9885 = **R275.86**.
+4. Run `backend/sql/diagnostics/check_pricing_golive.sql` (read-only).
+   - [ ] Section 6: **PASS** on all four "Price lists" lines. D5 is empty.
+5. In Evolution, change 120's Shoprite price in 01.HOF_POL by hand, then run the check again.
+   - [ ] **WARN**; D5 lists it as **DIFFERENT NOW**. Put it back (or re-run the batch).
 
 ---
