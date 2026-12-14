@@ -689,7 +689,7 @@ function CloseDialog({
             autoFocus
             value={value}
             maxLength={credited ? 50 : 400}
-            placeholder={credited ? "e.g. 01.HOFCRN001234" : "e.g. customer accepted, debit note raised"}
+            placeholder={credited ? "e.g. 01.HOFCRN001234" : "e.g. undercharged, not recovering it / price agreed with the buyer"}
             onChange={(e) => setValue(e.target.value)}
           />
         </label>
