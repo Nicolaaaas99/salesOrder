@@ -35,6 +35,11 @@ the new app on the old function, or the old app on the new one, makes the report
       safe to re-run) BEFORE the app. Creates `_tb_SOPricingWarehouse` (seeded 49 01.HOF_MAK MAIN + 48
       01.HOF_POL) and `_tb_SOPriceWhseException`. The app works without them too (same two warehouses).
       Check: the script's last SELECT shows the two rows; Price Alerts → Warehouse Prices has **Intended**.
+- [ ] Pricing round 2, later work (same `soassistant_setup.sql` run, BEFORE the app; `create_views.sql` is now
+      called `soassistant_setup.sql`): adds `_tb_SOItemWhseRemoval` (Remove Warehouse history) and
+      `_tb_SOPriceBatch.cFixScope` (fix batches locked to their items/warehouses).
+      Check: `SELECT OBJECT_ID('[SOAssistant].dbo._tb_SOItemWhseRemoval'), COL_LENGTH('[SOAssistant].dbo._tb_SOPriceBatch','cFixScope');`
+      both not NULL. In the app: Print → Excel on a price list; Price Review → History tab.
 
 ### Release 2026-12-11 — Price Enquiry, "Update Evolution on", Proposal Documents (EDI shipped switched off)
 **Python package first, then SQL, then the app.**
