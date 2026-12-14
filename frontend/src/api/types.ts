@@ -1499,6 +1499,8 @@ export type PriceAlertLine = {
   /** "early" (2026-12-10): took a batch's new price before its effective
    *  date (Evolution was updated early); the old price is right. */
   source: "batch" | "cancelled" | "deal" | "early";
+  /** Invoiced only (2026-12-14): the customer's corporate group, "Non Corporate" when blank. */
+  corp_group?: string;
   order_id: number;
   order_num: string;
   invoice_num: string | null;

@@ -68,7 +68,7 @@ def invoiced(batch_id: Optional[int] = None,
     # The badge counts the page's default view (last 90 days, all batches).
     if batch_id is None and days == pa.DEFAULT_INVOICED_DAYS:
         alert_counts.record("invoiced", pa.order_count(rows, open_only=True))
-    return rows
+    return pa.add_corp_groups(db, rows)
 
 
 @router.post("/invoiced/close")

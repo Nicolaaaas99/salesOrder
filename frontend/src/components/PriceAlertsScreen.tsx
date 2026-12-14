@@ -452,18 +452,23 @@ function InvoicedTab({
         </label>
         <span>Overcharged needs a credit note (one per invoice).</span>
       </div>
-      <div className="border border-gray-200 rounded overflow-auto">
-        {orders.length === 0 ? (
+      {orders.length === 0 ? (
+        <div className="border border-gray-200 rounded">
           <Empty loading={loading || lines == null} text="No invoices at a wrong price." />
-        ) : (
+        </div>
+      ) : (
+        <CorpCustomerInvoices
+          orders={orders}
+          renderTable={(custOrders) => (
           <AlertOrdersTable
-            orders={orders}
+            orders={custOrders}
             expanded={expanded}
             onToggleExpand={(k) => setExpanded((p) => toggle(p, k))}
             onView={onView}
             compareLabel="Expected (Incl)"
             alert
             showInvoice
+            hideCustomer
             renderLines={(o) => (
               <AlertLinesTable
                 lines={o.lines}
@@ -502,8 +507,9 @@ function InvoicedTab({
               );
             }}
           />
-        )}
-      </div>
+          )}
+        />
+      )}
       {closing && (
         <CloseDialog
           order={closing.order}
@@ -518,6 +524,109 @@ function InvoicedTab({
         />
       )}
     </>
+  );
+}
+
+type OverUnder = { over: number; under: number; invoices: number };
+
+/** Open lines only (not credited / closed): what still needs action. */
+function overUnder(orders: AlertOrder<Line>[]): OverUnder {
+  let over = 0;
+  let under = 0;
+  for (const o of orders)
+    for (const l of o.lines) {
+      if (l.status) continue;
+      const d = l.line_difference ?? 0;
+      if (d > 0) over += d;
+      else under += d;
+    }
+  return { over: Math.round(over * 100) / 100, under: Math.round(under * 100) / 100, invoices: orders.length };
+}
+
+/** Grouped and sorted: most overcharged first (that needs a credit note), then by name. */
+function branches(orders: AlertOrder<Line>[], key: (o: AlertOrder<Line>) => string) {
+  const m = new Map<string, AlertOrder<Line>[]>();
+  for (const o of orders) {
+    const k = key(o);
+    if (!m.has(k)) m.set(k, []);
+    m.get(k)!.push(o);
+  }
+  return [...m.entries()]
+    .map(([k, v]) => ({ k, v, t: overUnder(v) }))
+    .sort((a, b) => b.t.over - a.t.over || a.t.under - b.t.under || a.k.localeCompare(b.k));
+}
+
+function OverUnderText({ t }: { t: OverUnder }) {
+  return (
+    <span className="text-gray-500 whitespace-nowrap">
+      {t.invoices} invoice{t.invoices === 1 ? "" : "s"}
+      {t.over !== 0 && <span className="ml-2 text-red-700">overcharged {fmtNumber(t.over)}</span>}
+      {t.under !== 0 && <span className="ml-2 text-amber-700">undercharged {fmtNumber(-t.under)}</span>}
+    </span>
+  );
+}
+
+/** Invoiced (2026-12-14): Corp Group -> Customer -> invoices, like PO vs Our
+ *  Prices. Everything starts collapsed; the headers show what's still open. */
+function CorpCustomerInvoices({
+  orders,
+  renderTable,
+}: {
+  orders: AlertOrder<Line>[];
+  renderTable: (orders: AlertOrder<Line>[]) => React.ReactNode;
+}) {
+  const [openGroups, setOpenGroups] = useState<Set<string>>(new Set());
+  const [openCustomers, setOpenCustomers] = useState<Set<string>>(new Set());
+  const groups = branches(orders, (o) => o.lines[0]?.corp_group || "Non Corporate");
+  const all = overUnder(orders);
+  const caret = (open: boolean) => <span className="inline-block w-3 text-gray-500">{open ? "▾" : "▸"}</span>;
+  return (
+    <div className="text-xs">
+      <div className="mb-2 flex items-center gap-2 text-gray-700">
+        <span className="font-semibold">
+          {groups.length} group{groups.length === 1 ? "" : "s"}, {new Set(orders.map((o) => o.account)).size} customers
+        </span>
+        <OverUnderText t={all} />
+      </div>
+      {groups.map(({ k: group, v: groupOrders, t }) => {
+        const gOpen = openGroups.has(group);
+        const customers = branches(groupOrders, (o) => o.account);
+        return (
+          <div key={group} className="border border-gray-200 rounded mb-2">
+            <button
+              className="w-full flex items-center gap-2 px-2 py-2 bg-gray-50 hover:bg-gray-100 text-left"
+              onClick={() => setOpenGroups((s) => toggle(s, group))}
+            >
+              {caret(gOpen)}
+              <span className="font-semibold text-sm">{group}</span>
+              <span className="text-gray-500">
+                {customers.length} customer{customers.length === 1 ? "" : "s"},
+              </span>
+              <OverUnderText t={t} />
+            </button>
+            {gOpen &&
+              customers.map(({ k: account, v: custOrders, t: ct }) => {
+                const cKey = `${group}|${account}`;
+                const cOpen = openCustomers.has(cKey);
+                return (
+                  <div key={cKey} className="border-t border-gray-200">
+                    <button
+                      className="w-full flex items-center gap-2 pl-6 pr-2 py-1.5 hover:bg-gray-50 text-left"
+                      onClick={() => setOpenCustomers((s) => toggle(s, cKey))}
+                    >
+                      {caret(cOpen)}
+                      <span className="font-mono font-semibold">{account}</span>
+                      <span className="text-gray-700 truncate">{custOrders[0].customer}</span>
+                      <OverUnderText t={ct} />
+                    </button>
+                    {cOpen && <div className="pb-2 pl-12 pr-2">{renderTable(custOrders)}</div>}
+                  </div>
+                );
+              })}
+          </div>
+        );
+      })}
+    </div>
   );
 }
 

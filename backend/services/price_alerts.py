@@ -403,6 +403,23 @@ def order_count(rows: Iterable[dict], open_only: bool = False) -> int:
                 if not (open_only and r.get("status"))})
 
 
+GROUP_CHUNK = 1000  # accounts per lookup: SQL Server allows ~2100 parameters
+
+
+def add_corp_groups(db: Session, rows: List[dict]) -> List[dict]:
+    """Tag each row with its customer's corporate group (2026-12-14), so the
+    Invoiced tab can show Corp Group -> Customer -> invoices. One small
+    Client lookup by the accounts in the list; blank group = 'Non Corporate'."""
+    from services.order_import.store import customer_groups
+    accounts = sorted({r["account"] for r in rows if r.get("account")})
+    groups: dict = {}
+    for i in range(0, len(accounts), GROUP_CHUNK):
+        groups.update(customer_groups(db, accounts[i:i + GROUP_CHUNK]))
+    for r in rows:
+        r["corp_group"] = groups.get(r.get("account"), ("", "Non Corporate"))[1]
+    return rows
+
+
 def order_alerts(db: Session, kind: Kind, batch_id: Optional[int] = None,
                  days: int = DEFAULT_INVOICED_DAYS, order_ids: Optional[Iterable[int]] = None,
                  include_closed: bool = False) -> List[dict]:

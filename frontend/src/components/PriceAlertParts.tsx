@@ -321,6 +321,7 @@ export function AlertOrdersTable<L extends AlertLineLike>({
   alert,
   showInvoice,
   showSavedBy,
+  hideCustomer,
   renderActions,
   renderLines,
 }: {
@@ -332,13 +333,17 @@ export function AlertOrdersTable<L extends AlertLineLike>({
   alert: boolean;
   showInvoice?: boolean;
   showSavedBy?: boolean;
+  /** Inside a customer branch of a tree: the customer is already shown above. */
+  hideCustomer?: boolean;
   /** Extra buttons per order (e.g. Mark credited). */
   renderActions?: (o: AlertOrder<L>) => React.ReactNode;
   /** Custom lines table (defaults to AlertLinesTable). */
   renderLines?: (o: AlertOrder<L>) => React.ReactNode;
 }) {
   const th = "px-3 py-1.5 font-semibold";
-  const cols = 6 + (showInvoice ? 1 : 0) + (showSavedBy ? 1 : 0);
+  const cols = 6 + (showInvoice ? 1 : 0) + (showSavedBy ? 1 : 0) - (hideCustomer ? 1 : 0);
+  // Footer: the label spans every column before Difference.
+  const labelSpan = 4 + (showInvoice ? 1 : 0) - (hideCustomer ? 1 : 0);
   const total = round2(orders.reduce((s, o) => s + o.difference, 0));
   const over = round2(orders.reduce((s, o) => s + o.lines.reduce((a, l) => a + Math.max(0, l.line_difference ?? 0), 0), 0));
   const under = round2(orders.reduce((s, o) => s + o.lines.reduce((a, l) => a + Math.min(0, l.line_difference ?? 0), 0), 0));
@@ -348,7 +353,7 @@ export function AlertOrdersTable<L extends AlertLineLike>({
         <tr className="text-gray-700 border-b border-gray-300">
           {showInvoice && <th className={`text-left ${th}`}>Invoice #</th>}
           <th className={`text-left ${th}`}>Order #</th>
-          <th className={`text-left ${th}`}>Customer</th>
+          {!hideCustomer && <th className={`text-left ${th}`}>Customer</th>}
           <th className={`text-left ${th}`}>Delivery</th>
           <th className={`text-right ${th}`}>Lines</th>
           <th className={`text-right ${th}`}>Difference (Incl)</th>
@@ -385,9 +390,11 @@ export function AlertOrdersTable<L extends AlertLineLike>({
                     ))}
                   {o.order_num}
                 </td>
-                <td className="px-3 py-1.5 text-gray-700 truncate max-w-[18rem]" title={o.customer}>
-                  <span className="font-mono">{o.account}</span> · {o.customer || "—"}
-                </td>
+                {!hideCustomer && (
+                  <td className="px-3 py-1.5 text-gray-700 truncate max-w-[18rem]" title={o.customer}>
+                    <span className="font-mono">{o.account}</span> · {o.customer || "—"}
+                  </td>
+                )}
                 <td className="px-3 py-1.5 text-gray-700 whitespace-nowrap font-mono">{fmtDmy(o.delivery_date)}</td>
                 <td className="px-3 py-1.5 text-right text-gray-700">{o.lines.length}</td>
                 <DiffCell value={o.difference} alert={alert} />
@@ -423,7 +430,7 @@ export function AlertOrdersTable<L extends AlertLineLike>({
       </tbody>
       <tfoot>
         <tr className="border-t border-gray-300 bg-gray-50">
-          <td className="px-3 py-1.5 font-semibold text-gray-700" colSpan={showInvoice ? 5 : 4}>
+          <td className="px-3 py-1.5 font-semibold text-gray-700" colSpan={labelSpan}>
             {orders.length} {showInvoice ? "invoice" : "order"}
             {orders.length === 1 ? "" : "s"}
             {alert && (over !== 0 || under !== 0) && (
@@ -435,7 +442,7 @@ export function AlertOrdersTable<L extends AlertLineLike>({
             )}
           </td>
           <DiffCell value={total} alert={alert} />
-          <td colSpan={cols - (showInvoice ? 6 : 5)}></td>
+          <td colSpan={cols - labelSpan - 1}></td>
         </tr>
       </tfoot>
     </table>
