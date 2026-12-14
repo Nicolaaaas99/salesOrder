@@ -234,7 +234,7 @@ def fetch_latest_in_delivery_range(
     is so a NO_ORDER logged on the 27th for a 28th call list shows up when
     the report is scoped to the 28th. Rows with NULL dDeliveryDate (pre-
     migration data) are intentionally excluded; the user can backfill via
-    the template in create_views.sql. PLACED rows follow their order's
+    the template in soassistant_setup.sql. PLACED rows follow their order's
     current delivery date (see delivery_outcomes_sql)."""
     rows = db.execute(
         text(delivery_outcomes_sql(per_day=False)),

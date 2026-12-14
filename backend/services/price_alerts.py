@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import logging
 from datetime import date, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Dict, Iterable, List, Literal, Optional
 
 from fastapi import HTTPException
@@ -66,6 +67,26 @@ _STATE = {
     "invoiced": "N.DocState = 4 AND N.InvNumber > ''",
 }
 _QTY = {"open": "L.fQuantity", "invoiced": "L.fQtyProcessed"}
+
+# The orders' deals, collected ONCE from the deals view for the customers in
+# @orders (2026-12-14). Checking the view per order line instead cost ~370k
+# reads on the dev copy (it re-derived every deal's tax-inclusive price for
+# each line); the table variable makes it ~1k.
+_ORDER_DEALS = """
+DECLARE @deals TABLE (DCLink INT, iStockID INT, dEffDate DATETIME, dExpDate DATETIME, DealType VARCHAR(20),
+                      fPriceDiscIncl FLOAT, fPriceDiscExcl FLOAT, iVDLnID INT,
+                      INDEX ix CLUSTERED (DCLink, iStockID));
+INSERT INTO @deals
+SELECT AD.DCLink, AD.iStockID, AD.dEffDate, AD.dExpDate, AD.DealType, AD.fPriceDiscIncl, AD.fPriceDiscExcl, AD.iVDLnID
+FROM [SOAssistant].dbo._vw_SOActiveDeals AD
+WHERE AD.DCLink IN (SELECT DCLink FROM @orders) AND AD.dExpDate >= @from;
+"""
+
+_NO_ORDER_DEAL = """
+  AND NOT EXISTS (
+      SELECT 1 FROM @deals AD
+      WHERE AD.DCLink = O.DCLink AND AD.iStockID = L.iStockCodeID
+        AND AD.dEffDate <= O.DeliveryDate AND AD.dExpDate >= O.DeliveryDate)"""
 
 _DEAL = """
   AND NOT EXISTS (
@@ -114,7 +135,7 @@ FROM dbo.InvNum N
 JOIN dbo.Client CL ON CL.DCLink = N.AccountID
 JOIN @lists LS ON LS.iPriceListID = CL.iARPriceListNameID
 WHERE N.DocType = 4 AND {{state}} AND {{scope}};
-
+{_ORDER_DEALS}
 SELECT 'batch' AS source, O.AutoIndex AS order_id, O.OrderNum AS order_num,
        O.InvNumber AS invoice_num, O.InvDate AS invoice_date, O.DeliveryDate AS delivery_date,
        O.TaxInclusive AS tax_inclusive, O.Account AS account, O.Name AS customer,
@@ -127,7 +148,7 @@ JOIN {T_LIST} PL ON PL.idBatch = X.idBatch AND PL.iPriceListID = O.PriceListID
 JOIN dbo.StkItem STK ON STK.StockLink = L.iStockCodeID
 LEFT JOIN dbo.WhseMst W ON W.WhseLink = L.iWarehouseID
 LEFT JOIN {T_ALERT} A ON A.iInvoiceLineID = L.idInvoiceLines
-WHERE {{qty}} > 0 {{batch_x}}{_DEAL.format(dc="O.DCLink", dd="O.DeliveryDate")}{_DIFFERS.format(ti="O.TaxInclusive", ei="X.fNewPriceIncl", ee="X.fNewPriceExcl")}
+WHERE {{qty}} > 0 {{batch_x}}{_NO_ORDER_DEAL}{_DIFFERS.format(ti="O.TaxInclusive", ei="X.fNewPriceIncl", ee="X.fNewPriceExcl")}
 ORDER BY O.DeliveryDate, O.OrderNum, STK.Code;
 """
 
@@ -152,9 +173,10 @@ SELECT N.AutoIndex, N.OrderNum, N.InvNumber, CAST(N.InvDate AS date), CAST(N.Del
        N.TaxInclusive, CL.DCLink, LTRIM(RTRIM(CL.Account)), CL.Name
 FROM dbo.InvNum N
 JOIN dbo.Client CL ON CL.DCLink = N.AccountID
-WHERE N.DocType = 4 AND {{state}} AND {{scope}}
-  AND EXISTS (SELECT 1 FROM [SOAssistant].dbo._vw_SOActiveDeals AD
-              WHERE AD.DCLink = CL.DCLink AND AD.dExpDate >= @from);
+WHERE N.DocType = 4 AND {{state}} AND {{scope}};
+{_ORDER_DEALS}
+-- Only customers with a deal: the rest can't be off their deal price.
+DELETE O FROM @orders O WHERE NOT EXISTS (SELECT 1 FROM @deals D WHERE D.DCLink = O.DCLink);
 
 SELECT 'deal' AS source, O.AutoIndex AS order_id, O.OrderNum AS order_num,
        O.InvNumber AS invoice_num, O.InvDate AS invoice_date, O.DeliveryDate AS delivery_date,
@@ -166,7 +188,7 @@ FROM @orders O
 JOIN dbo._btblInvoiceLines L ON L.iInvoiceID = O.AutoIndex
 CROSS APPLY (
     SELECT TOP 1 AD.DealType, AD.fPriceDiscIncl, AD.fPriceDiscExcl
-    FROM [SOAssistant].dbo._vw_SOActiveDeals AD
+    FROM @deals AD
     WHERE AD.DCLink = O.DCLink AND AD.iStockID = L.iStockCodeID
       AND AD.dEffDate <= O.DeliveryDate AND AD.dExpDate >= O.DeliveryDate
     ORDER BY CASE AD.DealType WHEN 'Customer Deal' THEN 1 ELSE 2 END, AD.dEffDate DESC, AD.iVDLnID DESC) X
@@ -272,6 +294,36 @@ def line_difference(qty: float, charged_incl: float, expected_incl: float) -> fl
     return round(float(qty) * (float(charged_incl) - float(expected_incl)) + 0.0, 2)
 
 
+def _cents(x) -> Decimal:
+    """Half-up to the cent, as Evolution rounds a line (never float banker's rounding)."""
+    return Decimal(str(x)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def line_total(qty: float, unit_excl: float, unit_incl: float, tax_rate: float, tax_inclusive: bool) -> dict:
+    """A line's total the way Evolution works it out (2026-12-14):
+      exclusive order: excl = qty x unit excl, to the cent; VAT = excl x rate,
+                       to the cent; incl = excl + VAT
+      inclusive order: incl = qty x unit incl, to the cent
+    Each rounded half-up per line (seen on BOX005 305 x 30 = 869.57 + 130.44).
+    Pure (tested)."""
+    q = Decimal(str(qty))
+    if tax_inclusive:
+        incl = _cents(q * Decimal(str(unit_incl)))
+        return {"excl": None, "vat": None, "incl": float(incl)}
+    excl = _cents(q * Decimal(str(unit_excl)))
+    vat = _cents(excl * Decimal(str(tax_rate)) / Decimal(100))
+    return {"excl": float(excl), "vat": float(vat), "incl": float(excl + vat)}
+
+
+def money_difference(qty, ch_excl, ch_incl, ex_excl, ex_incl, tax_rate, tax_inclusive) -> tuple:
+    """(charged line, expected line, difference incl): the difference that
+    reaches the invoice. Unit prices that differ only past the cent (e.g.
+    9.21667 vs 9.21666 x 6 = R55,30 both ways) give 0: not an alert."""
+    ch = line_total(qty, ch_excl, ch_incl, tax_rate, tax_inclusive)
+    ex = line_total(qty, ex_excl, ex_incl, tax_rate, tax_inclusive)
+    return ch, ex, round(ch["incl"] - ex["incl"], 2)
+
+
 def fix_price(mak: float, pol: float, use: str) -> float:
     """The price both warehouses get. A zero price is a MISSING price, never
     a choice: when one warehouse is 0 the other's price is used whatever was
@@ -312,6 +364,9 @@ def _f(v) -> Optional[float]:
 def _row_out(r) -> dict:
     qty = float(r["qty"] or 0)
     ch, ex = float(r["ch_incl"] or 0), float(r["ex_incl"] or 0)
+    ch_excl, ex_excl = float(r["ch_excl"] or 0), float(r["ex_excl"] or 0)
+    rate = float(r["tax_rate"] or 0)
+    ch_line, ex_line, diff = money_difference(qty, ch_excl, ch, ex_excl, ex, rate, bool(r["tax_inclusive"]))
     return {
         "source": r["source"],
         "order_id": int(r["order_id"]), "order_num": r["order_num"],
@@ -325,7 +380,11 @@ def _row_out(r) -> dict:
         "qty": qty, "tax_rate": float(r["tax_rate"] or 0),
         "charged": round(ch, 5), "charged_excl": round(float(r["ch_excl"] or 0), 5),
         "expected": round(ex, 5), "expected_excl": round(float(r["ex_excl"] or 0), 5),
-        "line_difference": line_difference(qty, ch, ex),
+        # What reaches the invoice (2026-12-14): each side's line total as
+        # Evolution works it out, and their difference incl VAT. The screen
+        # shows the working; a 0,00 difference isn't listed.
+        "charged_line": ch_line, "expected_line": ex_line,
+        "line_difference": diff,
         "change_id": int(r["change_id"]) if r["change_id"] is not None else None,
         "batch_id": int(r["batch_id"]) if r["batch_id"] is not None else None,
         "status": r["a_status"], "credit_note_no": r["a_cn"], "note": r["a_note"],
@@ -387,6 +446,11 @@ def order_alerts(db: Session, kind: Kind, batch_id: Optional[int] = None,
         early = db.execute(text(sql_e).bindparams(*bp), {**params, "wf": win[0], "wt": win[1]}).mappings().all()
         rows += [r for r in early if batch_id is None or int(r["batch_id"]) == int(batch_id)]
     out = [_row_out(r) for r in rows]
+    # Only lines whose price changes the invoice by at least a cent
+    # (2026-12-14): the SQL compares unit prices to 5 decimals, so a price
+    # that differs only past the cent (Checkers EDI 9.21667 vs our 9.21666)
+    # was listed with a 0,00 difference. Lines already closed stay listed.
+    out = [o for o in out if o["line_difference"] != 0 or o["status"]]
     if kind == "invoiced" and not include_closed:
         out = [o for o in out if not o["status"]]
     out.sort(key=lambda o: (o["delivery_date"] or "", o["order_num"], o["stock_code"]))
@@ -534,7 +598,7 @@ def warehouse_differences(db: Session, include_intended: bool = False) -> List[d
             "stock_id": int(r["stock_id"]), "stock_code": r["stock_code"],
             "description": r["description"] or "", "item_group": r["item_group"],
             "pack_size": float(r["pack_size"] or 1),
-            "main_whse": ws[0].code, "other_whse": code_of.get(other_id, str(other_id)),
+            "main_whse": ws[0].code, "main_whse_id": ws[0].id, "other_whse": code_of.get(other_id, str(other_id)),
             "other_whse_id": other_id,
             "mak_incl": round(mak, 5), "pol_incl": round(pol, 5), "difference": round(pol - mak, 5),
             "mak_also": _other_price(mak, float(r["mak_lo"] or 0), float(r["mak_hi"] or 0)),
@@ -689,6 +753,8 @@ def create_fix_batches(db: Session, username: str, pairs: List[dict], use: str) 
                       [{"price_list_id": r["price_list_id"], "stock_id": r["stock_id"],
                         "entered_as": "U", "entered_price": fix_price(r["mak_incl"], r["pol_incl"], use),
                         "adjust_pct": None} for r in chunk])
+        # Only the flagged prices can be changed in it (2026-12-14).
+        pl.set_fix_scope(db, bid, [(r["price_list_id"], r["stock_id"]) for r in chunk])
         # The app's own correction: no customer Prop Doc (2026-12-10).
         proposals.set_no_proposal_reason(
             db, "PRICE", bid,

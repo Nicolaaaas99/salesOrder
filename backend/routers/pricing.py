@@ -75,11 +75,13 @@ def price_list_view(list_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/price-lists/{list_id}/print")
-def price_list_print(list_id: int, vat: Literal["I", "E"] = "I", group: List[str] = Query(default=[]),
+def price_list_print(list_id: int, group: List[str] = Query(default=[]),
+                     format: Literal["pdf", "xlsx"] = "pdf",
                      db: Session = Depends(get_db), username: str = Depends(get_current_user)):
-    """A4 PDF of the list (2026-12-12): grouped by category, incl or excl as on screen."""
-    name, data = pp.price_list_pdf(db, list_id, vat, group, username)
-    return pp.pdf_response(name, data)
+    """The list as an A4 landscape PDF or Excel (2026-12-13): grouped by
+    category, unit and pack prices excl and incl."""
+    name, data = pp.price_list_file(db, list_id, group, username, format)
+    return pp.file_response(name, data, format)
 
 
 @router.get("/warehouses")

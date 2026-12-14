@@ -308,7 +308,7 @@ def pack_int(value) -> int:
 
 def load_pack_fixes(db: Session, scope: str) -> List[PackFix]:
     """Supervisors' decisions on the retailer's pack sizes. Before the table
-    exists (create_views.sql not run yet) imports carry on without them."""
+    exists (soassistant_setup.sql not run yet) imports carry on without them."""
     try:
         rows = db.execute(
             text(
@@ -321,7 +321,7 @@ def load_pack_fixes(db: Session, scope: str) -> List[PackFix]:
             {"scope": scope},
         ).mappings().all()
     except Exception:
-        logger.warning("order-import: pack fixes unavailable (run create_views.sql)", exc_info=True)
+        logger.warning("order-import: pack fixes unavailable (run soassistant_setup.sql)", exc_info=True)
         db.rollback()
         return []
     return [

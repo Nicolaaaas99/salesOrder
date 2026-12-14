@@ -8,7 +8,7 @@ import type {
   EdiCheck, EdiInbox as EdiInboxData, EdiOrder, EdiSearchResult, ImportLineResult,
 } from "../api/types";
 import { useAuth } from "../context/AuthContext";
-import { extractErrorMsg, fmtCurrency, fmtNumber } from "../utils/format";
+import { extractErrorMsg, fmtCurrency, fmtNumber, fmtQty } from "../utils/format";
 import { fmtPrice } from "../utils/price";
 import { LineStatusCell } from "./OrderImportScreen";
 import { MenuPopover } from "./PriceBatchEditor";
@@ -263,7 +263,7 @@ export function EdiInbox({
 
       {inbox && !inbox.ready && (
         <div className="p-3 text-sm text-amber-800">
-          The Shoprite EDI tables aren't set up yet: run backend/sql/create_views.sql.
+          The Shoprite EDI tables aren't set up yet: run backend/sql/soassistant_setup.sql.
         </div>
       )}
       {inbox?.login_blocked && (
@@ -660,7 +660,7 @@ function ProblemLines({ lines }: { lines: NonNullable<EdiCheck["lines"]> }) {
                   ) : <span className="text-gray-400">—</span>}
                 </td>
                 <td className="px-2 py-1 text-right whitespace-nowrap">
-                  {fmtNumber(l.qty)}
+                  {fmtQty(l.qty)}
                   {l.doc_pack_size != null && l.doc_pack_qty != null && (
                     <div className="text-gray-500">{l.doc_pack_qty} × {l.doc_pack_size}</div>
                   )}

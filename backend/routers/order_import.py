@@ -422,7 +422,7 @@ def save_pack_fix(
         db.rollback()
         logger.exception("order-import pack fix failed")
         raise HTTPException(
-            503, "Could not save the pack size (has create_views.sql been run?): " + str(e)[:200]
+            503, "Could not save the pack size (has soassistant_setup.sql been run?): " + str(e)[:200]
         ) from e
     logger.info(
         "order-import pack fix: scope=%s supplier=%s item=%s printed=%s -> %s by %s",
@@ -472,7 +472,7 @@ def save_our_pack(
         raise HTTPException(
             503,
             "Could not update the pack size in Evolution (does the app's login have "
-            "UPDATE on StkItem.ulIIPerCrate? See the grants block in create_views.sql): "
+            "UPDATE on StkItem.ulIIPerCrate? See the grants block in soassistant_setup.sql): "
             + str(e)[:200],
         ) from e
     logger.info(
@@ -659,6 +659,43 @@ def list_reviews(
         db, status, None if _is_supervisor(rights) else username,
         include_edi=EDI_RIGHT in rights,
     )
+
+
+class ReviewHistory(BaseModel):
+    reviews: List[ImportReviewSummary]
+    groups: dict = {}          # account -> corporate group
+    more: bool = False         # hit the limit: narrow the search
+    total: int = 0             # every match
+    limit: int = 200
+
+
+@router.get("/reviews/history", response_model=ReviewHistory)
+def review_history(
+    date_from: date,
+    date_to: date,
+    q: str = "",
+    status: str = "ALL",
+    db: Session = Depends(get_db),
+    username: str = Depends(get_current_user),
+    rights: frozenset = Depends(get_current_rights),
+):
+    """Decided reviews (created / rejected), searched on purpose (2026-12-14):
+    the Price Review landing shows only those still waiting. By the date
+    they were decided. Supervisors see all; agents their own. Declared
+    before /reviews/{review_id} so the path isn't read as an id."""
+    status = (status or "ALL").upper()
+    if status not in ("ALL", "CREATED", "REJECTED"):
+        raise HTTPException(400, "Unknown status")
+    if date_to < date_from:
+        raise HTTPException(400, "The To date is before the From date.")
+    if (date_to - date_from).days > 400:
+        raise HTTPException(400, "Search at most 400 days at a time.")
+    reviews, total = store.search_reviews(
+        db, date_from, date_to, None if status == "ALL" else status, q,
+        None if _is_supervisor(rights) else username, include_edi=EDI_RIGHT in rights)
+    groups = {a: g for a, (_, g) in store.customer_groups(db, [r.customer_account for r in reviews]).items()}
+    return ReviewHistory(reviews=reviews, groups=groups, more=total > len(reviews), total=total,
+                         limit=len(reviews) if total > len(reviews) else 200)
 
 
 @router.get("/reviews/pending-count")

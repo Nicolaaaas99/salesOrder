@@ -3,12 +3,16 @@ import { Pencil, X, Ban, CalendarDays, FileText } from "lucide-react";
 import { api } from "../api/client";
 import type { SalesOrderDetail } from "../api/types";
 import { fmtCurrency } from "../utils/format";
+import { SOURCE_DOC_BTN } from "../utils/styles";
 import { fmtPrice } from "../utils/price";
 import { DateInput } from "./DateInput";
 import { today, nextBusinessDay } from "../utils/date";
 
 type Props = {
   orderNo: string;
+  /** The copy to show when the order is split (2026-12-14: View from the
+   *  Open dialog shows the row picked, e.g. the archived original). */
+  docState?: number;
   onClose: () => void;
   /** Optional. If provided AND the order is Unprocessed (DocState=1) with a
    *  delivery date today or later, the modal shows an "Edit this order"
@@ -40,6 +44,7 @@ function stateColorClass(docState: number): string {
 
 export function OrderSummaryModal({
   orderNo,
+  docState,
   onClose,
   onEdit,
   onCancel,
@@ -62,7 +67,7 @@ export function OrderSummaryModal({
       setLoading(true);
       setError(null);
       try {
-        const d = await api.getSalesOrder(orderNo);
+        const d = await api.getSalesOrder(orderNo, docState);
         if (alive) setDetail(d);
       } catch (e: any) {
         if (alive) setError(e?.response?.data?.detail ?? e?.message ?? "Failed to load order");
@@ -73,7 +78,7 @@ export function OrderSummaryModal({
     return () => {
       alive = false;
     };
-  }, [orderNo]);
+  }, [orderNo, docState]);
 
   // Use Evolution's stored per-line totals so the sums match the source of
   // truth (and the collapsed "Orders on date" panel) exactly — multiplying
@@ -197,7 +202,7 @@ export function OrderSummaryModal({
                   <span>{detail.external_order || "—"}</span>
                   {detail.source_document_id && (
                     <button
-                      className="ml-2 text-blue-700 hover:underline"
+                      className={`${SOURCE_DOC_BTN} ml-2`}
                       onClick={() =>
                         api
                           .openImportDocument(detail.source_document_id!)
@@ -205,7 +210,7 @@ export function OrderSummaryModal({
                       }
                       title="Open the document this order was imported from"
                     >
-                      <FileText className="w-3.5 h-3.5 inline" /> Source document
+                      <FileText className="w-3.5 h-3.5" /> Source Document
                     </button>
                   )}
                 </HeaderCell>

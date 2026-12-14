@@ -3,7 +3,7 @@
 Which warehouses the pricing screens read, show and compare, and which one is
 MAIN: the "current" price on the batch screen, the base the warehouse-
 difference alerts compare the others with. Kept in
-[SOAssistant].dbo._tb_SOPricingWarehouse (create_views.sql).
+[SOAssistant].dbo._tb_SOPricingWarehouse (soassistant_setup.sql).
 
 No table, an empty one or a broken one (not exactly one MAIN) = DEFAULT, the
 two warehouses the app always had: 49 01.HOF_MAK (main) + 48 01.HOF_POL. So

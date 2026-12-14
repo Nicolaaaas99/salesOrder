@@ -184,6 +184,70 @@ def test_lines_without_existing_id_never_produce_updates():
     assert res.actions[0]["new_exp"] == day(20)
 
 
+# -- extending a deal (live, 2026-12-14: MAK391 011 R27,50 23 Nov - 11 Dec) -------------
+
+NOV23, DEC11, DEC14, JAN10 = date(2026, 11, 23), date(2026, 12, 11), date(2026, 12, 14), date(2027, 1, 10)
+
+
+def edit(eff, exp, price=27.5, lid=7):
+    return d.ItemChange("SET", eff, exp, price, "I", 100, lid)
+
+
+def test_extension_keeps_the_deal_and_its_start():
+    # The load as drafted on 11 Dec (From = that day), approved on 14 Dec.
+    res = d.plan_item([line(NOV23, DEC11, 27.5, lid=7)], [edit(DEC11, JAN10)], today=DEC14)
+    assert kinds(res) == ["END"]                                   # a new To date on the same line, no new deal
+    a = res.actions[0]
+    assert (a["line_id"], a["new_eff"], a["new_exp"]) == (7, NOV23, JAN10)
+    assert (a["past_from"], a["past_to"]) == (date(2026, 12, 12), date(2026, 12, 13))   # covered, already past
+
+
+def test_extension_from_the_deals_own_start():
+    # As the editor now loads it: From = the deal's start.
+    res = d.plan_item([line(NOV23, DEC11, 27.5, lid=7)], [edit(NOV23, JAN10)], today=DEC14)
+    assert kinds(res) == ["END"] and res.actions[0]["new_eff"] == NOV23
+
+
+def test_extending_a_running_deal_has_no_past_days():
+    res = d.plan_item([line(NOV23, DEC14, 27.5, lid=7)], [edit(NOV23, JAN10)], today=DEC14)
+    assert kinds(res) == ["END"] and "past_from" not in res.actions[0]
+
+
+def test_extension_ends_a_later_deal_it_now_overlaps():
+    later = line(date(2026, 12, 20), date(2026, 12, 31), 25.0, lid=8)
+    res = d.plan_item([line(NOV23, DEC14, 27.5, lid=7), later], [edit(NOV23, JAN10)], today=DEC14)
+    assert by_kind(res, "DELETE")[0]["line_id"] == 8               # inside the extension: removed
+
+
+def test_a_new_price_on_an_old_deal_starts_today():
+    res = d.plan_item([line(NOV23, date(2026, 12, 20), 27.5, lid=7)], [edit(NOV23, JAN10, price=26.0)], today=DEC14)
+    assert kinds(res) == ["ADD", "END"]
+    assert by_kind(res, "END")[0]["new_exp"] == date(2026, 12, 13)    # old price up to yesterday
+    assert by_kind(res, "ADD")[0]["new_eff"] == DEC14                 # new price from today, never the past
+
+
+def test_a_late_save_of_an_edit_load_isnt_refused_for_its_header():
+    # Deal load #14: drafted 11 Dec (header From 11 Dec, not shown), saved on
+    # approval 14 Dec with a line's From moved to 14 Dec. Used to be refused.
+    assert d.header_dates_error("EDIT", DEC11, JAN10, DEC14) is None
+    assert d.header_dates_error("EDIT", JAN10, DEC11, DEC14)                  # backwards is still wrong
+    assert d.header_dates_error(None, DEC11, JAN10, DEC14) == "can't start in the past"   # new deals: unchanged
+
+
+def test_moving_the_from_to_today_on_an_ended_deal():
+    # What was tried on 14 Dec: same price, From 14 Dec, To 10 Jan. Continues
+    # the deal? No (gap 12-13 Dec): a new deal from today, the old one untouched.
+    assert d.validate_change_dates("SET", DEC14, JAN10, DEC14, line_id=7) is None
+    res = d.plan_item([line(NOV23, DEC11, 27.5, lid=7)], [edit(DEC14, JAN10)], today=DEC14)
+    assert kinds(res) == ["ADD"] and res.actions[0]["new_eff"] == DEC14
+
+
+def test_editing_an_existing_deal_may_keep_a_past_start():
+    assert d.validate_change_dates("SET", NOV23, JAN10, DEC14, line_id=7) is None
+    assert d.validate_change_dates("SET", NOV23, DEC11, DEC14, line_id=7) == "the To date is in the past"
+    assert d.validate_change_dates("SET", NOV23, JAN10, DEC14) == "can't start in the past"   # a NEW deal still can't
+
+
 # -- validation ------------------------------------------------------------------------
 
 def test_dates_validation():
@@ -236,10 +300,13 @@ def test_edit_price_of_one_running_deal_from_today():
     assert by_kind(res, "ADD")[0]["new_eff"] == day(0) and by_kind(res, "ADD")[0]["new_exp"] == day(1)
 
 
-def test_shorten_a_later_deal_replaces_it_and_leaves_no_old_piece():
+def test_shorten_a_later_deal_in_place_and_leave_no_old_piece():
+    # Same price, same start: the deal itself gets the new To date (2026-12-14;
+    # was delete + add a copy, the same result with an extra line).
     res = d.plan_item(_three(), [d.ItemChange("SET", day(2), day(5), 10.0, "I", 100, line_id=2)])
-    assert kinds(res) == ["ADD", "DELETE"]
-    assert by_kind(res, "DELETE")[0]["line_id"] == 2
+    assert kinds(res) == ["END"]
+    a = res.actions[0]
+    assert (a["line_id"], a["new_eff"], a["new_exp"]) == (2, day(2), day(5))
 
 
 def test_edit_with_nothing_changed_keeps_it():

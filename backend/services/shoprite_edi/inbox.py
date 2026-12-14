@@ -1,4 +1,4 @@
-"""Shoprite EDI: storage, fetch and acknowledge (tables in create_views.sql).
+"""Shoprite EDI: storage, fetch and acknowledge (tables in soassistant_setup.sql).
 
   fetch        GET api/VendorOrder -> the raw response into _tb_SOEdiBatch
                (committed FIRST) -> each order's JSON into _tb_SOImportDocument
@@ -919,6 +919,6 @@ def state(db: Session, env: str) -> Dict[str, object]:
     try:
         reason = DbLoginBlock(db, env, "").reason()
         return {"login_blocked": bool(reason), "block_reason": reason or "", "ready": True}
-    except Exception:  # noqa: BLE001 — create_views.sql not run yet
+    except Exception:  # noqa: BLE001 — soassistant_setup.sql not run yet
         db.rollback()
         return {"login_blocked": False, "block_reason": "", "ready": False}

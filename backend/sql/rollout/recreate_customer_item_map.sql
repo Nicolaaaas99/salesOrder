@@ -5,7 +5,7 @@
 
  !! DELETES EVERY SAVED ITEM MAPPING. !!
  Lines that were matched through a mapping must be mapped again on the next
- import. Run by hand only — NOT part of create_views.sql, which is re-run on
+ import. Run by hand only — NOT part of soassistant_setup.sql, which is re-run on
  every deploy.
 
  Run as a login that may grant rights (sysadmin / db_owner). Dropping the
@@ -19,7 +19,7 @@ SELECT COUNT(*) AS mappings_to_delete
 FROM dbo._tb_SOCustomerItemMap;
 GO
 
--- 2. Drop and recreate (definition identical to create_views.sql).
+-- 2. Drop and recreate (definition identical to soassistant_setup.sql).
 DROP TABLE IF EXISTS dbo._tb_SOCustomerItemMap;
 GO
 

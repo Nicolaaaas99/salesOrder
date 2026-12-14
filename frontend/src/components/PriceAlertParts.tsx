@@ -1,7 +1,7 @@
 import { DEAL_STYLE, dealKindOf } from "../utils/dealStyle";
 import { Fragment } from "react";
 import { ChevronDown, ChevronRight, ExternalLink } from "lucide-react";
-import { fmtNumber } from "../utils/format";
+import { fmtNumber, fmtQty } from "../utils/format";
 import { fmtPrice } from "../utils/price";
 
 /**
@@ -9,8 +9,11 @@ import { fmtPrice } from "../utils/price";
  * the batch page's order pop-ups. Same look as the Order Assistant's orders
  * pop-up (OrdersModal): grey header row, dd/mm/yy dates, "View" link.
  *
- * Every price is a unit price incl VAT. Difference = qty x (charged - the
- * price it's compared with): above 0 the customer pays too much.
+ * Price Alerts lines (2026-12-14): unit prices on the order's own side (excl
+ * for an exclusive order), each side's line total as Evolution rounds it,
+ * and Difference = charged line - expected line, incl VAT: what reaches the
+ * invoice (above 0 the customer pays too much). The batch page's pop-ups
+ * still show unit prices incl and qty x (charged - compared), as before.
  */
 
 export type AlertLineLike = {
@@ -29,6 +32,15 @@ export type AlertLineLike = {
   /** What it's compared with: the right price, or Evolution's price then. */
   compare: number | null;
   line_difference: number | null;
+  /** Price Alerts (2026-12-14): how the difference is worked out. The order
+   *  is priced exclusive (unit excl -> line excl + VAT) or inclusive (unit
+   *  incl -> line incl); each side's line total, as Evolution rounds it. */
+  tax_inclusive?: boolean;
+  tax_rate?: number;
+  charged_excl?: number;
+  compare_excl?: number | null;
+  charged_line?: { excl: number | null; vat: number | null; incl: number };
+  expected_line?: { excl: number | null; vat: number | null; incl: number };
   batch_id?: number | null;
   source?: "batch" | "cancelled" | "deal" | "early";
   line_id?: number;
@@ -123,6 +135,20 @@ export function DiffCell({
   );
 }
 
+/** How a line total is worked out, as Evolution rounds it (hover text):
+ *  "6 × 9,21667 excl = 55,30 + VAT 8,30 = 63,60" / "6 × 10,59915 incl = 63,59". */
+function working(
+  qty: number,
+  unit: number,
+  t: { excl: number | null; vat: number | null; incl: number },
+  excl: boolean,
+  rate?: number,
+): string {
+  if (excl && t.excl != null && t.vat != null)
+    return `${fmtQty(qty)} × ${fmtPrice(unit)} excl = ${fmtNumber(t.excl)}\n+ VAT ${rate ?? 15}% ${fmtNumber(t.vat)}\n= ${fmtNumber(t.incl)} incl`;
+  return `${fmtQty(qty)} × ${fmtPrice(unit)} incl = ${fmtNumber(t.incl)}`;
+}
+
 /** One order's lines (inside an expanded row). */
 export function AlertLinesTable<L extends AlertLineLike>({
   lines,
@@ -140,6 +166,8 @@ export function AlertLinesTable<L extends AlertLineLike>({
   onToggle?: (lineId: number) => void;
 }) {
   const showSelect = !!selectable && !!onToggle;
+  // Price Alerts lines carry their line totals: show the working (2026-12-14).
+  const worked = lines.some((l) => l.charged_line);
   const th = "px-2 py-1 font-semibold";
   return (
     <table className="w-full text-xs border-collapse">
@@ -150,14 +178,41 @@ export function AlertLinesTable<L extends AlertLineLike>({
           <th className={`text-left ${th}`}>Price List</th>
           <th className={`text-left ${th}`}>Whse</th>
           <th className={`text-right ${th}`}>Qty</th>
-          <th className={`text-right ${th}`}>Charged (Incl)</th>
-          <th
-            className={`text-right ${th}`}
-            title={alert ? "The unit price this customer should pay on the delivery date, from the source tagged on the right (price list, customer deal or group deal). 5 decimals, as Evolution stores it." : undefined}
-          >
-            {compareLabel}
+          {worked ? (
+            <>
+              <th
+                className={`text-right ${th}`}
+                title="The unit price on the order, on the side the order is priced: excl for an exclusive order, incl for an inclusive one"
+              >
+                Charged (Unit)
+              </th>
+              <th
+                className={`text-right ${th}`}
+                title={alert ? "The unit price this customer should pay on the delivery date, from the source tagged on the right (price list, customer deal or group deal), same side as Charged." : undefined}
+              >
+                Expected (Unit)
+              </th>
+              <th className={`text-right ${th}`} title="Qty x charged unit, as Evolution rounds it (hover a figure for the working)">
+                Charged Line (Incl)
+              </th>
+              <th className={`text-right ${th}`} title="Qty x expected unit, as Evolution rounds it (hover a figure for the working)">
+                Expected Line (Incl)
+              </th>
+            </>
+          ) : (
+            <>
+              <th className={`text-right ${th}`}>Charged (Incl)</th>
+              <th
+                className={`text-right ${th}`}
+                title={alert ? "The unit price this customer should pay on the delivery date, from the source tagged on the right (price list, customer deal or group deal). 5 decimals, as Evolution stores it." : undefined}
+              >
+                {compareLabel}
+              </th>
+            </>
+          )}
+          <th className={`text-right ${th}`} title={worked ? "Charged line − expected line, incl VAT: what reaches the invoice" : undefined}>
+            Difference (Incl)
           </th>
-          <th className={`text-right ${th}`}>Difference (Incl)</th>
           <th className={`text-left ${th}`}></th>
         </tr>
       </thead>
@@ -182,9 +237,42 @@ export function AlertLinesTable<L extends AlertLineLike>({
               </td>
               <td className="px-2 py-1 whitespace-nowrap">{l.price_list}</td>
               <td className="px-2 py-1 whitespace-nowrap font-mono">{l.warehouse || "—"}</td>
-              <td className="px-2 py-1 text-right font-mono">{l.qty}</td>
-              <td className="px-2 py-1 text-right font-mono">{fmtPrice(l.charged)}</td>
-              <td className="px-2 py-1 text-right font-mono">{l.compare != null ? fmtPrice(l.compare) : "—"}</td>
+              <td className="px-2 py-1 text-right font-mono">{fmtQty(l.qty)}</td>
+              {worked && l.charged_line && l.expected_line ? (
+                (() => {
+                  const excl = l.tax_inclusive === false;
+                  const side = excl ? "excl" : "incl";
+                  const unitC = excl ? l.charged_excl ?? l.charged : l.charged;
+                  const unitE = excl ? l.compare_excl ?? l.compare : l.compare;
+                  const tag = <span className="ml-1 font-sans text-[10px] text-gray-400">{side}</span>;
+                  return (
+                    <>
+                      <td className="px-2 py-1 text-right font-mono whitespace-nowrap">
+                        {fmtPrice(unitC)}
+                        {tag}
+                      </td>
+                      <td className="px-2 py-1 text-right font-mono whitespace-nowrap">
+                        {unitE != null ? fmtPrice(unitE) : "—"}
+                        {tag}
+                      </td>
+                      <td className="px-2 py-1 text-right font-mono" title={working(l.qty, unitC, l.charged_line, excl, l.tax_rate)}>
+                        {fmtNumber(l.charged_line.incl)}
+                      </td>
+                      <td
+                        className="px-2 py-1 text-right font-mono"
+                        title={unitE != null ? working(l.qty, unitE, l.expected_line, excl, l.tax_rate) : undefined}
+                      >
+                        {fmtNumber(l.expected_line.incl)}
+                      </td>
+                    </>
+                  );
+                })()
+              ) : (
+                <>
+                  <td className="px-2 py-1 text-right font-mono">{fmtPrice(l.charged)}</td>
+                  <td className="px-2 py-1 text-right font-mono">{l.compare != null ? fmtPrice(l.compare) : "—"}</td>
+                </>
+              )}
               <DiffCell value={l.line_difference} alert={alert} className="px-2 py-1" />
               <td className="px-2 py-1 text-gray-500 whitespace-nowrap">
                 {l.source === "cancelled" && (

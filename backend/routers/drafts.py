@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/drafts", tags=["drafts"])
 
 _TABLE_HINT = (
-    "Drafts are unavailable: run create_views.sql (table _tb_SODraftOrder) "
+    "Drafts are unavailable: run soassistant_setup.sql (table _tb_SODraftOrder) "
     "and its grants block."
 )
 

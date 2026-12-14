@@ -295,8 +295,18 @@ export function actionText(a: PlanAction | WriteLogRow, mode?: string | null): s
       return `Add ${p} ${SPAN(ne, nx)}`;
     case "SPLIT":
       return `Carry on the existing ${p} ${SPAN(ne, nx)} (after the new deal)`;
-    case "END":
+    case "END": {
+      // Same action in Evolution (a new To date); a later one is an extension
+      // (2026-12-14), which may also cover days already past (late approval).
+      if (nx && ox && nx > ox) {
+        const past =
+          "past_from" in a && a.past_from
+            ? ` · also covers ${SPAN(a.past_from, (a as PlanAction).past_to ?? undefined)}, already past`
+            : "";
+        return `Extend the existing ${p} (${SPAN(oe, ox)}) to ${shortDate(nx)}${past}`;
+      }
       return `End the existing ${p} (${SPAN(oe, ox)}) on ${shortDate(nx)}`;
+    }
     case "MOVE":
       return `Existing ${p} (${SPAN(oe, ox)}) now starts ${shortDate(ne)}`;
     case "SHORTEN":

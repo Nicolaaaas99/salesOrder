@@ -1,5 +1,5 @@
 """The go-live check script (sql/diagnostics/check_pricing_golive.sql) must
-agree with create_views.sql: change the schema without regenerating its
+agree with soassistant_setup.sql: change the schema without regenerating its
 GENERATED block (scripts/sql_fingerprints.py) and these fail, instead of the
 check script reporting false FAILs on the server."""
 import re

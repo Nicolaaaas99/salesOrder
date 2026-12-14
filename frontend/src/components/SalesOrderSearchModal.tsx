@@ -3,6 +3,7 @@ import { api } from "../api/client";
 import type { SalesOrderSearchResult } from "../api/types";
 import { CustomerPicker } from "./CustomerPicker";
 import { DateInput } from "./DateInput";
+import { OrderSummaryModal } from "./OrderSummaryModal";
 import { fmtCurrency } from "../utils/format";
 import { useAuth } from "../context/AuthContext";
 
@@ -18,14 +19,20 @@ function storageKeyFor(username: string | null): string {
   return FILTERS_STORAGE_PREFIX + (username && username.trim() ? username : ANON_USER_KEY);
 }
 
-type StateFilter = "all" | "unprocessed" | "partial" | "archived";
+type StateFilter = "all" | "unprocessed" | "partial" | "archived" | "cancelled";
 
 const STATE_FILTER_TO_IDS: Record<StateFilter, number[] | undefined> = {
-  all:          undefined,  // backend default: Unprocessed + Partial + Archived
+  all:          undefined,  // backend default: Unprocessed + Partial + Archived + Cancelled
   unprocessed:  [1],
   partial:      [3],
   archived:     [4],
+  cancelled:    [7],
 };
+
+/** One row per order AND state: a split order's archived original and its
+ *  partly-processed copy share the order number (2026-12-14: clicking one
+ *  selected both). */
+const rowKey = (r: SalesOrderSearchResult) => `${r.order_no}|${r.doc_state}`;
 
 type StoredFilters = {
   account: string;
@@ -55,7 +62,8 @@ function loadStoredFilters(username: string | null): StoredFilters {
     const state: StateFilter =
       parsed.state === "unprocessed" ||
       parsed.state === "partial" ||
-      parsed.state === "archived"
+      parsed.state === "archived" ||
+      parsed.state === "cancelled"
         ? parsed.state
         : "all";
     return {
@@ -158,9 +166,11 @@ export function SalesOrderSearchModal({ onClose, onSelect }: Props) {
     setErrorMsg(null);
   }
 
-  const actionLabel = selected
-    ? (selected.is_archived ? "Load as Template" : "Open")
-    : "Open";
+  // Unprocessed: Open (to edit). Partly processed / archived / cancelled
+  // (2026-12-14): View (read-only, the copy picked) or Load as Template.
+  const readOnly = !!selected?.is_archived;
+  const [viewing, setViewing] = useState<SalesOrderSearchResult | null>(null);
+  const openRow = (r: SalesOrderSearchResult) => (r.is_archived ? setViewing(r) : onSelect(r));
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
@@ -223,6 +233,7 @@ export function SalesOrderSearchModal({ onClose, onSelect }: Props) {
             <option value="unprocessed">Unprocessed</option>
             <option value="partial">Partially Processed</option>
             <option value="archived">Archived</option>
+            <option value="cancelled">Cancelled</option>
           </select>
         </div>
 
@@ -258,12 +269,12 @@ export function SalesOrderSearchModal({ onClose, onSelect }: Props) {
               <tbody>
                 {results.map((r) => (
                   <tr
-                    key={r.order_no}
+                    key={rowKey(r)}
                     className={
-                      "search-row" + (selected?.order_no === r.order_no ? " search-row--selected" : "")
+                      "search-row" + (selected && rowKey(selected) === rowKey(r) ? " search-row--selected" : "")
                     }
                     onClick={() => setSelected(r)}
-                    onDoubleClick={() => onSelect(r)}
+                    onDoubleClick={() => openRow(r)}
                   >
                     <td>{r.customer_account}</td>
                     <td className="ellipsis" title={r.customer_name}>{r.customer_name}</td>
@@ -280,6 +291,8 @@ export function SalesOrderSearchModal({ onClose, onSelect }: Props) {
                             ? "state-badge--archived"
                             : r.doc_state === 3
                             ? "state-badge--partial"
+                            : r.doc_state === 7
+                            ? "state-badge--cancelled"
                             : "state-badge--unprocessed")
                         }
                       >
@@ -297,19 +310,37 @@ export function SalesOrderSearchModal({ onClose, onSelect }: Props) {
           <span className="muted">
             {selected
               ? `Selected: ${selected.order_no} (${selected.doc_state_label})`
-              : "Select an order below, then click Open or Load as Template."}
+              : "Select an order below, then click Open, View or Load as Template."}
           </span>
           <div className="search-footer-actions">
             <button className="btn btn-secondary" onClick={onClose}>Cancel</button>
-            <button
-              className="btn btn-primary"
-              onClick={() => selected && onSelect(selected)}
-              disabled={!selected}
-            >
-              {actionLabel}
-            </button>
+            {readOnly ? (
+              <>
+                <button
+                  className="btn btn-secondary"
+                  onClick={() => selected && setViewing(selected)}
+                  title="See the order as it is, read-only"
+                >
+                  View
+                </button>
+                <button
+                  className="btn btn-primary"
+                  onClick={() => selected && onSelect(selected)}
+                  title="Start a new order with this order's lines"
+                >
+                  Load as Template
+                </button>
+              </>
+            ) : (
+              <button className="btn btn-primary" onClick={() => selected && onSelect(selected)} disabled={!selected}>
+                Open
+              </button>
+            )}
           </div>
         </div>
+        {viewing && (
+          <OrderSummaryModal orderNo={viewing.order_no} docState={viewing.doc_state} onClose={() => setViewing(null)} />
+        )}
       </div>
     </div>
   );

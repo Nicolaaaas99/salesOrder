@@ -85,12 +85,13 @@ def contract(contract_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/contracts/{contract_id}/print")
-def contract_print(contract_id: int, vat: Literal["I", "E"] = "I", on_date: Optional[date] = None,
+def contract_print(contract_id: int, on_date: Optional[date] = None, format: Literal["pdf", "xlsx"] = "pdf",
                    db: Session = Depends(get_db), username: str = Depends(get_current_user)):
-    """A4 PDF of the contract's deals running on / after on_date (today), 2026-12-12."""
+    """The contract's deals running on / after on_date (today) as an A4
+    landscape PDF or Excel, excl and incl (2026-12-13)."""
     from services import price_print as pp
-    name, data = pp.deal_pdf(db, contract_id, vat, on_date, username)
-    return pp.pdf_response(name, data)
+    name, data = pp.deal_file(db, contract_id, on_date, username, format)
+    return pp.file_response(name, data, format)
 
 
 @router.get("/contracts/{contract_id}/log")

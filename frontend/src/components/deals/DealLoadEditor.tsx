@@ -20,6 +20,7 @@ import { fmtPrice, floor5 } from "../../utils/price";
 import { fmtNumber } from "../../utils/format";
 import { backdropClose } from "../../utils/backdrop";
 import { today } from "../../utils/date";
+import { caretAtStart } from "../../utils/gridKeys";
 import {
   ROUND_STEP_LABELS,
   adjustPrice,
@@ -63,6 +64,9 @@ import {
  * The screen's numbers are a preview; the server recalculates every unit
  * price on save (pack -> ROUNDDOWN(pack / pack size, 5)).
  */
+
+/** A line's boxes left to right (data-field="deal-<col>:<row>"). */
+const GRID_COLS = ["price", "from", "to"];
 
 type Entry = {
   stockId: number;
@@ -253,19 +257,64 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
    *  lines without that box are skipped. Only the focus moves: no value
    *  changes (a date box commits what was typed when it loses focus, as on
    *  Tab). The boxes carry data-field="deal-<column>:<row>". */
+  // Across (2026-12-13, as price batches): Tab / Shift+Tab go to the next /
+  // previous box on the line (price, From, To), wrapping to the next /
+  // previous line; Arrow Left goes back one box unless the cursor is inside
+  // the typed value. Back from the first box, or Arrow Up from the top
+  // line, returns to the search box.
   function moveInGrid(ev: React.KeyboardEvent<HTMLElement>) {
-    const step = ev.key === "Enter" || ev.key === "ArrowDown" ? 1 : ev.key === "ArrowUp" ? -1 : 0;
-    const m = (ev.target as HTMLElement).getAttribute?.("data-field")?.match(/^(deal-\w+):(\d+)$/);
-    if (!step || !m) return;
-    ev.preventDefault();
-    for (let r = Number(m[2]) + step; r >= 0 && r < visible.length; r += step) {
-      const next = document.querySelector<HTMLInputElement>(`input[data-field="${m[1]}:${r}"]`);
+    const el = ev.target as HTMLInputElement;
+    const m = el.getAttribute?.("data-field")?.match(/^deal-(\w+):(\d+)$/);
+    if (!m) return;
+    const row = Number(m[2]);
+    const focusBox = (col: string, r: number) => {
+      const next = document.querySelector<HTMLInputElement>(`input[data-field="deal-${col}:${r}"]`);
       if (next) {
         next.focus();
         next.select();
-        return;
       }
+      return !!next;
+    };
+    const across = ev.key === "Tab" ? (ev.shiftKey ? -1 : 1) : ev.key === "ArrowLeft" && caretAtStart(el) ? -1 : 0;
+    if (across) {
+      ev.preventDefault();
+      let r = row;
+      let c = GRID_COLS.indexOf(m[1]);
+      for (let k = 0; k < GRID_COLS.length * visible.length; k++) {
+        c += across;
+        if (c >= GRID_COLS.length) { c = 0; r += 1; }
+        if (c < 0) { c = GRID_COLS.length - 1; r -= 1; }
+        if (r < 0) { focusSearch(); return; }
+        if (r >= visible.length) return;
+        if (focusBox(GRID_COLS[c], r)) return;
+      }
+      return;
     }
+    const step = ev.key === "Enter" || ev.key === "ArrowDown" ? 1 : ev.key === "ArrowUp" ? -1 : 0;
+    if (!step) return;
+    ev.preventDefault();
+    for (let r = row + step; r >= 0 && r < visible.length; r += step) {
+      if (focusBox(m[1], r)) return;
+    }
+    if (step < 0) focusSearch();
+  }
+  const searchRef = useRef<HTMLInputElement>(null);
+  function focusSearch() {
+    searchRef.current?.focus();
+    searchRef.current?.select();
+  }
+  /** Tab / Enter / Arrow Down in the search box: the first line's price box. */
+  function focusFirstBox(): boolean {
+    for (let r = 0; r < visible.length; r++)
+      for (const col of GRID_COLS) {
+        const el = document.querySelector<HTMLInputElement>(`input[data-field="deal-${col}:${r}"]`);
+        if (el) {
+          el.focus();
+          el.select();
+          return true;
+        }
+      }
+    return false;
   }
   const totalLines = isEdit ? [...entries.values()].filter(isLine).length : items.length;
 
@@ -731,6 +780,12 @@ export function DealLoadEditor({ loadId, onBack }: { loadId: number; onBack: () 
           title="Filters the lines by code, description or category. Hidden lines keep their prices and are saved."
           value={search}
           onChange={(e) => setSearch(e.target.value)}
+          ref={searchRef}
+          onKeyDown={(e) => {
+            if ((e.key === "Tab" && !e.shiftKey) || e.key === "Enter" || e.key === "ArrowDown") {
+              if (focusFirstBox()) e.preventDefault();
+            }
+          }}
         />
         <span className="text-gray-500 whitespace-nowrap" title="Lines shown / all lines. Hidden lines are still saved.">
           {visible.length} of {totalLines} lines
@@ -1368,7 +1423,11 @@ function isLine(e: Entry) {
 /** What each kind of deal load is called and asks for. */
 const KIND_TEXT: Record<LoadKind, { title: string; group: string; hint: string }> = {
   NEW: { title: "New deals", group: "New Deal", hint: "" },
-  EDIT: { title: "Edit deals", group: "Changed To", hint: "Change the price, the dates or both. A running deal changes from today." },
+  EDIT: {
+    title: "Edit deals",
+    group: "Changed To",
+    hint: "Change the price, the dates or both. Same price: the deal keeps its start and gets the new To date. A new price starts today.",
+  },
   PRICE: { title: "Change prices", group: "New Price", hint: "Type the new prices. The dates stay as they are (a running deal changes from today)." },
   DATES: { title: "Change dates", group: "New Dates", hint: "Change the dates for all lines or per line. The prices stay as they are." },
   END: { title: "Stop early", group: "Stopping", hint: "Each deal stops after its last day." },
@@ -1827,6 +1886,11 @@ function PreviewModal({ loadId, onClose, onApproved }: { loadId: number; onClose
   const touchesExisting = (p?.targets ?? []).reduce((n, t) => n + t.items.filter(changesExisting).length, 0);
   const allItems = (p?.targets ?? []).reduce((n, t) => n + t.items.length, 0);
   const writes = Object.entries(c).filter(([k]) => k !== "KEEP" && k !== "NONE").reduce((a, [, v]) => a + v, 0);
+  // Extensions approved after the deal ended also cover the days in between
+  // (2026-12-14): orders delivered then got no deal.
+  const pastExt = (p?.targets ?? []).flatMap((t) =>
+    t.items.flatMap((it) => it.actions.filter((a) => a.past_from).map((a) => ({ code: it.stock_code, a }))),
+  );
   return (
     <ModalShell title="Approve" onClose={onClose} width={760}>
       {!p && !error && <div className="text-sm text-gray-500">Working out what changes in Evolution…</div>}
@@ -1836,6 +1900,17 @@ function PreviewModal({ loadId, onClose, onApproved }: { loadId: number; onClose
           <p className="text-xs text-gray-700">
             Approving writes these to Evolution's volume discount contracts now. Each deal applies from its own From date.
           </p>
+          {pastExt.length > 0 && (
+            <div className="mt-2 flex items-start gap-2 rounded border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs text-amber-900">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
+              <span>
+                <b>{plural(pastExt.length, "extended deal")}</b> also cover{pastExt.length === 1 ? "s" : ""} days already past (
+                {shortDate(pastExt[0].a.past_from)} – {shortDate(pastExt[0].a.past_to)}
+                {pastExt.length > 1 ? " and others" : ""}). Orders delivered on those days were charged without the deal: after
+                approving, Price Alerts lists them (Open Orders to correct, Invoiced for a credit note).
+              </span>
+            </div>
+          )}
           {existingHit > 0 && (
             <div className="mt-2 flex items-start gap-2 rounded border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs text-amber-900">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />

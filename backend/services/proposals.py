@@ -14,7 +14,7 @@ Rules (user decisions, 2026-12-10):
     the app itself (cNoProposalReason: warehouse fix, PO fix).
   * Files are never deleted: "removed" with a reason, kept for the record.
 
-Tables: create_views.sql (_tb_SOProposal / File / Link).
+Tables: soassistant_setup.sql (_tb_SOProposal / File / Link).
 PERFORMANCE: everything on a click; lists never read the PDF data (names and
 sizes only).
 """

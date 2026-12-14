@@ -6,6 +6,12 @@ const numberFmt = new Intl.NumberFormat("en-ZA", {
 export const fmtNumber = (n: number) => numberFmt.format(n);
 export const fmtCurrency = (n: number) => `R ${numberFmt.format(n)}`;
 
+const qtyFmt = new Intl.NumberFormat("en-ZA", { maximumFractionDigits: 4 });
+/** A quantity: whole numbers without decimals ("20"), a part quantity with
+ *  only the decimals it has ("2,5") — 2026-12-14, order quantities are
+ *  nearly always whole. */
+export const fmtQty = (n: number) => qtyFmt.format(n);
+
 /** Pull a user-friendly message out of an axios error. Handles FastAPI's
  *  shape where 422 responses carry `detail` as an array of validator-error
  *  objects — otherwise we end up rendering "[object Object]". */

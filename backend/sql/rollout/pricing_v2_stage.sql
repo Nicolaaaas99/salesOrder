@@ -2,13 +2,13 @@
  Pricing v2 — STAGING COPY (safe to run on the live server)
  ------------------------------------------------------------------------------
  Creates _vw_SOActiveDeals_v2 and _fn_SOCustomerPriceAsOf_v2 in [SOAssistant]:
- the new rounding from create_views.sql under different names. The app does
+ the new rounding from soassistant_setup.sql under different names. The app does
  NOT use these objects, so creating them changes no prices anywhere.
 
  They exist only so diagnostics/check_pricing_rollout.sql can compare the
- new pricing against real orders BEFORE create_views.sql is deployed.
+ new pricing against real orders BEFORE soassistant_setup.sql is deployed.
 
- Must stay identical to the live objects in create_views.sql except for the
+ Must stay identical to the live objects in soassistant_setup.sql except for the
  two rounding expressions. Remove with the DROP statements at the bottom
  once the rollout is done.
 ******************************************************************************/
@@ -124,7 +124,7 @@ GO
 -- The app's SQL login needs SELECT on the staging objects only if you run
 -- the check script as that login; under your own SSMS login it is not needed.
 
-/* ---- Cleanup after the rollout (run once create_views.sql is live) ----
+/* ---- Cleanup after the rollout (run once soassistant_setup.sql is live) ----
 DROP FUNCTION IF EXISTS dbo._fn_SOCustomerPriceAsOf_v2;
 DROP VIEW     IF EXISTS dbo._vw_SOActiveDeals_v2;
 */

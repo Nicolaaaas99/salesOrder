@@ -1,17 +1,19 @@
-"""Printable A4 price list and deal contract (2026-12-12, Phase 2b).
+"""Printable price list and deal contract (2026-12-12, Phase 2b; landscape
+with incl AND excl, plus Excel, 2026-12-13).
 
-A PDF made here (fpdf2, the same as the Shoprite order PDF), opened in the
-browser to print or save. On every page: the company, the title (price list
-or contract), the dates, printed on / by, and the column headings. Items are
-grouped by category (item group), then code.
+A PDF made here (fpdf2, the same as the Shoprite order PDF), A4 landscape,
+opened in the browser to print or save; or the same rows as an Excel file
+(openpyxl, real numbers and dates). On every PDF page: the company, the
+title (price list or contract), the dates, printed on / by, and the column
+headings. Items are grouped by category (item group), then code.
 
   * Price list: every item with a price above 0 in 01.HOF_MAK / 01.HOF_POL,
-    unit and pack price on the side asked for (incl or excl, as on screen).
+    unit and pack price, excl and incl.
     Warehouses with the same price = one line ("MAK + POL"); different
     prices = a line per warehouse, marked "differs".
   * Deal contract: its deals running on or after a date (today by default),
-    each deal's price on the side asked for, worked out exactly as the price
-    lookup does (services/deals.incl_excl).
+    each deal's unit and pack price excl and incl, worked out exactly as the
+    price lookup does (services/deals.incl_excl).
 
 Read-only: nothing is written anywhere. PERFORMANCE: on a click only; one
 price list / one contract.
@@ -78,8 +80,12 @@ def whse_label(codes: List[str]) -> str:
 @dataclass
 class Column:
     title: str
-    width: float
-    align: str = "L"
+    width: float                # mm on the PDF (A4 landscape: 273 mm between the margins)
+    kind: str = "text"          # text / price / qty / date: how a value prints
+
+    @property
+    def align(self) -> str:
+        return "R" if self.kind in ("price", "qty") else "C" if self.kind == "date" else "L"
 
 
 @dataclass
@@ -90,13 +96,27 @@ class PrintDoc:
     meta: List[str]             # lines under the title (customer, dates, ...)
     printed: str                # "Printed 12/12/2026 14:30 by Albert"
     columns: List[Column]
-    groups: List[Tuple[str, List[List[str]]]] = field(default_factory=list)   # (category, rows)
+    # (category, rows); a row holds raw values: str, float (price / qty) or
+    # an ISO date string, formatted per column on the PDF.
+    groups: List[Tuple[str, List[list]]] = field(default_factory=list)
     note: str = ""              # under the last row
+
+
+def cell_text(col: Column, v) -> str:
+    if v is None or v == "":
+        return ""
+    if col.kind == "price":
+        return fmt_price(v)
+    if col.kind == "qty":
+        return f"{float(v):g}"
+    if col.kind == "date":
+        return _dmy(v)
+    return str(v)
 
 
 class _Doc(FPDF):
     def __init__(self, d: PrintDoc):
-        super().__init__(orientation="P", unit="mm", format="A4")
+        super().__init__(orientation="L", unit="mm", format="A4")
         self.d = d
         self.set_margins(12, 10, 12)
         self.set_auto_page_break(auto=True, margin=14)
@@ -152,10 +172,14 @@ def render(d: PrintDoc) -> bytes:
         pdf.cell(total, 6, _t(f"{category or 'Other'}  ({len({r[0] for r in rows})} items)"),
                  fill=True, new_x="LMARGIN", new_y="NEXT")
         pdf.set_font("Helvetica", "", 8)
+        prev = None
         for r in rows:
-            for c, v in zip(d.columns, r):
-                pdf.cell(c.width, row_h, _t(v), align=c.align)
+            for i, (c, v) in enumerate(zip(d.columns, r)):
+                # An item on several lines (warehouses differ): description once.
+                s = "" if i == 1 and prev is not None and prev[0] == r[0] else _fit(pdf, _t(cell_text(c, v)), c.width - 1)
+                pdf.cell(c.width, row_h, s, align=c.align)
             pdf.ln(row_h)
+            prev = r
     if d.note:
         pdf.ln(2)
         pdf.set_font("Helvetica", "I", 7.5)
@@ -163,6 +187,70 @@ def render(d: PrintDoc) -> bytes:
         pdf.multi_cell(total, 4, _t(d.note))
         pdf.set_text_color(0)
     return bytes(pdf.output())
+
+
+def _fit(pdf: FPDF, s: str, width: float) -> str:
+    """Cut a too-long text (a long description) to its column, with '...'."""
+    if pdf.get_string_width(s) <= width:
+        return s
+    while s and pdf.get_string_width(s + "...") > width:
+        s = s[:-1]
+    return s.rstrip() + "..."
+
+
+def render_xlsx(d: PrintDoc) -> bytes:
+    """The same rows as an Excel sheet: the title lines on top, then one
+    table (Category first) with real numbers and dates, so it sorts and
+    filters."""
+    from io import BytesIO
+
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = d.kind[:31]
+    ws.append([d.company])
+    ws.append([f"{d.kind}: {d.title}"])
+    ws["A2"].font = Font(bold=True, size=14)
+    for line in d.meta + [d.printed]:
+        ws.append([line])
+    ws.append([])
+    ws.append(["Category"] + [c.title for c in d.columns])
+    head = ws.max_row
+    for cell in ws[head]:
+        cell.font = Font(bold=True)
+        cell.fill = PatternFill("solid", fgColor="E6E6E6")
+    for category, rows in d.groups:
+        for r in rows:
+            out = [category or "Other"]
+            for c, v in zip(d.columns, r):
+                if c.kind == "date" and v:
+                    out.append(date.fromisoformat(str(v)[:10]))
+                elif c.kind in ("price", "qty") and v not in (None, ""):
+                    out.append(float(v))
+                else:
+                    out.append(v)
+            ws.append(out)
+            n = ws.max_row
+            for i, c in enumerate(d.columns, start=2):
+                if c.kind == "price":
+                    ws.cell(n, i).number_format = "0.00###"
+                elif c.kind == "date":
+                    ws.cell(n, i).number_format = "DD/MM/YYYY"
+    last = ws.max_row
+    if d.note:
+        ws.append([])
+        ws.append([d.note])
+    widths = [22] + [max(10, round(c.width / 2.2)) for c in d.columns]
+    for i, w in enumerate(widths, start=1):
+        ws.column_dimensions[get_column_letter(i)].width = w
+    ws.freeze_panes = ws.cell(head + 1, 1)
+    ws.auto_filter.ref = f"A{head}:{get_column_letter(len(widths))}{last}"
+    buf = BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
 
 
 # ---------------------------------------------------------------------------
@@ -182,35 +270,29 @@ def _printed(username: str, now: Optional[datetime] = None) -> str:
     return f"Printed {now:%d/%m/%Y %H:%M} by {username}"
 
 
-def _side(vat: str) -> str:
-    return "excl" if vat == "E" else "incl"
-
-
 def _pack(unit: float, pack_size: float) -> float:
     return price5(unit * (pack_size if pack_size and pack_size > 0 else 1))
 
 
-def price_list_doc(view: dict, vat: str, groups: Iterable[str], company: str, printed: str,
+def price_list_doc(view: dict, groups: Iterable[str], company: str, printed: str,
                    on: Optional[date] = None) -> PrintDoc:
     """`view` = price_enquiry.price_list_view(). Pure (tested)."""
     want = {g for g in groups if g}
-    side = _side(vat)
-    key = "excl" if vat == "E" else "incl"
-    by_group: Dict[str, List[List[str]]] = {}
+    by_group: Dict[str, List[list]] = {}
     for it in sorted(view["items"], key=lambda i: ((i.get("item_group") or "").lower(), i["code"])):
         if want and it.get("item_group") not in want:
             continue
         priced = [p for p in (it.get("whse_prices") or []) if (p.get("incl") or 0) > 0]
-        for n, (codes, p, differs) in enumerate(merge_warehouses(priced)):
-            unit = p[key]
+        ps = it["pack_size"]
+        for codes, p, differs in merge_warehouses(priced):
             by_group.setdefault(it.get("item_group") or "", []).append([
-                it["code"], it["description"] if n == 0 else "", f"{it['pack_size']:g}",
-                whse_label(codes) + (" (differs)" if differs else ""),
-                fmt_price(unit), fmt_price(_pack(unit, it["pack_size"])),
+                it["code"], it["description"], whse_label(codes) + (" (differs)" if differs else ""), ps,
+                p["excl"], p["incl"], _pack(p["excl"], ps), _pack(p["incl"], ps),
             ])
-    cols = [Column("Code", 18), Column("Description", 78), Column("Pack", 12, "R"), Column("Whse", 26),
-            Column(f"Unit ({side})", 26, "R"), Column(f"Pack ({side})", 26, "R")]
-    meta = [f"Prices {side} VAT, as in Evolution on {(on or date.today()):%d/%m/%Y}"
+    cols = [Column("Code", 20), Column("Description", 94), Column("Whse", 35), Column("Pack Size", 16, "qty"),
+            Column("Unit Price (Excl)", 27, "price"), Column("Unit Price (Incl)", 27, "price"),
+            Column("Pack Price (Excl)", 27, "price"), Column("Pack Price (Incl)", 27, "price")]
+    meta = [f"Prices as in Evolution on {(on or date.today()):%d/%m/%Y}"
             + (f"  -  categories: {', '.join(sorted(want))}" if want else ""),
             f"{view.get('customers', 0)} customers on this list"]
     if view.get("description") and view["description"] != view["name"]:
@@ -221,27 +303,28 @@ def price_list_doc(view: dict, vat: str, groups: Iterable[str], company: str, pr
                          "\"(differs)\": the warehouses have different prices.")
 
 
-def deal_doc(contract: dict, vat: str, on: date, company: str, printed: str) -> PrintDoc:
+def deal_doc(contract: dict, on: date, company: str, printed: str) -> PrintDoc:
     """`contract` = deals.contract_detail(). Deals running on or after `on`. Pure (tested)."""
-    side = _side(vat)
-    by_group: Dict[str, List[List[str]]] = {}
+    by_group: Dict[str, List[list]] = {}
     lines = [l for l in contract["deal_lines"] if l.get("price") is not None and (l.get("exp") or "") >= on.isoformat()]
     lines.sort(key=lambda l: ((l.get("item_group") or "").lower(), l["stock_code"], l.get("eff") or ""))
     for l in lines:
         incl, excl = dl.incl_excl(l["price"], l.get("mode") or "I", l.get("tax_rate") or 0)
-        unit = excl if vat == "E" else incl
+        ps = l.get("pack_size") or 1
         by_group.setdefault(l.get("item_group") or "", []).append([
-            l["stock_code"], l.get("description") or "", f"{(l.get('pack_size') or 1):g}",
-            _dmy(l.get("eff")), _dmy(l.get("exp")), fmt_price(unit), fmt_price(_pack(unit, l.get("pack_size") or 1)),
+            l["stock_code"], l.get("description") or "", ps,
+            excl, incl, _pack(excl, ps), _pack(incl, ps), l.get("eff"), l.get("exp"),
         ])
     who = "Group" if contract.get("target_type") == "GROUP" else "Customer"
     meta = [f"{who}: {contract.get('target_code', '')}  {contract.get('target_name', '')}".rstrip(),
-            f"Deals running on or after {on:%d/%m/%Y}  -  prices {side} VAT"
+            f"Deals running on or after {on:%d/%m/%Y}"
             + (f"  -  price list {contract['price_list']}" if contract.get("price_list") else "")]
     if contract.get("on_hold"):
         meta.append("CONTRACT ON HOLD: Evolution and the app give none of these deals while it is on hold.")
-    cols = [Column("Code", 16), Column("Description", 66), Column("Pack", 11, "R"), Column("From", 19),
-            Column("To", 19), Column(f"Unit ({side})", 26, "R"), Column(f"Pack ({side})", 29, "R")]
+    cols = [Column("Code", 18), Column("Description", 83), Column("Pack Size", 16, "qty"),
+            Column("Deal Unit (Excl)", 26, "price"), Column("Deal Unit (Incl)", 26, "price"),
+            Column("Deal Pack (Excl)", 26, "price"), Column("Deal Pack (Incl)", 26, "price"),
+            Column("From", 26, "date"), Column("To", 26, "date")]
     return PrintDoc(company=company, kind="Deals", title=contract.get("name") or f"Contract #{contract['id']}",
                     meta=meta, printed=printed, columns=cols,
                     groups=sorted(by_group.items(), key=lambda g: g[0].lower()),
@@ -264,13 +347,35 @@ def pdf_response(name: str, data: bytes):
         "Cache-Control": "private, no-store"})
 
 
-def price_list_pdf(db: Session, list_id: int, vat: str, groups: Iterable[str], username: str) -> Tuple[str, bytes]:
+XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def file_response(name: str, data: bytes, fmt: str):
+    """PDF inline (opens to print); Excel as a download."""
+    if fmt != "xlsx":
+        return pdf_response(name + ".pdf", data)
+    from urllib.parse import quote
+
+    from fastapi import Response
+    name += ".xlsx"
+    ascii_name = name.encode("ascii", "replace").decode().replace("?", "_").replace('"', "")
+    return Response(content=data, media_type=XLSX_TYPE, headers={
+        "Content-Disposition": f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name)}",
+        "Cache-Control": "private, no-store"})
+
+
+def _out(d: PrintDoc, fmt: str) -> bytes:
+    return render_xlsx(d) if fmt == "xlsx" else render(d)
+
+
+def price_list_file(db: Session, list_id: int, groups: Iterable[str], username: str, fmt: str) -> Tuple[str, bytes]:
+    """(file name without extension, bytes) for fmt "pdf" / "xlsx"."""
     view = pe.price_list_view(db, list_id)
-    d = price_list_doc(view, vat, groups, company_name(db), _printed(username))
-    return f"Price list {view['name']}.pdf", render(d)
+    d = price_list_doc(view, groups, company_name(db), _printed(username))
+    return f"Price list {view['name']}", _out(d, fmt)
 
 
-def deal_pdf(db: Session, contract_id: int, vat: str, on: Optional[date], username: str) -> Tuple[str, bytes]:
+def deal_file(db: Session, contract_id: int, on: Optional[date], username: str, fmt: str) -> Tuple[str, bytes]:
     c = dl.contract_detail(db, contract_id)
-    d = deal_doc(c, vat, on or date.today(), company_name(db), _printed(username))
-    return f"Deals {d.title}.pdf", render(d)
+    d = deal_doc(c, on or date.today(), company_name(db), _printed(username))
+    return f"Deals {d.title}", _out(d, fmt)

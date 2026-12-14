@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from auth import get_current_user, require_right
 from database import get_db
 from services import alert_counts
+from services import item_whse_removal as iwr
 from services import price_alerts as pa
 
 router = APIRouter(
@@ -127,3 +128,36 @@ def undo_intended(exception_id: int, db: Session = Depends(get_db), username: st
     pa.undo_intended(db, username, exception_id)
     alert_counts.record("warehouse", len(pa.warehouse_differences(db)))
     return {"ok": True}
+
+
+# "Remove the warehouse from the item" (2026-12-14, services/item_whse_removal.py):
+# writes to Evolution, so approvers only; the check is read-only.
+class ItemWhse(BaseModel):
+    stock_id: int
+    whse_id: int
+
+
+class CheckItemWhse(BaseModel):
+    items: List[ItemWhse] = Field(..., min_length=1, max_length=200)
+
+
+class RemoveItemWhse(CheckItemWhse):
+    reason: str = Field(..., min_length=1, max_length=400)
+
+
+@router.post("/item-warehouse/check", dependencies=[Depends(require_right("pricing.approve"))])
+def check_item_warehouse(body: CheckItemWhse, db: Session = Depends(get_db)):
+    return [iwr.check(db, i.stock_id, i.whse_id) for i in body.items]
+
+
+@router.post("/item-warehouse/remove", dependencies=[Depends(require_right("pricing.approve"))])
+def remove_item_warehouse(body: RemoveItemWhse, db: Session = Depends(get_db),
+                          username: str = Depends(get_current_user)):
+    done = iwr.remove(db, username, [i.model_dump() for i in body.items], body.reason)
+    alert_counts.record("warehouse", len(pa.warehouse_differences(db)))
+    return {"removed": done}
+
+
+@router.get("/item-warehouse/removed")
+def removed_item_warehouses(db: Session = Depends(get_db)):
+    return iwr.history(db)

@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, CheckSquare, ChevronDown, ExternalLink, Plus, Printer, Search } from "lucide-react";
+import { ArrowLeft, CheckSquare, ChevronDown, ExternalLink, Plus, Search } from "lucide-react";
+import { PrintMenu } from "./PrintMenu";
 import { NewBatchModal } from "./PricingScreen";
 import { GroupFilter } from "./GroupFilter";
 import { PickPropDocModal, PropDocChips } from "./proposals/PropDocParts";
@@ -208,28 +209,11 @@ export function PriceEnquiry({
   onOpenList: (listId: number, code: string) => void;
 }) {
   const set = (patch: Partial<EnquiryState>) => setState((s) => ({ ...s, ...patch }));
-  const mode = state.mode ?? "customer";
+  // By Item only (2026-12-14): the By Customer view is kept in the code for
+  // later but no longer offered (nothing sets mode "customer").
+  const mode = state.mode === "customer" ? "customer" : "item";
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex gap-1 text-xs">
-        {(
-          [
-            ["customer", "By Customer"],
-            ["item", "By Item"],
-          ] as const
-        ).map(([m, label]) => (
-          <button
-            key={m}
-            className={`rounded border px-2.5 py-1 font-semibold ${
-              mode === m ? "border-blue-600 bg-blue-600 text-white" : "border-gray-300 bg-white text-gray-700 hover:bg-gray-50"
-            }`}
-            onClick={() => set({ mode: m })}
-            title={m === "customer" ? "What one customer pays, and why" : "An item (or a category) on every price list and running deal"}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
       {mode === "customer" ? (
         <CustomerPrices state={state} set={set} onOpenBatch={onOpenBatch} onOpenContract={onOpenContract} onOpenList={onOpenList} />
       ) : (
@@ -260,27 +244,42 @@ function ItemPricesView({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const codes = state.itemCodes ?? [];
-  const group = state.itemGroup ?? "";
   const allWhses = usePricingWhses();
   const showWhses = shownCodes(state.whses, allWhses);
+  // What kinds of price are shown (2026-12-14): ticked in a drop-down; none
+  // ticked = all of them.
+  const [source, setSource] = useState<Set<SourceKind>>(new Set());
+  // Only the item picked last is open; the others fold away (click to open).
+  const [openCodes, setOpenCodes] = useState<Set<string>>(() => new Set(codes.slice(-1)));
+  const prevCodes = useRef<string[]>(codes);
+  useEffect(() => {
+    const added = codes.filter((c) => !prevCodes.current.includes(c));
+    if (added.length) setOpenCodes(new Set([added[added.length - 1]]));
+    prevCodes.current = codes;
+  }, [codes]);
 
   useEffect(() => {
     api.listPricingItems().then(setItems).catch((e) => setError(extractErrorMsg(e, "Could not load the items")));
   }, []);
-  const groups = useMemo(() => [...new Set((items ?? []).map((i) => i.item_group))].sort(), [items]);
 
-  // As Customer Prices: runs by itself 400 ms after the last change.
-  const inputs = `${codes.join(",")}|${group}|${state.date}`;
+  // Runs by itself 400 ms after the last change. Items only (2026-12-14: the
+  // category filter is gone; a category left set used to add its whole group
+  // to the one item ticked).
+  const inputs = `${codes.join(",")}|${state.date}`;
   const seq = useRef(0);
   useEffect(() => {
-    if ((!codes.length && !group) || !state.date || state.date.length < 10) return;
+    if (!codes.length) {
+      if (state.itemResult) set({ itemResult: null, itemResultFor: undefined });
+      return;
+    }
+    if (!state.date || state.date.length < 10) return;
     if (state.itemResult && state.itemResultFor === inputs) return;
     const mine = ++seq.current;
     const t = window.setTimeout(async () => {
       setBusy(true);
       setError(null);
       try {
-        const r = await api.itemPrices(codes, group || null, state.date);
+        const r = await api.itemPrices(codes, null, state.date);
         if (mine === seq.current) set({ itemResult: r, itemResultFor: inputs });
       } catch (e) {
         if (mine === seq.current) {
@@ -295,37 +294,18 @@ function ItemPricesView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inputs]);
 
-  const res = state.itemResult;
-  const vatWord = state.vat === "E" ? "Excl" : "Incl";
-  const price = (incl: number, excl: number, packSize: number, pack: boolean) => (
-    <SidePrice incl={incl} excl={excl} packSize={packSize} vat={state.vat} pack={pack} />
-  );
+  const res = codes.length ? state.itemResult : null;
+  const counts = useMemo(() => sourceCounts(res, showWhses), [res, showWhses]);
   return (
     <>
       <div className="rounded border border-gray-200 bg-white px-3 py-2 text-sm">
         <div className="flex flex-wrap items-center gap-2">
-          <ItemsPicker
+          <ItemSearchPicker
             items={items ?? []}
             codes={codes}
-            onChange={(c) => set({ itemCodes: c })}
-            disabled={items == null}
-            placeholder="Pick items…"
+            onChange={(c) => set({ itemCodes: c, itemGroup: "" })}
+            loading={items == null}
           />
-          <span className="text-xs text-gray-500">and / or</span>
-          <select
-            className="input py-0.5 text-xs"
-            style={{ width: 150 }}
-            value={group}
-            onChange={(e) => set({ itemGroup: e.target.value })}
-            title="Every item in this category"
-          >
-            <option value="">Category…</option>
-            {groups.map((g) => (
-              <option key={g} value={g}>
-                {g}
-              </option>
-            ))}
-          </select>
           <label className="flex shrink-0 items-center gap-1 text-xs text-gray-600" title="Deals running on this day">
             Deals on
             <span style={{ width: 150 }}>
@@ -338,136 +318,431 @@ function ItemPricesView({
         </div>
       </div>
       {error && <div className="max-w-xl self-start rounded border border-red-300 bg-red-50 px-3 py-1.5 text-sm text-red-800">{error}</div>}
-      {!res && !error && (
+      {!codes.length && !error && (
         <div className="rounded border border-dashed border-gray-300 px-3 py-6 text-center text-sm text-gray-500">
-          Pick an item or a category: its price on every price list and every running deal shows straight away.
+          Search for an item and tick it: its price on every price list and every running deal shows straight away.
         </div>
       )}
+      {/* Which prices to show (2026-12-14), with how many of each. Always
+          there once an item is ticked (it used to vanish while loading, so a
+          filter left on Group Deals couldn't be changed back). */}
+      {codes.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <SourcePicker value={source} onChange={setSource} counts={res ? counts : null} />
+          {res && res.items.length > 1 && (
+              <span className="ml-auto flex gap-2 text-blue-700">
+                <button className="hover:underline" onClick={() => setOpenCodes(new Set(res.items.map((i) => i.code)))}>
+                  Open all
+                </button>
+                <button className="hover:underline" onClick={() => setOpenCodes(new Set())}>
+                  Close all
+                </button>
+              </span>
+            )}
+        </div>
+      )}
+      {codes.length > 0 && !res && !error && (
+        <div className="py-6 text-center text-xs text-gray-500">Loading the prices…</div>
+      )}
       {res && (
-        <table className="w-full text-xs border-collapse">
-          <thead className="bg-gray-100">
-            <tr className="text-gray-700 border-b border-gray-300 text-left whitespace-nowrap">
-              <th className="px-2 py-1.5">Source</th>
-              <th className="px-2 py-1.5">Price List / Deal For</th>
-              <th className="px-2 py-1.5 text-right" title="Active customers on the list / covered by the deal">Customers</th>
-              <th className="px-2 py-1.5">Whse</th>
-              <th className="px-2 py-1.5 text-right">Unit Price ({vatWord})</th>
-              <th className="px-2 py-1.5 text-right">Pack Price ({vatWord})</th>
-              <th className="px-2 py-1.5">From</th>
-              <th className="px-2 py-1.5">To</th>
-              <th className="px-2 py-1.5">Not in Evolution Yet</th>
+        <>
+          {/* The filter hides everything for the ticked items: say so, one
+              click back to all (2026-12-14). */}
+          {source.size > 0 && res.items.length > 0 && [...source].every((k) => counts[k] === 0) && (
+            <div className="flex items-center gap-2 self-start rounded border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs text-amber-900">
+              Nothing of the kinds ticked ({SOURCE_KINDS.filter(([k]) => source.has(k)).map(([, l]) => l.toLowerCase()).join(", ")}) for
+              the ticked item{res.items.length === 1 ? "" : "s"}.
+              <button className="font-semibold text-blue-700 hover:underline" onClick={() => setSource(new Set())}>
+                Show All
+              </button>
+            </div>
+          )}
+          {res.items.length === 0 && <div className="py-6 text-center text-xs text-gray-500">No items.</div>}
+          {res.items.map((it) => (
+            <ItemSection
+              key={it.stock_id}
+              it={it}
+              open={openCodes.has(it.code) || res.items.length === 1}
+              onToggle={() =>
+                setOpenCodes((s) => {
+                  const n = new Set(s);
+                  n.has(it.code) ? n.delete(it.code) : n.add(it.code);
+                  return n;
+                })
+              }
+              source={source}
+              showWhses={showWhses}
+              vat={state.vat}
+              onOpenBatch={onOpenBatch}
+              onOpenContract={onOpenContract}
+              onOpenList={onOpenList}
+            />
+          ))}
+        </>
+      )}
+    </>
+  );
+}
+
+type ItemResult = ItemPrices["items"][number];
+type SourceKind = "CUSTOMER_DEAL" | "GROUP_DEAL" | "PRICE_LIST" | "NOT_PRICED" | "WAITING";
+const SOURCE_KINDS: [SourceKind, string, string][] = [
+  ["CUSTOMER_DEAL", "Customer Deals", "Deals for one customer, running on the date"],
+  ["GROUP_DEAL", "Group Deals", "Deals for a customer group, running on the date"],
+  ["PRICE_LIST", "Price Lists", "The item's price on each price list"],
+  ["NOT_PRICED", "Not Priced", "Price lists with customers where the item has no price (an order needs it typed in)"],
+  ["WAITING", "Waiting", "Price lists with a new price in a batch, not in Evolution yet"],
+];
+
+/** How many rows each kind has, over every item in the result. */
+function sourceCounts(res: ItemPrices | null | undefined, showWhses: string[]): Record<SourceKind, number> {
+  const c: Record<SourceKind, number> = { CUSTOMER_DEAL: 0, GROUP_DEAL: 0, PRICE_LIST: 0, NOT_PRICED: 0, WAITING: 0 };
+  for (const it of res?.items ?? []) {
+    for (const d of it.deals) c[d.kind] += 1;
+    const lists = it.lists.filter((l) => l.whse_prices.some((p) => showWhses.includes(p.whse)) || l.scheduled.length);
+    c.PRICE_LIST += lists.length;
+    c.WAITING += lists.filter((l) => l.scheduled.length).length;
+    c.NOT_PRICED += it.not_priced.length;
+  }
+  return c;
+}
+
+/** "Show: All ▾" — a drop-down with a tick box per kind of price
+ *  (2026-12-14, was a row of buttons). None ticked = all. */
+function SourcePicker({
+  value,
+  onChange,
+  counts,
+}: {
+  value: Set<SourceKind>;
+  onChange: (v: Set<SourceKind>) => void;
+  counts: Record<SourceKind, number> | null;
+}) {
+  const label =
+    value.size === 0
+      ? "All prices"
+      : value.size <= 2
+        ? SOURCE_KINDS.filter(([k]) => value.has(k)).map(([, l]) => l).join(", ")
+        : `${value.size} kinds`;
+  const toggle = (k: SourceKind) => {
+    const n = new Set(value);
+    n.has(k) ? n.delete(k) : n.add(k);
+    onChange(n.size === SOURCE_KINDS.length ? new Set() : n);
+  };
+  return (
+    <MenuPopover
+      ariaLabel="Which prices to show"
+      width={250}
+      triggerClass={`inline-flex shrink-0 items-center gap-1 rounded border px-2 py-1 text-xs ${
+        value.size ? "border-blue-400 bg-blue-50 text-blue-800" : "border-gray-300 bg-white text-gray-700 hover:bg-gray-50"
+      }`}
+      trigger={
+        <>
+          <span className="text-gray-500">Show:</span> {label}
+          <ChevronDown className="w-3 h-3" />
+        </>
+      }
+    >
+      <label className="flex cursor-pointer items-center gap-2 border-b border-gray-100 pb-1 font-semibold">
+        <input type="checkbox" checked={value.size === 0} onChange={() => onChange(new Set())} />
+        All prices
+      </label>
+      {SOURCE_KINDS.map(([k, l, title]) => (
+        <label key={k} className="flex cursor-pointer items-center gap-2 py-0.5" title={title}>
+          <input type="checkbox" checked={value.has(k)} onChange={() => toggle(k)} />
+          <span className="flex-1">{l}</span>
+          <span className="text-gray-500">{counts ? counts[k] : "…"}</span>
+        </label>
+      ))}
+    </MenuPopover>
+  );
+}
+
+/** One item: a header (click to open / close) and its own table, so the
+ *  pack column can say the pack size (2026-12-14). */
+function ItemSection({
+  it,
+  open,
+  onToggle,
+  source,
+  showWhses,
+  vat,
+  onOpenBatch,
+  onOpenContract,
+  onOpenList,
+}: {
+  it: ItemResult;
+  open: boolean;
+  onToggle: () => void;
+  source: Set<SourceKind>;
+  showWhses: string[];
+  vat: VatMode;
+  onOpenBatch: (id: number) => void;
+  onOpenContract?: (contractId: number, lineIds?: number[]) => void;
+  onOpenList: (listId: number, code: string) => void;
+}) {
+  const vatWord = vat === "E" ? "Excl" : "Incl";
+  // None ticked = every kind; Waiting adds the lists with a price in a batch.
+  const show = (k: SourceKind) => source.size === 0 || source.has(k);
+  const deals = it.deals.filter((d) => show(d.kind));
+  const lists = it.lists
+    .map((l) => ({ l, gs: groupByPrice(l.whse_prices.filter((p) => showWhses.includes(p.whse))) }))
+    .filter(({ l, gs }) => (gs.length || l.scheduled.length) && (show("PRICE_LIST") || (source.has("WAITING") && l.scheduled.length)));
+  const notPriced = show("NOT_PRICED") ? it.not_priced : [];
+  const whseDiffers = it.lists.some((l) => groupByPrice(l.whse_prices.filter((p) => showWhses.includes(p.whse))).length > 1);
+  const price = (incl: number, excl: number, pack: boolean) => (
+    <SidePrice incl={incl} excl={excl} packSize={it.pack_size} vat={vat} pack={pack} />
+  );
+  const rows = deals.length + lists.length + notPriced.length;
+  const th = "px-2 py-1.5 font-semibold";
+  return (
+    <div className="rounded border border-gray-200 bg-white">
+      <button className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-gray-50" onClick={onToggle}>
+        <ChevronDown className={`h-4 w-4 shrink-0 text-gray-500 transition-transform ${open ? "" : "-rotate-90"}`} />
+        <span className="font-mono text-sm font-semibold">{it.code}</span>
+        <span className="truncate text-sm font-semibold">{it.description}</span>
+        <span className="rounded bg-gray-100 px-1.5 text-[11px] text-gray-600">{it.item_group}</span>
+        <span className="rounded bg-gray-100 px-1.5 text-[11px] text-gray-600" title="Units in a pack">
+          Pack of {it.pack_size}
+        </span>
+        {whseDiffers && (
+          <span className="rounded bg-amber-100 px-1.5 text-[11px] font-semibold text-amber-800" title="Some price lists have a different price per warehouse">
+            ≠ warehouse prices differ
+          </span>
+        )}
+        <span className="ml-auto whitespace-nowrap text-xs text-gray-500">
+          {it.lists.length} price list{it.lists.length === 1 ? "" : "s"} · {it.deals.length} deal{it.deals.length === 1 ? "" : "s"}
+          {it.not_priced.length > 0 && <span className="text-red-700"> · {it.not_priced.length} not priced</span>}
+        </span>
+      </button>
+      {open && (
+        <table className="w-full border-collapse border-t border-gray-200 text-xs">
+          <thead className="bg-gray-50 text-left text-gray-700">
+            <tr className="border-b border-gray-200 whitespace-nowrap">
+              <th className={th}>Source</th>
+              <th className={th} title="The price list, or who the deal is for (customer / group)">
+                Price List / Deal For
+              </th>
+              <th className={`${th} text-right`} title="Active customers on the list / covered by the deal">
+                Customers
+              </th>
+              <th className={th} title="The warehouse(s) the price is for. Deals apply in every warehouse.">
+                Warehouse
+              </th>
+              <th className={`${th} text-right`} title="Units in a pack">
+                Pack Size
+              </th>
+              <th className={`${th} text-right`}>Unit Price ({vatWord})</th>
+              <th className={`${th} text-right`}>Pack Price ({vatWord})</th>
+              <th className={th} title="When the deal runs (price lists: now)">
+                Valid
+              </th>
+              <th className={th} title="New prices in a batch, not in Evolution yet">
+                Waiting
+              </th>
             </tr>
           </thead>
           <tbody>
-            {res.items.length === 0 && (
+            {rows === 0 && (
               <tr>
-                <td colSpan={9} className="px-2 py-6 text-center text-gray-500">No items.</td>
+                <td colSpan={9} className="px-2 py-3 text-center text-gray-500">
+                  Nothing of this kind for this item.
+                </td>
               </tr>
             )}
-            {res.items.map((it) => (
-              <Fragment key={it.stock_id}>
-                <tr className="border-b border-gray-300 bg-gray-50">
-                  <td colSpan={9} className="px-2 py-1.5">
-                    <span className="font-mono font-semibold">{it.code}</span> <span className="font-semibold">{it.description}</span>
-                    <span className="ml-2 text-gray-500">
-                      {it.item_group} · pack {it.pack_size} · {it.lists.length} price list{it.lists.length === 1 ? "" : "s"} ·{" "}
-                      {it.deals.length} running deal{it.deals.length === 1 ? "" : "s"}
-                    </span>
+            {deals.map((d) => {
+              const chip = KIND_CHIP[d.kind];
+              return (
+                <tr key={`d${d.line_id}`} className="row-hl border-b border-gray-100">
+                  <td className="px-2 py-1 whitespace-nowrap">
+                    <span className={`rounded border px-1.5 text-[11px] ${chip.cls}`}>{chip.label}</span>
+                  </td>
+                  <td className="px-2 py-1 whitespace-nowrap">
+                    {onOpenContract ? <LinkBtn onClick={() => onOpenContract(d.contract_id, [d.line_id])}>{d.target}</LinkBtn> : d.target}
+                  </td>
+                  <td className="px-2 py-1 text-right">{d.customers}</td>
+                  <td className="px-2 py-1 text-gray-500" title="Deals apply in every warehouse">
+                    All
+                  </td>
+                  <td className="px-2 py-1 text-right">{it.pack_size}</td>
+                  <td className="px-2 py-1 text-right font-mono">{price(d.incl, d.excl, false)}</td>
+                  <td className="px-2 py-1 text-right font-mono">{price(d.incl, d.excl, true)}</td>
+                  <td className="px-2 py-1 whitespace-nowrap">
+                    {shortDate(d.from)} – {shortDate(d.to)}
+                  </td>
+                  <td></td>
+                </tr>
+              );
+            })}
+            {lists.map(({ l, gs }) => {
+              const differs = gs.length > 1;
+              return (
+                <tr key={`l${l.list_id}`} className={`row-hl border-b border-gray-100 align-top ${differs ? "bg-amber-50/60" : ""}`}>
+                  <td className="px-2 py-1 whitespace-nowrap">
+                    <span className={`rounded border px-1.5 text-[11px] ${KIND_CHIP.PRICE_LIST.cls}`}>Price list</span>
+                  </td>
+                  <td className="px-2 py-1 whitespace-nowrap">
+                    <LinkBtn onClick={() => onOpenList(l.list_id, it.code)}>{l.name}</LinkBtn>
+                  </td>
+                  <td className="px-2 py-1 text-right">{l.customers}</td>
+                  {/* One row per list (2026-12-14): the same price everywhere = one
+                      line ("MAK + POL"); different = a line per warehouse,
+                      lined up with its prices, flagged. */}
+                  <td className={`px-2 py-1 whitespace-nowrap ${differs ? "font-semibold text-amber-800" : ""}`}>
+                    {gs.length === 0 ? (
+                      <span className="text-gray-400">—</span>
+                    ) : (
+                      gs.map((g) => (
+                        <div key={g.codes.join()} title={g.codes.join(", ")} className="flex items-center gap-1">
+                          {whseLabel(g.codes)}
+                          {differs && g === gs[0] && <DiffChip />}
+                        </div>
+                      ))
+                    )}
+                  </td>
+                  <td className="px-2 py-1 text-right">{it.pack_size}</td>
+                  <td className="px-2 py-1 text-right font-mono">
+                    {gs.length === 0 ? "—" : gs.map((g) => <div key={g.codes.join()}>{price(g.price.incl, g.price.excl, false)}</div>)}
+                  </td>
+                  <td className="px-2 py-1 text-right font-mono">
+                    {gs.length === 0 ? "—" : gs.map((g) => <div key={g.codes.join()}>{price(g.price.incl, g.price.excl, true)}</div>)}
+                  </td>
+                  <td className="px-2 py-1 text-gray-500">Now</td>
+                  <td className="px-2 py-1">
+                    {l.scheduled.map((o) => (
+                      <button
+                        key={o.batch_id}
+                        className={`mr-1 mb-0.5 inline-flex items-center gap-1 rounded border px-1.5 text-[11px] hover:underline ${
+                          o.status === "SCHEDULED" ? "border-blue-200 bg-blue-50 text-blue-800" : "border-gray-300 bg-gray-50 text-gray-700"
+                        }`}
+                        onClick={() => onOpenBatch(o.batch_id)}
+                        title={`Batch #${o.batch_id}`}
+                      >
+                        <span className="font-mono">{fmtPrice(vat === "E" ? o.new_excl : o.new_incl)}</span> from{" "}
+                        {shortDate(o.effective_date)}
+                        <span className="text-[10px] opacity-75">
+                          #{o.batch_id} · {o.status === "SCHEDULED" ? "approved" : o.status === "SUBMITTED" ? "to approve" : "draft"}
+                        </span>
+                      </button>
+                    ))}
                   </td>
                 </tr>
-                {it.deals.map((d) => {
-                  const chip = KIND_CHIP[d.kind];
-                  return (
-                    <tr key={`d${d.line_id}`} className="row-hl border-b border-gray-100">
-                      <td className="px-2 py-1 whitespace-nowrap">
-                        <span className={`rounded border px-1.5 text-[11px] ${chip.cls}`}>{chip.label}</span>
-                      </td>
-                      <td className="px-2 py-1 whitespace-nowrap">
-                        {onOpenContract ? <LinkBtn onClick={() => onOpenContract(d.contract_id, [d.line_id])}>{d.target}</LinkBtn> : d.target}
-                      </td>
-                      <td className="px-2 py-1 text-right">{d.customers}</td>
-                      <td className="px-2 py-1 text-gray-500" title="Deals apply in every warehouse">All</td>
-                      <td className="px-2 py-1 text-right font-mono">{price(d.incl, d.excl, it.pack_size, false)}</td>
-                      <td className="px-2 py-1 text-right font-mono">{price(d.incl, d.excl, it.pack_size, true)}</td>
-                      <td className="px-2 py-1 whitespace-nowrap">{shortDate(d.from)}</td>
-                      <td className="px-2 py-1 whitespace-nowrap">{shortDate(d.to)}</td>
-                      <td></td>
-                    </tr>
-                  );
-                })}
-                {it.lists.map((l) => {
-                  const gs = groupByPrice(l.whse_prices.filter((p) => showWhses.includes(p.whse)));
-                  const n = Math.max(1, gs.length);
-                  return (
-                    <Fragment key={`l${l.list_id}`}>
-                      {(gs.length ? gs : [undefined]).map((g, i) => (
-                        <tr key={i} className={`row-hl border-b border-gray-100 ${g?.differs ? "bg-amber-50" : ""}`}>
-                          {i === 0 && (
-                            <>
-                              <td className="px-2 py-1 whitespace-nowrap" rowSpan={n}>
-                                <span className={`rounded border px-1.5 text-[11px] ${KIND_CHIP.PRICE_LIST.cls}`}>Price list</span>
-                              </td>
-                              <td className="px-2 py-1 whitespace-nowrap" rowSpan={n}>
-                                <LinkBtn onClick={() => onOpenList(l.list_id, it.code)}>{l.name}</LinkBtn>
-                              </td>
-                              <td className="px-2 py-1 text-right" rowSpan={n}>{l.customers}</td>
-                            </>
-                          )}
-                          <td className={`px-2 py-1 whitespace-nowrap ${g?.differs ? "font-semibold text-amber-800" : ""}`} title={g?.codes.join(", ")}>
-                            {g ? (
-                              <span className="inline-flex items-center gap-1">
-                                {whseLabel(g.codes)}
-                                {g.differs && <DiffChip />}
-                              </span>
-                            ) : (
-                              <span className="text-gray-400">—</span>
-                            )}
-                          </td>
-                          <td className="px-2 py-1 text-right font-mono">{g ? price(g.price.incl, g.price.excl, it.pack_size, false) : "—"}</td>
-                          <td className="px-2 py-1 text-right font-mono">{g ? price(g.price.incl, g.price.excl, it.pack_size, true) : "—"}</td>
-                          <td></td>
-                          <td></td>
-                          {i === 0 && (
-                            <td className="px-2 py-1" rowSpan={n}>
-                              {l.scheduled.map((o) => (
-                                <button
-                                  key={o.batch_id}
-                                  className={`mr-1 mb-0.5 inline-flex items-center gap-1 rounded border px-1.5 text-[11px] hover:underline ${
-                                    o.status === "SCHEDULED" ? "border-blue-200 bg-blue-50 text-blue-800" : "border-gray-300 bg-gray-50 text-gray-700"
-                                  }`}
-                                  onClick={() => onOpenBatch(o.batch_id)}
-                                  title={`Batch #${o.batch_id}`}
-                                >
-                                  <span className="font-mono">{fmtPrice(state.vat === "E" ? o.new_excl : o.new_incl)}</span> from{" "}
-                                  {shortDate(o.effective_date)}
-                                  <span className="text-[10px] opacity-75">
-                                    #{o.batch_id} · {o.status === "SCHEDULED" ? "approved" : o.status === "SUBMITTED" ? "to approve" : "draft"}
-                                  </span>
-                                </button>
-                              ))}
-                            </td>
-                          )}
-                        </tr>
-                      ))}
-                    </Fragment>
-                  );
-                })}
-                {it.not_priced.length > 0 && (
-                  <tr className="border-b border-gray-200 text-gray-500">
-                    <td className="px-2 py-1 whitespace-nowrap">
-                      <span className="rounded border border-red-200 bg-red-50 px-1.5 text-[11px] text-red-700">Not priced</span>
-                    </td>
-                    <td colSpan={8} className="px-2 py-1">
-                      {it.not_priced.map((l) => `${l.name} (${l.customers})`).join(" · ")}
-                    </td>
-                  </tr>
-                )}
-              </Fragment>
+              );
+            })}
+            {notPriced.map((l) => (
+              <tr key={`n${l.list_id}`} className="row-hl border-b border-gray-100 text-gray-600">
+                <td className="px-2 py-1 whitespace-nowrap">
+                  <span className="rounded border border-red-200 bg-red-50 px-1.5 text-[11px] text-red-700">Not priced</span>
+                </td>
+                <td className="px-2 py-1 whitespace-nowrap">
+                  <LinkBtn onClick={() => onOpenList(l.list_id, it.code)}>{l.name}</LinkBtn>
+                </td>
+                <td className="px-2 py-1 text-right">{l.customers}</td>
+                <td className="px-2 py-1 text-gray-400">—</td>
+                <td className="px-2 py-1 text-right">{it.pack_size}</td>
+                <td className="px-2 py-1 text-right text-red-700" colSpan={2} title="No price on this list: an order needs the price typed in">
+                  no price
+                </td>
+                <td colSpan={2}></td>
+              </tr>
             ))}
           </tbody>
         </table>
       )}
-    </>
+    </div>
+  );
+}
+
+/** Search box with tick boxes (2026-12-14, Price Enquiry → By Item): type,
+ *  tick the items; the ticked ones show as chips (× takes one off). Enter
+ *  ticks the first match. */
+function ItemSearchPicker({
+  items,
+  codes,
+  onChange,
+  loading,
+}: {
+  items: PricingItem[];
+  codes: string[];
+  onChange: (codes: string[]) => void;
+  loading: boolean;
+}) {
+  const [q, setQ] = useState("");
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
+    window.addEventListener("mousedown", close);
+    return () => window.removeEventListener("mousedown", close);
+  }, [open]);
+  const t = q.trim().toLowerCase();
+  const matches = useMemo(
+    () =>
+      items
+        .filter((i) => !t || i.code.toLowerCase().startsWith(t) || i.description.toLowerCase().includes(t))
+        .slice(0, 60),
+    [items, t],
+  );
+  const toggle = (c: string) => onChange(codes.includes(c) ? codes.filter((x) => x !== c) : [...codes, c]);
+  const byCode = useMemo(() => new Map(items.map((i) => [i.code, i])), [items]);
+  return (
+    <div ref={box} className="relative flex flex-wrap items-center gap-1">
+      <div className="relative">
+        <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400" />
+        <input
+          className="input py-1 text-xs"
+          style={{ width: 240, paddingLeft: 26 }}
+          placeholder={loading ? "Loading items…" : "Search item code or description…"}
+          disabled={loading}
+          value={q}
+          onChange={(e) => {
+            setQ(e.target.value);
+            setOpen(true);
+          }}
+          onFocus={() => setOpen(true)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && matches[0]) {
+              e.preventDefault();
+              if (!codes.includes(matches[0].code)) onChange([...codes, matches[0].code]);
+              setQ("");
+            }
+            if (e.key === "Escape") setOpen(false);
+          }}
+        />
+        {open && !loading && (
+          <div className="absolute left-0 top-full z-50 mt-1 max-h-72 w-[26rem] overflow-y-auto rounded border border-gray-200 bg-white py-1 text-xs shadow-md">
+            {matches.map((i) => (
+              <label key={i.stock_id} className="flex cursor-pointer items-center gap-2 px-2 py-0.5 hover:bg-blue-50">
+                <input type="checkbox" checked={codes.includes(i.code)} onChange={() => toggle(i.code)} />
+                <span className="w-12 shrink-0 font-mono">{i.code}</span>
+                <span className="truncate">{i.description}</span>
+                <span className="ml-auto shrink-0 text-[10px] text-gray-400">{i.item_group}</span>
+              </label>
+            ))}
+            {matches.length === 0 && <div className="px-2 py-2 text-gray-500">No items match.</div>}
+          </div>
+        )}
+      </div>
+      {codes.map((c) => (
+        <span
+          key={c}
+          className="inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-xs text-blue-900"
+          title={byCode.get(c)?.description}
+        >
+          <span className="font-mono font-semibold">{c}</span>
+          <span className="max-w-[10rem] truncate">{byCode.get(c)?.description}</span>
+          <button className="text-blue-700 hover:text-red-700" onClick={() => toggle(c)} aria-label={`Remove ${c}`}>
+            ×
+          </button>
+        </span>
+      ))}
+      {codes.length > 1 && (
+        <button className="text-xs text-blue-700 hover:underline" onClick={() => onChange([])}>
+          Clear all
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -1178,15 +1453,14 @@ export function PriceListScreen({
         </div>
         {view && (
           <div className="ml-auto flex items-center gap-1.5">
-            <button
-              className="btn btn-secondary py-0.5 px-2 text-xs"
-              onClick={() =>
-                api.printPriceList(view.id, vat, [...groups]).catch((e) => setError(extractErrorMsg(e, "Could not print the price list")))
+            <PrintMenu
+              title={`This price list, excl and incl VAT, grouped by category${groups.size ? " (the categories picked)" : ""}`}
+              onPick={(f) =>
+                api
+                  .printPriceList(view.id, view.name, [...groups], f)
+                  .catch((e) => setError(extractErrorMsg(e, "Could not print the price list")))
               }
-              title={`A4 print of this price list, ${vat === "E" ? "excl" : "incl"} VAT, grouped by category${groups.size ? " (the categories picked)" : ""}`}
-            >
-              <Printer className="w-3.5 h-3.5" /> Print
-            </button>
+            />
             <button
               className="btn btn-secondary py-0.5 px-2 text-xs"
               onClick={() => setAddingLines(true)}

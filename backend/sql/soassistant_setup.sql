@@ -1027,7 +1027,7 @@ END;
 GO
 IF NOT EXISTS (SELECT 1 FROM [SOAssistant].dbo._tb_SOPricingWarehouse)
     INSERT INTO [SOAssistant].dbo._tb_SOPricingWarehouse (iWhseID, cRole, iSort, cBy)
-    VALUES (49, 'MAIN', 1, 'create_views'), (48, 'PRICING', 2, 'create_views');
+    VALUES (49, 'MAIN', 1, 'soassistant_setup'), (48, 'PRICING', 2, 'soassistant_setup');
 GO
 
 -- Price Alerts -> Warehouse Prices: "the difference is intended" (2026-12-12).
@@ -1058,6 +1058,39 @@ BEGIN
     );
     CREATE INDEX IX__tb_SOPriceWhseException_Item
         ON [SOAssistant].dbo._tb_SOPriceWhseException (iPriceListID, iStockID, iOtherWhseID, bActive);
+END;
+GO
+
+-- Price Alerts -> Warehouse Prices -> "Fix in Batch" (2026-12-14): the only
+-- price list + item prices the fix batch may change, as JSON [[list, stock],
+-- ...]. NULL = a normal batch. The editor and save_batch keep a fix batch to
+-- these: no lists added or removed, no other items or lists priced.
+IF COL_LENGTH('[SOAssistant].dbo._tb_SOPriceBatch', 'cFixScope') IS NULL
+    ALTER TABLE [SOAssistant].dbo._tb_SOPriceBatch ADD cFixScope NVARCHAR(MAX) NULL;
+GO
+
+-- Price Alerts -> Warehouse Prices: "remove the warehouse from the item"
+-- (2026-12-14). The app deletes what Evolution's "remove warehouse" deletes
+-- (seen on live, item 427 / 01.HOF_POL): the item's _etblStockDetails,
+-- _etblStockQtys and _etblStockCosts rows for the warehouse and its price
+-- rows there on every price list. One row per removal; cSnapshot holds every
+-- deleted row as JSON so a mistake can be put back.
+IF OBJECT_ID('[SOAssistant].dbo._tb_SOItemWhseRemoval', 'U') IS NULL
+BEGIN
+    CREATE TABLE [SOAssistant].dbo._tb_SOItemWhseRemoval (
+        idRemoval     INT IDENTITY(1,1) NOT NULL,
+        iStockID      INT            NOT NULL,
+        cStockCode    VARCHAR(20)    NOT NULL,
+        iWhseID       INT            NOT NULL,
+        cWhseCode     VARCHAR(20)    NOT NULL,
+        iPriceRows    INT            NOT NULL,
+        iPriceLists   INT            NOT NULL,
+        cReason       NVARCHAR(400)  NOT NULL,
+        cBy           VARCHAR(50)    NOT NULL,
+        dtAt          DATETIME2(0)   NOT NULL CONSTRAINT DF__tb_SOItemWhseRemoval_At DEFAULT (SYSDATETIME()),
+        cSnapshot     NVARCHAR(MAX)  NOT NULL,
+        CONSTRAINT PK__tb_SOItemWhseRemoval PRIMARY KEY CLUSTERED (idRemoval)
+    );
 END;
 GO
 
@@ -3291,6 +3324,9 @@ EXEC sp_executesql @sql;
 -- Warehouse differences marked "intended" (Price Alerts, 2026-12-12); the
 -- pricing-warehouse setting is only read (SELECT on the schema above).
 SET @sql = N'GRANT INSERT, UPDATE ON OBJECT :: dbo._tb_SOPriceWhseException TO ' + QUOTENAME(@login) + N';';
+EXEC sp_executesql @sql;
+-- Warehouses removed from items (Price Alerts, 2026-12-14): history only.
+SET @sql = N'GRANT INSERT ON OBJECT :: dbo._tb_SOItemWhseRemoval TO ' + QUOTENAME(@login) + N';';
 EXEC sp_executesql @sql;
 -- Volume discount contracts (section 5b): deal loads + the write log.
 SET @sql = N'GRANT INSERT, UPDATE, DELETE ON OBJECT :: dbo._tb_SODealBatch TO ' + QUOTENAME(@login) + N';';

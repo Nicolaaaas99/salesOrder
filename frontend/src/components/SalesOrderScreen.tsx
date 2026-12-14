@@ -27,6 +27,7 @@ import { CreditStatus } from "./CreditStatus";
 import { useAuth } from "../context/AuthContext";
 import { nextBusinessDay, today } from "../utils/date";
 import { fmtCurrency, extractErrorMsg } from "../utils/format";
+import { SOURCE_DOC_BTN } from "../utils/styles";
 import { resolvedPriceSource } from "../utils/history";
 import { useCustomerAutoRefresh } from "../utils/useCustomerAutoRefresh";
 import { backdropClose } from "../utils/backdrop";
@@ -967,7 +968,7 @@ export function SalesOrderScreen({
         <div className="screen-header-actions">
           {editing?.source_document_id && (
             <button
-              className="btn btn-secondary"
+              className={SOURCE_DOC_BTN}
               onClick={() =>
                 api
                   .openImportDocument(editing.source_document_id!)
@@ -975,8 +976,8 @@ export function SalesOrderScreen({
               }
               title="Open the document this order was imported from"
             >
-              <FileText className="w-4 h-4" />
-              Source document
+              <FileText className="w-3.5 h-3.5" />
+              Source Document
             </button>
           )}
           {editing && !lockedCustomer && (

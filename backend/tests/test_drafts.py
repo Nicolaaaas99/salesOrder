@@ -75,7 +75,7 @@ def test_save_without_the_table_says_what_to_run(client, monkeypatch):
         raise RuntimeError("Invalid object name '_tb_SODraftOrder'")
     monkeypatch.setattr(svc, "save_draft", save)
     r = client.post("/api/drafts", json=BODY)
-    assert r.status_code == 503 and "create_views.sql" in r.json()["detail"]
+    assert r.status_code == 503 and "soassistant_setup.sql" in r.json()["detail"]
 
 
 def test_only_known_sources(client):

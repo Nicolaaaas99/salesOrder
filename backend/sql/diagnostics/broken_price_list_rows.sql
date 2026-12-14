@@ -24,7 +24,7 @@
    2. Every broken row, overcharges first, then largest difference.
    3. Corporate PO prices (Order Import) that disagree with our price —
       one row per customer group + item, largest difference first. Needs
-      _tb_SOImportPriceDecision (create_views.sql); skipped until then.
+      _tb_SOImportPriceDecision (soassistant_setup.sql); skipped until then.
 ******************************************************************************/
 USE [BA_00_LPD_CON];
 SET NOCOUNT ON;
@@ -108,7 +108,7 @@ DROP TABLE #broken;
 -- =============================================================================
 IF OBJECT_ID('[SOAssistant].dbo._tb_SOImportPriceDecision', 'U') IS NULL
 BEGIN
-    PRINT 'Section 3 skipped: _tb_SOImportPriceDecision not created yet (run create_views.sql).';
+    PRINT 'Section 3 skipped: _tb_SOImportPriceDecision not created yet (run soassistant_setup.sql).';
     RETURN;
 END;
 

@@ -300,7 +300,7 @@ export function PricingScreen({
               icon={<Search className="w-6 h-6" />}
               iconClass="bg-sky-100 text-sky-700"
               title="Price Enquiry"
-              description="Check and fix the prices customers pay."
+              description="An item's price on every price list and deal."
               onClick={() => setSection("enquiry")}
             />
           )}

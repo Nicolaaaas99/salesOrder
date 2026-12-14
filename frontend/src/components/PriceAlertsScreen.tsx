@@ -2,7 +2,14 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowLeft, RefreshCw, X } from "lucide-react";
 import { Toast } from "./Toast";
 import { api } from "../api/client";
-import type { IntendedWhseDiff, PriceAlertLine, WarehouseFixChoice, WarehousePriceDiff } from "../api/types";
+import type {
+  IntendedWhseDiff,
+  ItemWhseCheck,
+  ItemWhseRemoval,
+  PriceAlertLine,
+  WarehouseFixChoice,
+  WarehousePriceDiff,
+} from "../api/types";
 import { useAuth } from "../context/AuthContext";
 import { extractErrorMsg, fmtNumber } from "../utils/format";
 import { fmtPrice } from "../utils/price";
@@ -38,7 +45,7 @@ type Tab = PriceAlertsTab;
 type Line = PriceAlertLine & AlertLineLike;
 type DiffFilter = "all" | "over" | "under";
 
-const toLine = (l: PriceAlertLine): Line => ({ ...l, compare: l.expected });
+const toLine = (l: PriceAlertLine): Line => ({ ...l, compare: l.expected, compare_excl: l.expected_excl });
 
 export function PriceAlertsScreen({
   onBack,
@@ -601,6 +608,210 @@ const fixLabels = (main: string, other: string): Record<WarehouseFixChoice, stri
   LOWER: "Use the lower price",
 });
 
+/** One item to take a warehouse off: its code and the two warehouses it can lose. */
+type RemoveTarget = {
+  stock_id: number;
+  stock_code: string;
+  description: string;
+  options: { id: number; code: string }[];
+};
+
+/** "Remove Warehouse From Item" (2026-12-14): pick, per item, the warehouse
+ *  it isn't sold from. Each pick is checked on the server (prices that go,
+ *  and why it can't: stock, open documents, ...); removing needs a reason
+ *  and does all the items or none. Writes to Evolution as its own "remove
+ *  warehouse" does: the item's warehouse record and its prices there. */
+function RemoveWhseModal({
+  targets,
+  onClose,
+  onDone,
+}: {
+  targets: RemoveTarget[];
+  onClose: () => void;
+  onDone: (n: number) => void;
+}) {
+  // Default: the other (non-main) warehouse, the usual one to drop.
+  const [pick, setPick] = useState<Record<number, number>>(() =>
+    Object.fromEntries(targets.map((t) => [t.stock_id, t.options[t.options.length - 1].id])),
+  );
+  const [checks, setChecks] = useState<Record<number, ItemWhseCheck> | null>(null);
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const items = useMemo(() => targets.map((t) => ({ stock_id: t.stock_id, whse_id: pick[t.stock_id] })), [targets, pick]);
+
+  useEffect(() => {
+    let live = true;
+    setChecks(null);
+    api
+      .checkItemWarehouses(items)
+      .then((r) => live && setChecks(Object.fromEntries(r.map((c) => [c.stock_id, c]))))
+      .catch((e) => live && setError(extractErrorMsg(e, "Could not check the items")));
+    return () => {
+      live = false;
+    };
+  }, [items]);
+
+  const blocked = checks ? Object.values(checks).filter((c) => c.blockers.length).length : 0;
+  const priceRows = checks ? Object.values(checks).reduce((s, c) => s + c.price_rows, 0) : 0;
+
+  async function remove() {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api.removeItemWarehouses(items, reason.trim());
+      onDone(r.removed.length);
+    } catch (e) {
+      setError(extractErrorMsg(e, "Could not remove the warehouses"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" {...backdropClose(onClose)}>
+      <div className="modal" style={{ minWidth: 560, maxWidth: 720 }}>
+        <div className="modal-header">
+          <h2 className="modal-title">Remove Warehouse From Item</h2>
+        </div>
+        <p className="text-left text-xs text-gray-600 mb-2">
+          Unlinks the warehouse from the item in Evolution and deletes its prices there. A copy is kept.
+        </p>
+        <div className="max-h-[45vh] overflow-auto rounded border border-gray-200 text-left">
+          <table className="w-full table-fixed text-xs border-collapse">
+            <colgroup>
+              <col style={{ width: 64 }} />
+              <col />
+              <col style={{ width: 130 }} />
+              <col style={{ width: 200 }} />
+            </colgroup>
+            <thead className="bg-gray-50 text-left text-gray-600 sticky top-0">
+              <tr className="border-b border-gray-200">
+                <th className="px-2 py-1">Code</th>
+                <th className="px-2 py-1">Description</th>
+                <th className="px-2 py-1">Remove</th>
+                <th className="px-2 py-1">Result</th>
+              </tr>
+            </thead>
+            <tbody>
+              {targets.map((t) => {
+                const c = checks?.[t.stock_id];
+                return (
+                  <tr key={t.stock_id} className="border-b border-gray-100 align-middle">
+                    <td className="px-2 py-1 font-mono">{t.stock_code}</td>
+                    <td className="px-2 py-1 truncate" title={t.description}>
+                      {t.description}
+                    </td>
+                    <td className="px-2 py-1">
+                      <select
+                        className="input text-xs py-0.5"
+                        style={{ width: "100%" }}
+                        value={pick[t.stock_id]}
+                        onChange={(e) => setPick((p) => ({ ...p, [t.stock_id]: Number(e.target.value) }))}
+                      >
+                        {t.options.map((o) => (
+                          <option key={o.id} value={o.id}>
+                            {o.code}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                    <td className="px-2 py-1">
+                      {c == null ? (
+                        <span className="text-gray-400">Checking…</span>
+                      ) : c.blockers.length ? (
+                        <span className="text-red-700">Can't: {c.blockers.join("; ")}</span>
+                      ) : (
+                        <span className="text-gray-700">
+                          {c.price_rows} price{c.price_rows === 1 ? "" : "s"} deleted
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        <label className="mt-3 flex flex-col gap-1 text-left text-xs font-semibold text-gray-600">
+          Reason
+          <textarea
+            className="input text-xs font-normal"
+            rows={2}
+            maxLength={400}
+            value={reason}
+            placeholder="e.g. only sold out of Makhado"
+            onChange={(e) => setReason(e.target.value)}
+          />
+        </label>
+        {error && <p className="mt-2 text-xs text-red-700">{error}</p>}
+        <div className="flex items-center justify-end gap-2 mt-4">
+          {blocked > 0 && (
+            <span className="mr-auto text-xs text-red-700">
+              {blocked} item{blocked === 1 ? "" : "s"} can't be removed: change the warehouse or untick {blocked === 1 ? "it" : "them"}.
+            </span>
+          )}
+          <button className="btn btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            className="btn btn-danger"
+            disabled={busy || checks == null || blocked > 0 || !reason.trim()}
+            onClick={remove}
+            title="Deletes the item's link to the warehouse and its prices there in Evolution"
+          >
+            {busy ? "Removing…" : `Remove From ${targets.length} Item${targets.length === 1 ? "" : "s"}${checks ? ` (${priceRows} prices)` : ""}`}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Warehouses removed from items (history, newest first). */
+function RemovedPanel({ rows }: { rows: ItemWhseRemoval[] | null }) {
+  return (
+    <div className="rounded border border-gray-200 bg-white">
+      <div className="border-b border-gray-200 bg-gray-50 px-3 py-1.5 text-xs font-semibold text-gray-700">
+        Warehouses Removed From Items {rows ? `(${rows.length})` : ""}
+      </div>
+      {rows == null ? (
+        <div className="px-3 py-3 text-xs text-gray-500">Loading…</div>
+      ) : rows.length === 0 ? (
+        <div className="px-3 py-3 text-xs text-gray-500">None removed.</div>
+      ) : (
+        <table className="w-full text-xs border-collapse">
+          <thead className="text-left text-gray-600">
+            <tr className="border-b border-gray-200">
+              <th className="px-3 py-1">Code</th>
+              <th className="px-3 py-1">Warehouse</th>
+              <th className="px-3 py-1 text-right">Prices Deleted</th>
+              <th className="px-3 py-1">Why</th>
+              <th className="px-3 py-1">By</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.id} className="border-b border-gray-100">
+                <td className="px-3 py-1 font-mono">{r.stock_code}</td>
+                <td className="px-3 py-1">{r.whse}</td>
+                <td className="px-3 py-1 text-right">
+                  {r.price_rows} ({r.price_lists} list{r.price_lists === 1 ? "" : "s"})
+                </td>
+                <td className="px-3 py-1">{r.reason}</td>
+                <td className="px-3 py-1 whitespace-nowrap text-gray-600">
+                  {r.by}
+                  {r.at ? ` · ${r.at.slice(0, 10)}` : ""}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
 /** Search: every word typed must match. A word matches a code from its
  *  start ("15" finds 150, 152 — not 015), a price list or group from the
  *  start of any of its words, or anywhere in the description. */
@@ -637,6 +848,10 @@ function WarehouseTab({
   const [busy, setBusy] = useState(false);
   const [showIntended, setShowIntended] = useState(false);
   const [intended, setIntended] = useState<IntendedWhseDiff[] | null>(null);
+  const [removing, setRemoving] = useState<RemoveTarget[] | null>(null);
+  const [showRemoved, setShowRemoved] = useState(false);
+  const [removed, setRemoved] = useState<ItemWhseRemoval[] | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const { can } = useAuth();
   const canApprove = can("pricing.approve");
   const k = (r: WarehousePriceDiff) => `${r.price_list_id}:${r.stock_id}:${r.other_whse_id ?? ""}`;
@@ -651,6 +866,27 @@ function WarehouseTab({
   useEffect(() => {
     if (showIntended) loadIntended();
   }, [showIntended, loadIntended]);
+  const loadRemoved = useCallback(
+    () => api.listRemovedItemWarehouses().then(setRemoved).catch((e) => onError(extractErrorMsg(e, "Could not load"))),
+    [onError],
+  );
+  useEffect(() => {
+    if (showRemoved) loadRemoved();
+  }, [showRemoved, loadRemoved]);
+
+  /** The ticked rows' items (once each), with the two warehouses each can lose. */
+  function openRemove() {
+    const byItem = new Map<number, RemoveTarget>();
+    for (const p of picked) {
+      if (byItem.has(p.stock_id)) continue;
+      const options = [
+        { id: p.main_whse_id ?? 49, code: p.main_whse ?? mainCode },
+        { id: p.other_whse_id ?? 48, code: p.other_whse ?? otherCode },
+      ];
+      byItem.set(p.stock_id, { stock_id: p.stock_id, stock_code: p.stock_code, description: p.description, options });
+    }
+    setRemoving([...byItem.values()]);
+  }
   const q = search.trim();
   const lists = [...new Set((rows ?? []).map((r) => r.price_list))].sort();
   const shown = (rows ?? []).filter((r) => (!list || r.price_list === list) && (!q || matchesSearch(r, q)));
@@ -770,27 +1006,64 @@ function WarehouseTab({
         >
           Intended{intended ? ` (${intended.length})` : ""}
         </button>
+        <button
+          className={`rounded border px-2 py-0.5 ${showRemoved ? "border-blue-600 bg-blue-600 text-white" : "border-gray-300 bg-white"}`}
+          onClick={() => setShowRemoved((v) => !v)}
+          title="Warehouses removed from items here: who, when, why"
+        >
+          Removed{removed ? ` (${removed.length})` : ""}
+        </button>
         <span className="ml-auto">{picked.length} ticked</span>
         {canApprove && (
           <button
-            className="btn btn-secondary py-1"
+            className="btn btn-secondary py-0.5 px-2 text-xs"
+            disabled={busy || picked.length === 0}
+            onClick={openRemove}
+            title="The item is only sold out of one warehouse: remove the other warehouse from the item (and its prices there) in Evolution"
+          >
+            Remove Warehouse
+          </button>
+        )}
+        {canApprove && (
+          <button
+            className="btn btn-secondary py-0.5 px-2 text-xs"
             disabled={busy || picked.length === 0}
             onClick={markIntended}
             title="These prices are meant to differ: hide the alert until a price changes (with a reason)"
           >
-            Difference Is Intended…
+            Mark Intended
           </button>
         )}
-        <button className="btn btn-primary py-1" disabled={busy || picked.length === 0} onClick={fix}>
-          {busy ? "Creating…" : "Fix in a price batch"}
+        <button
+          className="btn btn-primary py-0.5 px-2 text-xs"
+          disabled={busy || picked.length === 0}
+          onClick={fix}
+          title="A draft price batch that gives both warehouses the same price"
+        >
+          {busy ? "Creating" : "Fix in Batch"}
         </button>
-        <button className="btn btn-secondary py-1" onClick={onRefresh} disabled={loading}>
-          <RefreshCw className="w-4 h-4" /> {loading ? "Loading…" : "Refresh"}
+        <button className="btn btn-secondary py-0.5 px-2 text-xs" onClick={onRefresh} disabled={loading}>
+          <RefreshCw className="w-3.5 h-3.5" /> Refresh
         </button>
       </div>
       {showIntended && (
         <IntendedPanel rows={intended} canUndo={canApprove} onUndo={undoIntended} />
       )}
+      {showRemoved && <RemovedPanel rows={removed} />}
+      {removing && (
+        <RemoveWhseModal
+          targets={removing}
+          onClose={() => setRemoving(null)}
+          onDone={(n) => {
+            setRemoving(null);
+            setSelected(new Set());
+            setNotice(`Warehouse removed from ${n} item${n === 1 ? "" : "s"} in Evolution`);
+            onRefresh();
+            if (showRemoved) loadRemoved();
+          }}
+        />
+      )}
+      {notice && <Toast message={notice} onClose={() => setNotice(null)} />}
       <div className="border border-gray-200 rounded overflow-auto">
         {shown.length === 0 ? (
           <Empty

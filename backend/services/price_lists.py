@@ -5,7 +5,7 @@ zzPriceUpdates -> 01:00 job flow. A BATCH holds one effective date and one
 or more price lists side by side; each change is one item x price list,
 typed as a unit or a pack price, incl or excl VAT (excl: 2026-12-07).
 Tables + the apply procedure:
-sql/create_views.sql section 5a.
+sql/soassistant_setup.sql section 5a.
 
 Price rules (same as the Excel template + agreed 2026-11-15):
   * pack price -> unit price = ROUNDDOWN(pack / pack size, 5)
@@ -23,6 +23,7 @@ open-orders check collects the open orders first, then joins their lines.
 """
 from __future__ import annotations
 
+import json
 import logging
 from datetime import date, timedelta
 from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal
@@ -410,6 +411,7 @@ def batch_detail(db: Session, batch_id: int) -> dict:
         catalog += _items_by_id(db, missing)   # items no longer in the template's groups
     out_changes = [_change_out(c) for c in changes]
     removed = _mark_approval_changes(db, batch_id, summary["status"], out_changes)
+    scope = fix_scope(_batch_row(db, batch_id))
     history = db.execute(text(
         f"SELECT cEvent, cBy, dtAt, cNote FROM {T_EVENT} WHERE idBatch = :id ORDER BY idEvent"
     ), {"id": batch_id}).mappings().all()
@@ -422,7 +424,44 @@ def batch_detail(db: Session, batch_id: int) -> dict:
                     for h in history],
         "items": catalog,
         "proposals": proposals.for_batch(db, "PRICE", batch_id),
+        "fix_scope": sorted([l, s] for l, s in scope) if scope is not None else None,
     }
+
+
+# -- Warehouse fix batches (2026-12-14) ------------------------------------------
+# A batch made by Price Alerts -> Warehouse Prices -> "Fix in Batch" may only
+# change the price list + item prices that were flagged: no lists added or
+# removed, no other items or lists priced. Kept in _tb_SOPriceBatch.cFixScope
+# (JSON [[list, stock], ...]); NULL / no column = a normal batch.
+
+def fix_scope(batch_row: dict) -> Optional[set]:
+    raw = batch_row.get("cFixScope")
+    if not raw:
+        return None
+    return {(int(l), int(s)) for l, s in json.loads(raw)}
+
+
+def set_fix_scope(db: Session, batch_id: int, pairs) -> None:
+    if db.execute(text(f"SELECT COL_LENGTH('{T_BATCH}', 'cFixScope')")).scalar() is None:
+        logger.warning("cFixScope missing: run sql/soassistant_setup.sql; batch %s not restricted", batch_id)
+        return
+    db.execute(text(f"UPDATE {T_BATCH} SET cFixScope = :j WHERE idBatch = :b"),
+               {"j": json.dumps(sorted([int(l), int(s)] for l, s in pairs)), "b": batch_id})
+    db.commit()
+
+
+def check_fix_scope(scope: Optional[set], old_lists: List[int], new_lists: List[int],
+                    changes: List[dict]) -> None:
+    """A fix batch (Warehouse Prices / PO vs Our Prices) keeps its price
+    lists and only its flagged prices. Pure (tested)."""
+    if scope is None:
+        return
+    if sorted(int(x) for x in old_lists) != sorted(int(x) for x in new_lists):
+        raise HTTPException(400, "A fix batch keeps its price lists: none can be added or removed.")
+    extra = [c for c in changes if (int(c["price_list_id"]), int(c["stock_id"])) not in scope]
+    if extra:
+        raise HTTPException(400, f"A fix batch only changes the prices it was made for "
+                                 f"({len(extra)} other price{'s' if len(extra) != 1 else ''} in this save).")
 
 
 def _mark_approval_changes(db: Session, batch_id: int, status: str, changes: List[dict]) -> List[dict]:
@@ -585,6 +624,11 @@ def save_batch(db: Session, batch_id: int, username: str, description: Optional[
                                  "Take it back to draft first (if nothing is applied yet).")
     _check_effective(effective_date)
     names = _validate_lists(db, price_list_ids)
+    scope = fix_scope(b)
+    if scope is not None:
+        current_lists = [int(r[0]) for r in db.execute(text(
+            f"SELECT iPriceListID FROM {T_LIST} WHERE idBatch = :b"), {"b": batch_id}).all()]
+        check_fix_scope(scope, current_lists, price_list_ids, changes)
 
     stock_ids = sorted({int(c["stock_id"]) for c in changes})
     info = {i["stock_id"]: i for i in load_catalog(db, price_list_ids)}

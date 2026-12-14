@@ -26,7 +26,8 @@ import { DateInput } from "./DateInput";
 import { ItemPicker } from "./ItemPicker";
 import { useAuth } from "../context/AuthContext";
 import { nextBusinessDay, today } from "../utils/date";
-import { extractErrorMsg, fmtCurrency, fmtNumber } from "../utils/format";
+import { extractErrorMsg, fmtCurrency, fmtNumber, fmtQty } from "../utils/format";
+import { SOURCE_DOC_BTN } from "../utils/styles";
 import { fmtPrice, price5 } from "../utils/price";
 import { backdropClose } from "../utils/backdrop";
 import { DEAL_STYLE, dealKindOf } from "../utils/dealStyle";
@@ -225,7 +226,7 @@ function QtyPackCell({
         </div>
         <div className="min-w-[2.5rem] text-right">
           <div className={l.pack_decision ? "" : "font-semibold text-red-700"}>
-            {l.pack_decision ? fmtNumber(l.qty) : "—"}
+            {l.pack_decision ? fmtQty(l.qty) : "—"}
           </div>
           {packs}
         </div>
@@ -246,12 +247,12 @@ function QtyPackCell({
             className="whitespace-nowrap"
             title={`The PO orders ${fmtPack(l.qty_before_pack)}: rounded down to whole crates of ${ours}`}
           >
-            <span className="text-gray-400 line-through">{fmtNumber(l.qty_before_pack)}</span>
+            <span className="text-gray-400 line-through">{fmtQty(l.qty_before_pack)}</span>
             <span className="mx-1 text-gray-400">→</span>
-            <span className="font-semibold text-amber-800">{fmtNumber(l.qty)}</span>
+            <span className="font-semibold text-amber-800">{fmtQty(l.qty)}</span>
           </div>
         ) : (
-          <div>{fmtNumber(l.qty)}</div>
+          <div>{fmtQty(l.qty)}</div>
         )}
         {packs}
       </div>
@@ -877,11 +878,11 @@ export function OrderImportScreen({
                 panel (Documents), so they aren't repeated up here. */}
             {poDocId && !edi && (
               <button
-                className="btn btn-secondary"
+                className={SOURCE_DOC_BTN}
                 onClick={() => viewPo(poDocId)}
                 title={isEdiDoc ? "Our PO PDF of the order Shoprite sent" : "The purchase order as uploaded"}
               >
-                <FileText className="w-4 h-4" /> {isEdiDoc ? "Order PDF" : "Source document"}
+                <FileText className="w-3.5 h-3.5" /> {isEdiDoc ? "Order PDF" : "Source Document"}
               </button>
             )}
             {poDocId && isEdiDoc && !edi && (
@@ -1541,7 +1542,7 @@ export function OrderImportScreen({
                   {result.totals.excluded_incl !== 0 && (
                     <tr className="text-gray-600">
                       <td className="pr-3">Less crates (not charged)</td>
-                      <td className="text-right px-3">−{fmtNumber(result.totals.excluded_qty)}</td>
+                      <td className="text-right px-3">−{fmtQty(result.totals.excluded_qty)}</td>
                       <td />
                       <td />
                       <td className="text-right px-3">−{fmtCurrency(result.totals.excluded_incl)}</td>
@@ -1555,7 +1556,7 @@ export function OrderImportScreen({
                       >
                         Less lines removed (price)
                       </td>
-                      <td className="text-right px-3">−{fmtNumber(result.totals.removed_qty ?? 0)}</td>
+                      <td className="text-right px-3">−{fmtQty(result.totals.removed_qty ?? 0)}</td>
                       <td />
                       <td />
                       <td className="text-right px-3">−{fmtCurrency(result.totals.removed_incl ?? 0)}</td>
@@ -1622,7 +1623,7 @@ export function OrderImportScreen({
                     )}
                   <tr>
                     <td className="pr-3 text-gray-700">Our order (charged prices)</td>
-                    <td className="text-right px-3">{fmtNumber(result.totals.order_qty)}</td>
+                    <td className="text-right px-3">{fmtQty(result.totals.order_qty)}</td>
                     <td className="text-right px-3">{fmtCurrency(result.totals.order_excl)}</td>
                     <td className="text-right px-3">{fmtCurrency(result.totals.order_tax)}</td>
                     <td className="text-right px-3">{fmtCurrency(result.totals.order_incl)}</td>

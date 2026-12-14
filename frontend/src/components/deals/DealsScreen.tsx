@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, ArrowLeft, ChevronDown, FileText, History, Pencil, Plus, Printer, RefreshCw, Trash2, X } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ChevronDown, FileText, History, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { PrintMenu } from "../PrintMenu";
 import {
   dealsApi,
   type ContractDetail,
@@ -58,7 +59,7 @@ export function DealsScreen({
   /** Open straight on this contract (Price Enquiry, 2026-12-09); its Back
    *  then returns to where it came from (onBack). */
   openContractId?: number;
-  /** Deals to tick on it, with the Edit window open (2026-12-10). */
+  /** Deals to tick on it (2026-12-10); the Edit window stays shut. */
   openContractLines?: number[];
 }) {
   const { can } = useAuth();
@@ -337,7 +338,9 @@ function ContractView({
   const [groups, setGroups] = useState<Set<string>>(new Set());
   const [picked, setPicked] = useState<Set<number>>(new Set(initialPicked ?? []));
   const [editing, setEditing] = useState(false);
-  const [editLines, setEditLines] = useState(!!initialPicked?.length);
+  // Opened from Price Enquiry with a deal ticked: it's ticked and shown, the
+  // Edit window stays shut until asked for (2026-12-14: it popped open).
+  const [editLines, setEditLines] = useState(false);
   // Link a Prop Doc to the ticked (existing) deals, 2026-12-10.
   const [linkingDoc, setLinkingDoc] = useState(false);
   const [log, setLog] = useState<WriteLogRow[] | null>(null);
@@ -414,15 +417,6 @@ function ContractView({
       <div className="flex flex-wrap items-center gap-x-6 gap-y-1 text-xs text-gray-700 rounded border border-gray-200 bg-white px-3 py-1.5">
         <div className="inline-flex items-center gap-1">
           Contract <b>#{c.id}</b>: <b>{c.name || "(no name)"}</b>
-          {canApprove && (
-            <button
-              className="rounded p-0.5 text-gray-400 hover:bg-gray-100 hover:text-blue-700"
-              onClick={() => setEditing(true)}
-              title="Edit the contract's name, description and on hold"
-            >
-              <Pencil className="w-3.5 h-3.5" />
-            </button>
-          )}
           {c.on_hold && (
             <span className="ml-1 rounded bg-red-100 px-1 text-[10px] font-semibold text-red-700">
               ON HOLD — no deal on this contract applies
@@ -431,13 +425,25 @@ function ContractView({
         </div>
         <div>Price list: {c.price_list ?? "—"}</div>
         {c.description && <div className="text-gray-600">{c.description}</div>}
-        <button
-          className="ml-auto inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-blue-700 hover:bg-blue-50"
-          onClick={() => dealsApi.printContract(c.id, vat).catch((e) => setError(extractErrorMsg(e, "Could not print the deals")))}
-          title={`A4 print of this contract's running and future deals, ${vat === "E" ? "excl" : "incl"} VAT, grouped by category`}
-        >
-          <Printer className="w-3.5 h-3.5" /> Print
-        </button>
+        <span className="ml-auto inline-flex items-center gap-x-6">
+          {canApprove && (
+            <button
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-blue-700 hover:bg-blue-50"
+              onClick={() => setEditing(true)}
+              title="Edit the contract's name, description and on hold"
+            >
+              <Pencil className="w-3.5 h-3.5" /> Edit
+            </button>
+          )}
+          <PrintMenu
+            title="This contract's running and future deals, excl and incl VAT, grouped by category"
+            onPick={(f) =>
+              dealsApi
+                .printContract(c.id, c.name || `Contract #${c.id}`, f)
+                .catch((e) => setError(extractErrorMsg(e, "Could not print the deals")))
+            }
+          />
+        </span>
         <button
           className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-blue-700 hover:bg-blue-50"
           onClick={() => (log ? setLog(null) : dealsApi.contractLog(c.id).then(setLog).catch(() => setLog([])))}
@@ -825,7 +831,7 @@ const EDIT_OPTIONS: { kind: EditKind; title: string; text: string }[] = [
   {
     kind: "EDIT",
     title: "Edit price or dates",
-    text: "Change the price, the dates or both. A deal already running changes from today.",
+    text: "Change the price, the dates or both. Same price: the deal keeps its start and gets the new To date (also a deal that has ended). A new price starts today.",
   },
   { kind: "END", title: "Stop early", text: "The deals stop after the last day below." },
   { kind: "REMOVE", title: "Delete from contract", text: "A running deal stops today. A deal still to start is deleted." },
@@ -855,8 +861,10 @@ function EditDealsModal({
   // several deals of the same item. A ticked deal this change can't touch
   // (already over, or already ending by the last day) is listed, not changed.
   const start = today();
+  // EDIT: any deal with a price, also one that has ended (2026-12-14: it can
+  // be extended, keeping its start).
   const touchable = (l: DealLine) =>
-    kind === "EDIT" ? l.price != null && l.exp >= start : kind === "END" ? l.exp > lastDay : l.exp >= start;
+    kind === "EDIT" ? l.price != null : kind === "END" ? l.exp > lastDay : l.exp >= start;
   const sorted = [...lines].sort((a, b) => a.stock_code.localeCompare(b.stock_code) || a.eff.localeCompare(b.eff));
   const sets = sorted.filter(touchable);
   const skipped = sorted.filter((l) => !touchable(l));
@@ -874,8 +882,11 @@ function EditDealsModal({
           ? sets.map((l) => ({
               stock_id: l.stock_id,
               action: "SET",
-              eff: max(l.eff, start),
-              exp: l.exp,
+              // The deal's own dates (2026-12-14: From was today, so a late
+              // approval found it "in the past" and the extension became a
+              // new deal). An ended deal's To starts at today: set the new one.
+              eff: l.eff,
+              exp: max(l.exp, start),
               entered_as: "U",
               incl_excl: l.mode === "E" ? "E" : "I",
               entered_price: l.price!,

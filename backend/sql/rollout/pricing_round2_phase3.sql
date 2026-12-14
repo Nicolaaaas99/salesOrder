@@ -3,8 +3,8 @@
  "difference is intended" exceptions. Run on live BEFORE deploying the app
  (the app works without it too: no table = 01.HOF_MAK main + 01.HOF_POL).
 
- Same blocks as backend/sql/create_views.sql (safe to re-run: creates only
- what is missing; never changes existing rows). Running create_views.sql
+ Same blocks as backend/sql/soassistant_setup.sql (safe to re-run: creates only
+ what is missing; never changes existing rows). Running soassistant_setup.sql
  end to end does the same.
 
  Check after:

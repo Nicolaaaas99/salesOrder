@@ -10,7 +10,7 @@ Evolution keeps deals in three tables:
                   (Quantity breaks exist in Evolution but aren't used: 2 lines
                   in 13,168, both one level — checked 2026-11-17.)
 
-The app loads deals as DEAL LOADS (_tb_SODeal*, create_views.sql 5b): one or
+The app loads deals as DEAL LOADS (_tb_SODeal*, soassistant_setup.sql 5b): one or
 more contracts x item lines, typed as unit or pack prices, incl or excl.
 Same approval as price batches. APPROVING writes the load to Evolution at
 once (Evolution honours the dates): a missing contract is created, and the
@@ -29,7 +29,7 @@ the highest number below HO_ID_LIMIT + 1, inserted with IDENTITY_INSERT, under
 an app lock, in one transaction.
 
 "All customers" contracts (bARAPAll) aren't created: none exist and the
-price lookup doesn't read them (create_views.sql section 1).
+price lookup doesn't read them (soassistant_setup.sql section 1).
 
 PERFORMANCE: everything here runs on a click; nothing polls Evolution's deal
 tables (13k lines, 323 contracts) except the badge COUNTs on our own tables.
@@ -136,7 +136,25 @@ def _same_price(a: DealLine, price: float, mode: str) -> bool:
     return a.mode == mode and abs(a.price - price) < 0.000005
 
 
-def plan_item(existing: List[DealLine], changes: List[ItemChange]) -> PlanResult:
+def _carve(lines: List[DealLine], over: List[DealLine], E: date, X: date) -> None:
+    """Make E..X belong to a new / extended deal only: each overlapping
+    existing line is split (a copy carries on after X), ended the day before
+    E, removed, or moved to start the day after X."""
+    for l in over:
+        if l.eff < E and l.exp > X:
+            lines.append(DealLine(eff=X + ONE_DAY, exp=l.exp, price=l.price, mode=l.mode,
+                                  copy_of=l.line_id if l.line_id is not None else l.copy_of,
+                                  change_id=l.change_id if l.line_id is None else None))
+            l.exp = E - ONE_DAY
+        elif l.eff < E:
+            l.exp = E - ONE_DAY
+        elif l.exp <= X:
+            l.deleted = True
+        else:
+            l.eff = X + ONE_DAY
+
+
+def plan_item(existing: List[DealLine], changes: List[ItemChange], today: Optional[date] = None) -> PlanResult:
     """Apply a load's lines for ONE item to ONE contract's existing lines for
     that item. Changes are applied in date order; each SET makes its dates
     belong to the new price only:
@@ -153,6 +171,12 @@ def plan_item(existing: List[DealLine], changes: List[ItemChange]) -> PlanResult
     it (a running one ends the day before the new dates, so past deliveries
     keep their price; one not started yet is removed) and then applies as
     usual to the other lines. Unchanged price and end date -> KEEP.
+    Same price, dates that continue the deal (From on or after its start,
+    up to the day after its end) -> the deal itself gets the new To date,
+    keeping its own start (2026-12-14: extending 23 Nov - 11 Dec to 10 Jan
+    is one deal 23 Nov - 10 Jan, not a new one; works after the deal ended,
+    as on a late approval). A new PRICE starts `today` at the earliest:
+    deliveries already made keep the price they had.
     Returns the final lines + the actions (what is written to Evolution)."""
     lines = [DealLine(**{**l.__dict__}) for l in existing]
     notes: List[dict] = []
@@ -186,12 +210,26 @@ def plan_item(existing: List[DealLine], changes: List[ItemChange]) -> PlanResult
         if ch.line_id is not None:
             tgt = next((l for l in live if l.line_id == ch.line_id), None)
             if tgt is not None:
-                if tgt.eff <= E and tgt.exp == X and _same_price(tgt, ch.price, ch.mode):
-                    notes.append({"action": "KEEP", "change_id": ch.change_id, "line_id": tgt.line_id,
-                                  "note": "Nothing changed on this deal."})
+                same = _same_price(tgt, ch.price, ch.mode)
+                if same and tgt.eff <= E <= tgt.exp + ONE_DAY:
+                    # The same deal, new To date: extend / shorten it in place.
+                    if tgt.exp == X:
+                        notes.append({"action": "KEEP", "change_id": ch.change_id, "line_id": tgt.line_id,
+                                      "note": "Nothing changed on this deal."})
+                        continue
+                    old_exp = tgt.exp
+                    tgt.exp = X
+                    if X > old_exp:
+                        _carve(lines, [l for l in live if l is not tgt and l.eff <= X and l.exp > old_exp],
+                               old_exp + ONE_DAY, X)
                     continue
+                if today is not None and E < today:
+                    E = today                      # a new price never applies to past deliveries
                 if tgt.eff < E:
-                    tgt.exp = E - ONE_DAY          # running: past deliveries keep their price
+                    # Running: past deliveries keep their price. Never later than
+                    # its own end: a deal that ended before E stays as it was
+                    # (2026-12-14: E - 1 day used to stretch it over the gap).
+                    tgt.exp = min(tgt.exp, E - ONE_DAY)
                 else:
                     tgt.deleted = True
                 live = [l for l in lines if not l.deleted]
@@ -200,18 +238,7 @@ def plan_item(existing: List[DealLine], changes: List[ItemChange]) -> PlanResult
             notes.append({"action": "KEEP", "change_id": ch.change_id, "line_id": over[0].line_id,
                           "note": "Already a deal at this price for these dates."})
             continue
-        for l in over:
-            if l.eff < E and l.exp > X:
-                lines.append(DealLine(eff=X + ONE_DAY, exp=l.exp, price=l.price, mode=l.mode,
-                                      copy_of=l.line_id if l.line_id is not None else l.copy_of,
-                                      change_id=l.change_id if l.line_id is None else None))
-                l.exp = E - ONE_DAY
-            elif l.eff < E:
-                l.exp = E - ONE_DAY
-            elif l.exp <= X:
-                l.deleted = True
-            else:
-                l.eff = X + ONE_DAY
+        _carve(lines, over, E, X)
         lines.append(DealLine(eff=E, exp=X, price=ch.price, mode=ch.mode, change_id=ch.change_id))
 
     actions: List[dict] = []
@@ -230,14 +257,29 @@ def plan_item(existing: List[DealLine], changes: List[ItemChange]) -> PlanResult
             actions.append({**base, "action": "DELETE"})
         elif (l.eff, l.exp) != (old_eff, old_exp):
             kind = "END" if l.eff == old_eff else ("MOVE" if l.exp == old_exp else "SHORTEN")
-            actions.append({**base, "action": kind, "new_eff": l.eff, "new_exp": l.exp})
+            a = {**base, "action": kind, "new_eff": l.eff, "new_exp": l.exp}
+            # Extended after it ended (a late approval): the days in between
+            # are past, so orders delivered then got no deal. Shown on the
+            # preview; Price Alerts lists them (2026-12-14).
+            if today is not None and l.exp > old_exp and old_exp + ONE_DAY < today:
+                a["past_from"], a["past_to"] = old_exp + ONE_DAY, min(l.exp, today - ONE_DAY)
+            actions.append(a)
     return PlanResult(lines=[l for l in lines if not l.deleted], actions=actions + notes)
 
 
-def validate_change_dates(action: str, eff: date, exp: Optional[date], today: date) -> Optional[str]:
+def validate_change_dates(action: str, eff: date, exp: Optional[date], today: date,
+                          line_id: Optional[int] = None) -> Optional[str]:
     """None when fine, else the reason. A new deal can't start in the past
     (orders already delivered can't take it); an END can be yesterday (the
-    deal stops from today)."""
+    deal stops from today). A change to ONE existing deal (line_id,
+    2026-12-14) keeps its own start, which may be past: only its To date
+    must still be today or later (plan_item starts a new price today)."""
+    if action == "SET" and line_id is not None:
+        if exp is None or exp < eff:
+            return "the expiry date is before the effective date"
+        if exp < today:
+            return "the To date is in the past"
+        return None
     if action == "SET":
         if eff < today:
             return "can't start in the past"
@@ -425,7 +467,11 @@ def _target_info(db: Session, target_type: str, target_id: int) -> dict:
 
 
 def _contract_lines(db: Session, contract_ids: Iterable[int], stock_ids: Optional[Iterable[int]] = None,
-                    from_date: Optional[date] = None) -> List[dict]:
+                    from_date: Optional[date] = None, also_line_ids: Iterable[int] = ()) -> List[dict]:
+    """A contract's deal lines (only those still running on from_date, when
+    given), plus `also_line_ids` whatever their dates: the deals a load
+    changes by line (2026-12-14: a deal that ended before the load was
+    approved was missing, so its extension became a second, new deal)."""
     ids = sorted({int(i) for i in contract_ids})
     if not ids:
         return []
@@ -439,7 +485,13 @@ def _contract_lines(db: Session, contract_ids: Iterable[int], stock_ids: Optiona
         params["sids"] = sids
         binds.append(bindparam("sids", expanding=True))
     if from_date is not None:
-        where.append("N.dExpDate >= :from")
+        lids = sorted({int(i) for i in also_line_ids})
+        if lids:
+            where.append("(N.dExpDate >= :from OR N.IDVDLn IN :lids)")
+            params["lids"] = lids
+            binds.append(bindparam("lids", expanding=True))
+        else:
+            where.append("N.dExpDate >= :from")
         params["from"] = from_date
     rows = db.execute(text(f"""
         SELECT N.IDVDLn, N.iVDID, N.iStockID, LTRIM(RTRIM(S.Code)) AS code,
@@ -842,6 +894,18 @@ def create_batch(db: Session, username: str, description: Optional[str], eff: da
     return int(bid)
 
 
+def header_dates_error(kind: Optional[str], eff: date, exp: date, today: date) -> Optional[str]:
+    """A load's default (header) dates on save. A load that changes existing
+    deals (kind set) uses each line's own dates; its header is only a default,
+    set the day it was drafted and not shown, so it isn't checked against
+    today (2026-12-14: on a late approval EVERY save of deal load #14 was
+    refused, "can't start in the past", so even a From moved to today was
+    never saved). New-deal loads: as before. Pure (tested)."""
+    if kind:
+        return "the expiry date is before the effective date" if exp < eff else None
+    return validate_change_dates("SET", eff, exp, today)
+
+
 def save_batch(db: Session, batch_id: int, username: str, description: Optional[str], eff: date, exp: date,
                incl_excl_mode: str, adjust_note: Optional[str], targets: List[dict], changes: List[dict],
                can_approve: bool = False) -> None:
@@ -856,7 +920,7 @@ def save_batch(db: Session, batch_id: int, username: str, description: Optional[
     elif b["cStatus"] != "DRAFT":
         raise HTTPException(409, f"Deal load {batch_id} is {b['cStatus'].lower()}: only drafts can be edited.")
     today = date.today()
-    err = validate_change_dates("SET", eff, exp, today)
+    err = header_dates_error(b.get("cKind"), eff, exp, today)
     if err:
         raise HTTPException(400, f"Default dates: {err}.")
     infos = _validate_targets(db, targets)
@@ -880,7 +944,7 @@ def save_batch(db: Session, batch_id: int, username: str, description: Optional[
             cx = exp
         ce = date.fromisoformat(ce) if isinstance(ce, str) else ce
         cx = date.fromisoformat(cx) if isinstance(cx, str) else cx
-        err = validate_change_dates(action, ce, cx, today)
+        err = validate_change_dates(action, ce, cx, today, c.get("line_id"))
         if err:
             raise HTTPException(400, f"{it['code']}: {err}.")
         # One line per item and date; a line for ONE existing deal (line_id)
@@ -1028,7 +1092,7 @@ def _require_dates_ok(db: Session, batch_id: int) -> None:
     today = date.today()
     for c in _changes_of(db, batch_id):
         err = validate_change_dates(c["action"], date.fromisoformat(c["eff"]),
-                                    date.fromisoformat(c["exp"]) if c["exp"] else None, today)
+                                    date.fromisoformat(c["exp"]) if c["exp"] else None, today, c.get("line_id"))
         if err:
             raise HTTPException(400, f"{c['stock_code']}: {err}. Change the dates first.")
 
@@ -1134,7 +1198,8 @@ def _plan(db: Session, batch_id: int) -> List[dict]:
     cids = {(t["target_type"], t["target_id"]): find_contract(db, t["target_type"], t["target_id"])
             for t in targets}
     existing_rows = _contract_lines(db, [c for c in cids.values() if c], stock_ids,
-                                    from_date=today - ONE_DAY)
+                                    from_date=today - ONE_DAY,
+                                    also_line_ids=[c["line_id"] for c in changes if c.get("line_id")])
     existing: Dict[Tuple[int, int], List[DealLine]] = {}
     for r in existing_rows:
         if r["fPriceDisc"] is None:
@@ -1150,7 +1215,7 @@ def _plan(db: Session, batch_id: int) -> List[dict]:
             plan = plan_item(existing.get((cid, sid), []) if cid else [], [
                 ItemChange(c["action"], date.fromisoformat(c["eff"]),
                            date.fromisoformat(c["exp"]) if c["exp"] else None,
-                           c["unit_price"], c["incl_excl"], c["id"], c["line_id"]) for c in chs])
+                           c["unit_price"], c["incl_excl"], c["id"], c["line_id"]) for c in chs], today=today)
             items.append({"stock_id": sid, "stock_code": chs[0]["stock_code"], "actions": plan.actions})
         on_hold = bool(db.execute(text("SELECT bOnHold FROM dbo._etblVDAR WHERE IDVD = :c"),
                                   {"c": cid}).scalar()) if cid else False

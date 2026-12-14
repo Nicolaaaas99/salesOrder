@@ -35,7 +35,7 @@
       wrote vs Evolution now, split by incl / excl.
    7. Who has the pricing / deals rights (to check by eye).
 
- Regenerate the GENERATED block below after changing create_views.sql:
+ Regenerate the GENERATED block below after changing soassistant_setup.sql:
    backend\.venv\Scripts\python.exe backend\scripts\sql_fingerprints.py
 ******************************************************************************/
 USE [SOAssistant];
@@ -371,6 +371,7 @@ INSERT INTO #col (Tbl, Col, Ty) VALUES
     ('_tb_SOProposalLink', 'cRemovedReason', 'nvarchar(200)'),
     ('_tb_SODealBatch', 'cNoProposalReason', 'nvarchar(200)'),
     ('_tb_SOPriceBatch', 'cNoProposalReason', 'nvarchar(200)'),
+    ('_tb_SOPriceBatch', 'cFixScope', 'nvarchar(max)'),
     ('_tb_SOAppUsers', 'iDefWhseID', 'int'),
     ('_tb_SOImportPriceDecision', 'dtArchivedAt', 'datetime2(7)'),
     ('_tb_SOImportPriceDecision', 'cArchiveStatus', 'varchar(10)'),
@@ -490,7 +491,7 @@ INSERT INTO #idx (Tbl, Name, Kind) VALUES
 INSERT INTO #r (Section, [Check], Result, Detail)
 SELECT '1. Schema', 'Table ' + T.Tbl,
        CASE WHEN OBJECT_ID('dbo.' + T.Tbl, 'U') IS NULL THEN 'FAIL' ELSE 'PASS' END,
-       CASE WHEN OBJECT_ID('dbo.' + T.Tbl, 'U') IS NULL THEN 'Missing: re-run create_views.sql' ELSE '' END
+       CASE WHEN OBJECT_ID('dbo.' + T.Tbl, 'U') IS NULL THEN 'Missing: re-run soassistant_setup.sql' ELSE '' END
 FROM (SELECT DISTINCT Tbl FROM #col) T
 ORDER BY T.Tbl;
 
@@ -517,7 +518,7 @@ INSERT INTO #r (Section, [Check], Result, Detail)
 SELECT '1. Schema', 'Columns of ' + T.Tbl,
        CASE WHEN X.Bad IS NULL THEN 'PASS' ELSE 'FAIL' END,
        CASE WHEN X.Bad IS NULL THEN CAST(T.n AS varchar(5)) + ' columns as in the repo'
-            ELSE 'Re-run create_views.sql. ' + X.Bad END
+            ELSE 'Re-run soassistant_setup.sql. ' + X.Bad END
 FROM (SELECT Tbl, n = COUNT(*) FROM C GROUP BY Tbl) T
 OUTER APPLY (
     SELECT Bad = STUFF((
@@ -543,7 +544,7 @@ INSERT INTO #r (Section, [Check], Result, Detail)
 SELECT '1. Schema', 'Indexes + constraints of ' + T.Tbl,
        CASE WHEN X.Bad IS NULL THEN 'PASS' ELSE 'FAIL' END,
        CASE WHEN X.Bad IS NULL THEN CAST(T.n AS varchar(5)) + ' present'
-            ELSE 'Missing (re-run create_views.sql): ' + X.Bad END
+            ELSE 'Missing (re-run soassistant_setup.sql): ' + X.Bad END
 FROM (SELECT Tbl, n = COUNT(*) FROM I GROUP BY Tbl) T
 OUTER APPLY (
     SELECT Bad = STUFF((SELECT ', ' + I.Name + ' (' + LOWER(I.Kind) + ')' FROM I
@@ -557,7 +558,7 @@ INSERT INTO #r (Section, [Check], Result, Detail)
 SELECT '1. Schema', 'Old unique key UQ__tb_SODealChange removed (several deals per item in one load)',
        CASE WHEN OBJECT_ID('dbo.UQ__tb_SODealChange') IS NULL THEN 'PASS' ELSE 'FAIL' END,
        CASE WHEN OBJECT_ID('dbo.UQ__tb_SODealChange') IS NULL THEN ''
-            ELSE 'Still there: loads with two deals of one item fail. Re-run create_views.sql.' END
+            ELSE 'Still there: loads with two deals of one item fail. Re-run soassistant_setup.sql.' END
 UNION ALL
 SELECT '1. Schema', 'Price batch status allows SUBMITTED (approval)',
        CASE WHEN EXISTS (SELECT 1 FROM sys.check_constraints WHERE name = 'CK__tb_SOPriceBatch_Status'
@@ -581,7 +582,7 @@ IF COL_LENGTH('dbo._tb_SODealChange', 'iLineKey') IS NOT NULL AND COL_LENGTH('db
             SELECT ''1. Schema'', ''_tb_SODealChange.iLineKey = iVDLnID on every row'',
                    CASE WHEN COUNT(*) = 0 THEN ''PASS'' ELSE ''FAIL'' END,
                    CASE WHEN COUNT(*) = 0 THEN '''' ELSE CAST(COUNT(*) AS varchar(10))
-                        + '' rows differ: re-run create_views.sql (it sets them)'' END
+                        + '' rows differ: re-run soassistant_setup.sql (it sets them)'' END
             FROM dbo._tb_SODealChange WHERE iLineKey <> ISNULL(iVDLnID, 0);');
 
 -- 1e. Views / functions / procedure vs the repo
@@ -620,12 +621,12 @@ SELECT '1. Schema', LOWER(D.Kind) + ' ' + D.Name,
        CASE WHEN D.object_id IS NULL THEN 'FAIL'
             WHEN D.LiveFp = D.Fp OR D.LiveFp = D.FpNext THEN 'PASS'
             WHEN D.Area = 'pricing' THEN 'FAIL' ELSE 'WARN' END,
-       CASE WHEN D.object_id IS NULL THEN 'Missing: re-run create_views.sql'
+       CASE WHEN D.object_id IS NULL THEN 'Missing: re-run soassistant_setup.sql'
             WHEN D.LiveFp = D.Fp AND D.FpNext IS NOT NULL
-                THEN 'As the deployed release. The NEXT release changes it: run create_views.sql with that deploy.'
-            WHEN D.LiveFp = D.FpNext THEN 'Already the next release (create_views.sql from the working tree was run).'
+                THEN 'As the deployed release. The NEXT release changes it: run soassistant_setup.sql with that deploy.'
+            WHEN D.LiveFp = D.FpNext THEN 'Already the next release (soassistant_setup.sql from the working tree was run).'
             WHEN D.LiveFp = D.Fp THEN 'Same as the repo'
-            ELSE 'Differs from the repo: an older version (or edited by hand). Re-run create_views.sql.'
+            ELSE 'Differs from the repo: an older version (or edited by hand). Re-run soassistant_setup.sql.'
                  + CASE WHEN D.Area = 'other' THEN ' (not pricing)' ELSE '' END END
 FROM #def D
 ORDER BY CASE D.Area WHEN 'pricing' THEN 0 ELSE 1 END, D.Name;
@@ -654,7 +655,7 @@ SELECT '2. Evolution', 'Selling-price decimals = 5 in every branch (StDfTbl.Deci
        CASE WHEN X.Bad IS NULL THEN 'PASS' ELSE 'FAIL' END,
        CASE WHEN X.Bad IS NULL THEN CAST((SELECT COUNT(*) FROM [BA_00_LPD_CON].dbo.StDfTbl) AS varchar(5)) + ' rows, all 5'
             ELSE 'Below 5 (the SDK rounds order prices to these): ' + X.Bad
-                 + '. Fix: the StDfTbl block in create_views.sql (with your Sage partner''s OK).' END
+                 + '. Fix: the StDfTbl block in soassistant_setup.sql (with your Sage partner''s OK).' END
 FROM (SELECT Bad = STUFF((
           SELECT ', ' + ISNULL(B.cBranchCode, 'Global') + ' = ' + CAST(ISNULL(S.Decimals, 0) AS varchar(5))
           FROM [BA_00_LPD_CON].dbo.StDfTbl S
@@ -760,7 +761,7 @@ BEGIN TRY
                 WHEN (SELECT COUNT(DISTINCT job_id) FROM #jobs WHERE command LIKE '%[_]sp[_]SOApplyScheduledPrices%') > 1
                 THEN 'WARN' ELSE 'PASS' END,
            CASE WHEN @jobId IS NULL THEN 'No job. Prices are then only written on approval / app start-up / "Apply now": '
-                     + 'create it from the template "Pricing module - SQL Agent job" in create_views.sql.'
+                     + 'create it from the template "Pricing module - SQL Agent job" in soassistant_setup.sql.'
                 ELSE (SELECT TOP 1 name + ' (owner ' + ISNULL(owner, '?') + ')' FROM #jobs WHERE job_id = @jobId)
                      + CASE WHEN (SELECT COUNT(DISTINCT job_id) FROM #jobs
                                   WHERE command LIKE '%[_]sp[_]SOApplyScheduledPrices%') > 1
@@ -890,7 +891,7 @@ ELSE IF IS_SRVROLEMEMBER('sysadmin', @AppLogin) = 1
     INSERT INTO #r (Section, [Check], Result, Detail)
     VALUES ('4. Permissions', 'App login ' + @AppLogin + ' can do everything the module needs', 'PASS',
             'It is a sysadmin, so every permission holds. (Safer later: a login with only the grants '
-            + 'in create_views.sql - the template lists them.)');
+            + 'in soassistant_setup.sql - the template lists them.)');
 ELSE
 BEGIN
     BEGIN TRY
@@ -903,7 +904,7 @@ BEGIN
                CASE WHEN SUM(CASE WHEN ISNULL(Ok, 0) = 0 THEN 1 ELSE 0 END) = 0 THEN 'PASS' ELSE 'FAIL' END,
                CASE WHEN SUM(CASE WHEN ISNULL(Ok, 0) = 0 THEN 1 ELSE 0 END) = 0
                     THEN CAST(COUNT(*) AS varchar(5)) + ' permissions held'
-                    ELSE 'Missing (grant template at the bottom of create_views.sql): '
+                    ELSE 'Missing (grant template at the bottom of soassistant_setup.sql): '
                          + STUFF((SELECT '; ' + N2.Perm + ' ' + N2.Obj + ISNULL('(' + N2.Col + ')', '')
                                   FROM #need N2 WHERE N2.Db = N.Db AND ISNULL(N2.Ok, 0) = 0
                                   FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 2, '') END
@@ -1168,7 +1169,7 @@ IF NOT EXISTS (SELECT 1 FROM #r WHERE Section = '7. Rights')
     INSERT INTO #r (Section, [Check], Result, Detail)
     VALUES ('5. Data health', 'Sections 5-7 ran', 'FAIL',
             'They stopped on an error (see the Messages tab): most likely a column missing on this server - '
-            + 'fix the section 1 FAILs (re-run create_views.sql) and run this check again.');
+            + 'fix the section 1 FAILs (re-run soassistant_setup.sql) and run this check again.');
 
 SELECT Result, n = COUNT(*) FROM #r GROUP BY Result
 ORDER BY CASE Result WHEN 'FAIL' THEN 0 WHEN 'WARN' THEN 1 WHEN 'PASS' THEN 2 ELSE 3 END;

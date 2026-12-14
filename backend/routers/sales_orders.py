@@ -313,7 +313,10 @@ SEARCH_SQL = """
         MAX(inv.InvDate)       AS invoice_date,
         MAX(inv.OrderDate)     AS order_date,
         MAX(inv.DeliveryDate)  AS delivery_date,
-        MAX(inv.OrdTotIncl)    AS total_incl,
+        -- Archived: the invoiced total, as Evolution's list shows it
+        -- (2026-12-14: 01.HOFSO894318 invoiced R9 630,43 of R10 141,95
+        -- ordered); other states: the order total.
+        MAX(CASE WHEN inv.DocState = 4 THEN inv.InvTotIncl ELSE inv.OrdTotIncl END) AS total_incl,
         MAX(c.Account)         AS customer_account,
         MAX(c.Name)            AS customer_name
     FROM InvNum inv
@@ -332,10 +335,16 @@ SEARCH_SQL = """
 """
 
 
-# Default to the three "real" sales-order states — Unprocessed, Partially
-# Processed, Archived. Quotes/templates/cancelled are intentionally excluded
-# so the Open dialog stays focused on actual orders.
-DEFAULT_SEARCH_STATES = (1, 3, 4)
+# Default ("All" in the Open dialog): the real sales-order states —
+# Unprocessed, Partially Processed, Archived and (2026-12-14) Cancelled, as
+# Evolution's own "All" shows them; a cancelled order was invisible here, so
+# it looked deleted. Quotes / templates stay out.
+DEFAULT_SEARCH_STATES = (1, 3, 4, 7)
+# Read-only (View, or Load as Template): partly processed, archived and
+# cancelled. Only Unprocessed orders can be edited (update_order refuses
+# the rest), so a partly processed copy no longer opens as if editable
+# (2026-12-14).
+READ_ONLY_STATES = (3, 4, 7)
 
 
 @router.get("", response_model=List[schemas.SalesOrderSearchResult])
@@ -384,7 +393,7 @@ def search_sales_orders(
             doc_state=int(r["doc_state"] or 0),
             doc_state_label=DOC_STATE_LABELS.get(int(r["doc_state"] or 0), "Unknown"),
             total_incl=float(r["total_incl"] or 0),
-            is_archived=int(r["doc_state"] or 0) == 4,
+            is_archived=int(r["doc_state"] or 0) in READ_ONLY_STATES,
         )
         for r in rows
     ]
@@ -482,7 +491,7 @@ def list_orders_by_order_date(
             doc_state=int(r["doc_state"] or 0),
             doc_state_label=DOC_STATE_LABELS.get(int(r["doc_state"] or 0), "Unknown"),
             total_incl=float(r["total_incl"] or 0),
-            is_archived=int(r["doc_state"] or 0) == 4,
+            is_archived=int(r["doc_state"] or 0) in READ_ONLY_STATES,
         )
         for r in rows
     ]
@@ -648,7 +657,8 @@ def _load_sales_order(
         description=header["description"] or "",
         doc_state=doc_state,
         doc_state_label=DOC_STATE_LABELS.get(doc_state, "Unknown"),
-        is_archived=doc_state == 4,
+        # Read-only: archived and cancelled orders load as a template only.
+        is_archived=doc_state in READ_ONLY_STATES,
         source_document_id=import_store.document_for_order(
             db, header["order_no"] or order_no
         ),

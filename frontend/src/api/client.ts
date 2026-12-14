@@ -30,8 +30,10 @@ import type {
   ImportReviewDetail,
   ImportReviewStatus,
   ImportReviewSummary,
+  ImportReviewHistory,
   PoDiffLine,
   PoDiffReport,
+  PoDiffHistory,
   CustomerAssignment,
   CustomerAssignmentUpdate,
   CustomerBulkAssignmentUpdate,
@@ -76,6 +78,8 @@ import type {
   PricingItem,
   ItemPrices,
   IntendedWhseDiff,
+  ItemWhseCheck,
+  ItemWhseRemoval,
   PriceListView,
   PriceBatchSave,
   PriceBatchStatus,
@@ -104,6 +108,26 @@ export async function openPdf(url: string, params: Record<string, unknown>) {
     tab?.close();
     throw e;
   }
+}
+
+/** Download a file the server makes (e.g. an Excel export) as `name`. */
+export async function downloadFile(url: string, params: Record<string, unknown>, name: string) {
+  const resp = await http.get<Blob>(url, { params, responseType: "blob" });
+  const blobUrl = URL.createObjectURL(resp.data);
+  const a = document.createElement("a");
+  a.href = blobUrl;
+  a.download = name;
+  a.click();
+  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+}
+
+/** A printable list (price list / deal contract): PDF opens in a new tab,
+ *  Excel downloads (2026-12-13). */
+export type PrintFormat = "pdf" | "xlsx";
+export function printOrDownload(url: string, params: Record<string, unknown>, format: PrintFormat, name: string) {
+  return format === "pdf"
+    ? openPdf(url, { ...params, format })
+    : downloadFile(url, { ...params, format }, `${name.replace(/[\\/:*?"<>|]/g, "_")}.xlsx`);
 }
 
 export const http = axios.create({
@@ -402,6 +426,13 @@ export const api = {
     http
       .get<ImportReviewSummary[]>("/order-import/reviews", { params: { status } })
       .then((r) => r.data),
+  /** Decided reviews (created / rejected), searched on purpose (History, 2026-12-14). */
+  getImportReviewHistory: (p: { dateFrom: string; dateTo: string; q: string; status: string }) =>
+    http
+      .get<ImportReviewHistory>("/order-import/reviews/history", {
+        params: { date_from: p.dateFrom, date_to: p.dateTo, q: p.q, status: p.status },
+      })
+      .then((r) => r.data),
   /** The signed-in agent's draft orders (also purges expired ones). */
   listDrafts: () => http.get<DraftSummary[]>("/drafts").then((r) => r.data),
   getDraft: (id: number) => http.get<DraftDetail>(`/drafts/${id}`).then((r) => r.data),
@@ -521,6 +552,21 @@ export const api = {
     http
       .post<PoDiffLine>(`/price-review/po-differences/${id}/dismiss`, { reason })
       .then((r) => r.data),
+  /** The ticked lines, one reason (2026-12-14). */
+  dismissPoDiffLines: (lineIds: number[], reason: string) =>
+    http
+      .post<{ dismissed: number[]; skipped: number; fix_note: string }>("/price-review/po-differences/dismiss", {
+        line_ids: lineIds,
+        reason,
+      })
+      .then((r) => r.data),
+  /** Settled lines, searched on purpose (History). */
+  getPoDiffHistory: (p: { dateFrom: string; dateTo: string; q: string; status: string }) =>
+    http
+      .get<PoDiffHistory>("/price-review/po-differences/history", {
+        params: { date_from: p.dateFrom, date_to: p.dateTo, q: p.q, status: p.status },
+      })
+      .then((r) => r.data),
   getArchivedPoDiffLines: (account: string, po: string, orderNum: string) =>
     http
       .get<PoDiffLine[]>("/price-review/po-differences/lines", {
@@ -559,9 +605,9 @@ export const api = {
     http
       .get<ItemPrices>("/pricing/item-prices", { params: { code: codes, group: group || undefined, on_date: onDate } })
       .then((r) => r.data),
-  /** A4 print of a price list (PDF in a new tab), incl or excl as on screen. */
-  printPriceList: (listId: number, vat: "I" | "E", groups: string[]) =>
-    openPdf(`/pricing/price-lists/${listId}/print`, { vat, group: groups }),
+  /** A price list, excl and incl: A4 landscape PDF (new tab) or Excel. */
+  printPriceList: (listId: number, name: string, groups: string[], format: PrintFormat) =>
+    printOrDownload(`/pricing/price-lists/${listId}/print`, { group: groups }, format, `Price list ${name}`),
   getPricingCatalog: (priceListIds: number[]) =>
     http
       .get<{ item_groups: string[]; items: CatalogItem[] }>("/pricing/catalog", {
@@ -649,6 +695,13 @@ export const api = {
       .then((r) => r.data),
   undoWhseDiffIntended: (id: number) =>
     http.post(`/price-alerts/warehouse-differences/intended/${id}/undo`).then((r) => r.data),
+  /** Remove a warehouse from items (2026-12-14): check first, then remove. */
+  checkItemWarehouses: (items: { stock_id: number; whse_id: number }[]) =>
+    http.post<ItemWhseCheck[]>("/price-alerts/item-warehouse/check", { items }).then((r) => r.data),
+  removeItemWarehouses: (items: { stock_id: number; whse_id: number }[], reason: string) =>
+    http.post<{ removed: ItemWhseCheck[] }>("/price-alerts/item-warehouse/remove", { items, reason }).then((r) => r.data),
+  listRemovedItemWarehouses: () =>
+    http.get<ItemWhseRemoval[]>("/price-alerts/item-warehouse/removed").then((r) => r.data),
 
   placeOrder: (payload: SalesOrderCreate) =>
     http.post<SalesOrderCreateResponse>("/sales-orders", payload).then((r) => r.data),

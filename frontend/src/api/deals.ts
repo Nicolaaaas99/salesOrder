@@ -1,7 +1,7 @@
 /**
  * Volume Discount Contracts API (backend routers/deals.py, services/deals.py).
  */
-import { http, openPdf } from "./client";
+import { http, printOrDownload, type PrintFormat } from "./client";
 
 export type TargetType = "CUSTOMER" | "GROUP";
 export type InclExcl = "I" | "E";
@@ -186,6 +186,10 @@ export type PlanAction = {
   price?: number;
   mode?: InclExcl;
   note?: string;
+  /** An extension approved after the deal ended (2026-12-14): the days
+   *  between its old end and today, already past, that it now covers too. */
+  past_from?: string;
+  past_to?: string;
 };
 
 export type LoadPreview = {
@@ -219,9 +223,10 @@ export const dealsApi = {
   contracts: (q?: string) => http.get<ContractSummary[]>("/deals/contracts", { params: { q } }).then((r) => r.data),
   contract: (id: number) => http.get<ContractDetail>(`/deals/contracts/${id}`).then((r) => r.data),
   contractLog: (id: number) => http.get<WriteLogRow[]>(`/deals/contracts/${id}/log`).then((r) => r.data),
-  /** A4 print of the contract's deals running on / after onDate (PDF in a new tab). */
-  printContract: (id: number, vat: "I" | "E", onDate?: string) =>
-    openPdf(`/deals/contracts/${id}/print`, { vat, on_date: onDate }),
+  /** The contract's deals running on / after onDate, excl and incl: A4
+   *  landscape PDF (new tab) or Excel. */
+  printContract: (id: number, name: string, format: PrintFormat, onDate?: string) =>
+    printOrDownload(`/deals/contracts/${id}/print`, { on_date: onDate }, format, `Deals ${name}`),
   createContract: (body: { target_type: TargetType; target_id: number; name: string; on_hold: boolean; description: string }) =>
     http.post<ContractDetail>("/deals/contracts", body).then((r) => r.data),
   updateContract: (id: number, body: { name: string; on_hold: boolean; description: string }) =>

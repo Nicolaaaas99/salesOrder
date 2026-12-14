@@ -1,6 +1,6 @@
 """Order Import storage: the uploaded PO PDFs and orders submitted for review.
 
-Tables (create_views.sql):
+Tables (soassistant_setup.sql):
   _tb_SOImportDocument  one row per distinct PDF (deduplicated by SHA-256)
   _tb_SOImportReview    an import an agent handed to a supervisor because a
                         line's PO price is too far from ours
@@ -309,6 +309,58 @@ def list_reviews(
         params,
     ).mappings().all()
     return [ImportReviewSummary(**_summary(r)) for r in rows]
+
+
+def customer_groups(db: Session, accounts) -> dict:
+    """Account -> (name, corporate group), for grouping history lists
+    Corp Group -> Customer (2026-12-14). Blank group = 'Non Corporate'."""
+    accounts = sorted({(a or "").strip() for a in accounts if a})
+    if not accounts:
+        return {}
+    from sqlalchemy import bindparam
+    rows = db.execute(text(
+        "SELECT LTRIM(RTRIM(Account)), Name, ulARCorpGroup FROM dbo.Client WHERE Account IN :a")
+        .bindparams(bindparam("a", expanding=True)), {"a": accounts}).all()
+    return {a: ((n or "").strip(), (g or "").strip() or "Non Corporate") for a, n, g in rows}
+
+
+def search_reviews(
+    db: Session, date_from, date_to, status: Optional[str], q: str, submitted_by: Optional[str],
+    include_edi: bool = True, limit: int = 200,
+) -> tuple:
+    """History (2026-12-14): reviews already decided (CREATED / REJECTED),
+    by the date a supervisor decided them (dtReviewedAt), optionally a
+    customer, PO, order number or who submitted it. Newest first, at most
+    `limit` (so a wide date range can't load thousands of rows into the
+    browser). Returns (reviews, total): total is counted only when the
+    limit is hit."""
+    where = ["cStatus IN ('CREATED', 'REJECTED')",
+             "dtReviewedAt >= :dfrom", "dtReviewedAt < DATEADD(DAY, 1, CAST(:dto AS date))"]
+    params = {"dfrom": date_from, "dto": date_to, "n": limit + 1}
+    if status:
+        where.append("cStatus = :status")
+        params["status"] = status
+    q = (q or "").strip()[:60]
+    if q:
+        params["like"] = "%" + q.replace("[", "[[]").replace("%", "[%]").replace("_", "[_]") + "%"
+        where.append("(cCustomerAccount LIKE :like OR cCustomerName LIKE :like OR cPONumber LIKE :like "
+                     "OR cOrderNum LIKE :like OR cSubmittedBy LIKE :like)")
+    if submitted_by:
+        where.append("cSubmittedBy = :user")
+        params["user"] = submitted_by
+    if not include_edi:
+        where.append(_NOT_EDI)
+    rows = db.execute(text(
+        f"""SELECT {_SUMMARY_COLS} FROM {REVIEW_TABLE}
+            WHERE {" AND ".join(where)}
+            ORDER BY dtReviewedAt DESC, idReview DESC
+            OFFSET 0 ROWS FETCH NEXT :n ROWS ONLY"""), params).mappings().all()
+    total = len(rows)
+    if total > limit:
+        total = int(db.execute(text(
+            f"SELECT COUNT(*) FROM {REVIEW_TABLE} WHERE {' AND '.join(where)}"),
+            {k: v for k, v in params.items() if k != "n"}).scalar() or 0)
+    return [ImportReviewSummary(**_summary(r)) for r in rows[:limit]], total
 
 
 def count_pending_reviews(db: Session, include_edi: bool = True) -> int:

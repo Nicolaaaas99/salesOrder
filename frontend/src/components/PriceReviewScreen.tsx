@@ -3,17 +3,18 @@ import { Fragment, useEffect, useState } from "react";
 import { FileText, RefreshCw } from "lucide-react";
 import { api } from "../api/client";
 import { confirmDialog } from "./ConfirmDialog";
+import { MenuPopover } from "./PriceBatchEditor";
 import { Toast } from "./Toast";
 import type {
   BrokenPriceRow,
-  ImportReviewStatus,
   ImportReviewSummary,
   PoDiffLine,
   PoDiffPo,
 } from "../api/types";
 import { useAuth } from "../context/AuthContext";
-import { extractErrorMsg, fmtCurrency, fmtNumber } from "../utils/format";
+import { extractErrorMsg, fmtCurrency, fmtNumber, fmtQty } from "../utils/format";
 import { fmtPrice } from "../utils/price";
+import { SOURCE_DOC_BTN } from "../utils/styles";
 
 /**
  * Price Review (Pricing → Price review): orders for review — imported POs
@@ -105,24 +106,45 @@ async function openPo(id: number | null) {
 function ReviewsTab({
   isSupervisor, onOpenReview,
 }: { isSupervisor: boolean; onOpenReview: (id: number) => void }) {
-  const [status, setStatus] = useState<ImportReviewStatus | "">("PENDING");
-  const { data, error, loading, refresh } = useOnDemand(
-    () => api.listImportReviews(status), [status],
-  );
+  // Waiting (the landing: only what needs a decision) or History (decided
+  // reviews, found by a deliberate search) — 2026-12-14, replaces the status
+  // dropdown, as PO vs Our Prices.
+  const [view, setView] = useState<"waiting" | "history">("waiting");
+  const { data, error, loading, refresh } = useOnDemand(() => api.listImportReviews("PENDING"), []);
   const rows: ImportReviewSummary[] = data ?? [];
+  const viewSwitch = (
+    <div className="inline-flex overflow-hidden rounded border border-gray-300 text-xs">
+      {(
+        [
+          ["waiting", `Waiting${data ? ` (${rows.length})` : ""}`, "Orders waiting for a supervisor's prices"],
+          ["history", "History", "Created or rejected: search by date, customer, PO or person"],
+        ] as const
+      ).map(([k, label, title]) => (
+        <button
+          key={k}
+          className={`border-r border-gray-300 px-2.5 py-1 last:border-r-0 ${
+            view === k ? "bg-blue-600 font-semibold text-white" : "bg-white hover:bg-gray-50"
+          }`}
+          onClick={() => setView(k)}
+          title={title}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+  if (view === "history") {
+    return (
+      <div className="flex-1 overflow-auto">
+        <div className="p-3">{viewSwitch}</div>
+        <ReviewHistory onOpenReview={onOpenReview} />
+      </div>
+    );
+  }
   return (
     <div className="flex-1 overflow-auto">
       <Toolbar loading={loading} refresh={refresh}>
-        <select
-          className="input w-auto"
-          value={status}
-          onChange={(e) => setStatus(e.target.value as ImportReviewStatus | "")}
-        >
-          <option value="PENDING">Waiting for review</option>
-          <option value="CREATED">Created</option>
-          <option value="REJECTED">Rejected</option>
-          <option value="">All</option>
-        </select>
+        {viewSwitch}
         <span className="text-xs text-gray-600">
           {isSupervisor
             ? "Open an order to set its prices, then create or reject it."
@@ -178,14 +200,14 @@ function ReviewsTab({
               <td className="px-2 py-1.5 whitespace-nowrap text-right">
                 {r.document_id && (
                   <button
-                    className="text-blue-700 hover:underline mr-2"
+                    className={`${SOURCE_DOC_BTN} mr-2`}
                     onClick={(e) => {
                       e.stopPropagation();
                       openPo(r.document_id);
                     }}
                     title="Open the document the order was imported from"
                   >
-                    <FileText className="w-3.5 h-3.5 inline" /> Source document
+                    <FileText className="w-3.5 h-3.5" /> Source Document
                   </button>
                 )}
                 <span className="text-blue-700">
@@ -216,13 +238,14 @@ function ReviewsTab({
 // only when one of those filters is opened inside a PO.
 // ---------------------------------------------------------------------------
 
-type DiffFilter = "PROBLEM" | "TOLERANCE" | "FIXED" | "DISMISSED" | "ALL";
+type DiffFilter = "PROBLEM" | "TOLERANCE" | "FIXED" | "DISMISSED" | "CANCELLED" | "ALL";
 
 const DIFF_FILTERS: { key: DiffFilter; label: string; hint: string }[] = [
   { key: "PROBLEM", label: "To fix", hint: "Ours is above the PO, or the PO is more than 5c above ours" },
   { key: "TOLERANCE", label: "Within 5c", hint: "Was already within 5c when imported (charged ours automatically). A difference, not a problem (archived)" },
   { key: "FIXED", label: "Fixed", hint: "Was a problem when imported; ours has since been fixed in Evolution to match the PO or sit up to 5c below it (archived)" },
   { key: "DISMISSED", label: "Dismissed", hint: "A supervisor decided not to fix it, with a reason" },
+  { key: "CANCELLED", label: "Cancelled", hint: "Settled by itself: the order was cancelled in Evolution (or no longer exists)" },
   { key: "ALL", label: "All", hint: "Every line of this PO" },
 ];
 
@@ -245,10 +268,11 @@ export function PoDifferencesTab({
   onOpenBatches?: () => void;
   onOpenDealLoad?: (id: number) => void;
 } = {}) {
-  const [allPos, setAllPos] = useState(false);
-  const { data, error, loading, refresh } = useOnDemand(
-    () => api.getPoPriceDifferences(allPos), [allPos],
-  );
+  // To Fix (the landing: only what needs attention) or History (settled
+  // lines, found by a deliberate search) — 2026-12-14, replaces "Show
+  // Settled POs", which put everything in one ever-growing tree.
+  const [view, setView] = useState<"open" | "history">("open");
+  const { data, error, loading, refresh } = useOnDemand(() => api.getPoPriceDifferences(false), []);
   // Lines still to fix (the open lines), for the tab's count.
   useEffect(() => {
     if (data) onCount?.(data.lines.length);
@@ -273,23 +297,479 @@ export function PoDifferencesTab({
     );
   }
 
+  const viewSwitch = (
+    <div className="inline-flex rounded border border-gray-300 overflow-hidden text-xs">
+      {(
+        [
+          ["open", `To Fix${data ? ` (${data.lines.length})` : ""}`, "PO lines that still need fixing"],
+          ["history", "History", "Settled lines (fixed, within 5c, dismissed): search by date, customer, PO or item"],
+        ] as const
+      ).map(([k, label, title]) => (
+        <button
+          key={k}
+          className={`px-2.5 py-1 border-r last:border-r-0 border-gray-300 ${
+            view === k ? "bg-blue-600 text-white font-semibold" : "bg-white hover:bg-gray-50"
+          }`}
+          onClick={() => setView(k)}
+          title={title}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+
+  if (view === "history") {
+    return (
+      <div className="flex-1 overflow-auto">
+        <div className="flex items-center gap-3 p-3">{viewSwitch}</div>
+        <PoHistory />
+      </div>
+    );
+  }
+
   return (
     <div className="flex-1 overflow-auto">
       <Toolbar loading={loading} refresh={refresh}>
-        <label className="inline-flex items-center gap-1.5 text-xs">
-          <input type="checkbox" checked={allPos} onChange={(e) => setAllPos(e.target.checked)} />
-          Show Settled POs
-        </label>
+        {viewSwitch}
         <span className="text-xs text-gray-600">
-          A line stays here until our price is fixed (or within 5c) or it's dismissed with a reason.
+          A line stays here until our price is fixed (or within 5c) or it's dismissed with a reason. Settled lines are
+          under History.
         </span>
       </Toolbar>
       {error && <div className="px-3 text-sm text-red-700">{error}</div>}
       <PoTree pos={pos} onOpen={(p) => setOpenKey(poKey(p))} />
       {!loading && pos.length === 0 && !error && (
-        <div className="px-3 py-6 text-center text-xs text-gray-500">
-          {allPos ? "No PO price differences recorded yet." : "Nothing to fix."}
-        </div>
+        <div className="px-3 py-6 text-center text-xs text-gray-500">Nothing to fix.</div>
+      )}
+    </div>
+  );
+}
+
+const isoDay = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+const dmy = (iso: string | null | undefined) => (iso ? iso.slice(0, 10).split("-").reverse().join("/") : "");
+
+/** The History search state shared by Price Review and PO vs Our Prices:
+ *  the last 30 days by default. */
+function useHistorySearch<T>(run: (p: { dateFrom: string; dateTo: string; q: string; status: string }) => Promise<T>) {
+  const today = new Date();
+  const monthAgo = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 30);
+  const [from, setFrom] = useState(isoDay(monthAgo));
+  const [to, setTo] = useState(isoDay(today));
+  const [q, setQ] = useState("");
+  const [status, setStatus] = useState("ALL");
+  const [result, setResult] = useState<T | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  async function search() {
+    setBusy(true);
+    setErr(null);
+    try {
+      setResult(await run({ dateFrom: from, dateTo: to, q: q.trim(), status }));
+    } catch (e) {
+      setErr(extractErrorMsg(e, "Could not search"));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return { from, setFrom, to, setTo, q, setQ, status, setStatus, result, busy, err, search };
+}
+
+/** One compact line (2026-12-14): dates, status, a small search box, Search. */
+function HistoryBar({
+  s,
+  dateLabel,
+  statuses,
+  placeholder,
+}: {
+  s: ReturnType<typeof useHistorySearch<unknown>>;
+  dateLabel: string;
+  statuses: [string, string][];
+  placeholder: string;
+}) {
+  return (
+    <form
+      className="inline-flex flex-wrap items-center gap-1.5 rounded border border-gray-200 bg-gray-50 px-2 py-1 text-xs"
+      onSubmit={(e) => {
+        e.preventDefault();
+        s.search();
+      }}
+    >
+      <span className="text-gray-600">{dateLabel}</span>
+      <input type="date" className="input text-xs py-0.5" style={{ width: 122 }} value={s.from} onChange={(e) => s.setFrom(e.target.value)} />
+      <span className="text-gray-500">to</span>
+      <input type="date" className="input text-xs py-0.5" style={{ width: 122 }} value={s.to} onChange={(e) => s.setTo(e.target.value)} />
+      <select className="input text-xs py-0.5" style={{ width: "auto" }} value={s.status} onChange={(e) => s.setStatus(e.target.value)}>
+        {statuses.map(([v, l]) => (
+          <option key={v} value={v}>
+            {l}
+          </option>
+        ))}
+      </select>
+      <input
+        className="input text-xs py-0.5"
+        style={{ width: 170 }}
+        value={s.q}
+        placeholder={placeholder}
+        title={placeholder}
+        onChange={(e) => s.setQ(e.target.value)}
+      />
+      <button type="submit" className="btn btn-primary py-0.5 px-2.5 text-xs" disabled={s.busy}>
+        {s.busy ? "Searching…" : "Search"}
+      </button>
+    </form>
+  );
+}
+
+/** A leaf of a history tree: one order (PO / review) under its customer. */
+type TreeLeaf = { key: string; group: string; account: string; name: string; node: React.ReactNode };
+
+/** Corp Group -> Customer -> orders (2026-12-14), as the To Fix tree.
+ *  Collapsed; a single group opens by itself. Each customer's orders are a
+ *  table under `header` (a <tr> of headings); each leaf's node is its <tr>s. */
+function CorpCustomerTree({ leaves, unit, header }: { leaves: TreeLeaf[]; unit: [string, string]; header: React.ReactNode }) {
+  const groups = groupBy(leaves, (l) => l.group).sort((a, b) => a[0].localeCompare(b[0]));
+  const [openGroups, setOpenGroups] = useState<Set<string>>(() => new Set(groups.length === 1 ? [groups[0][0]] : []));
+  const [openCustomers, setOpenCustomers] = useState<Set<string>>(new Set());
+  const toggle = (set: Set<string>, k: string) => {
+    const n = new Set(set);
+    n.has(k) ? n.delete(k) : n.add(k);
+    return n;
+  };
+  const many = (n: number) => `${n} ${n === 1 ? unit[0] : unit[1]}`;
+  return (
+    <div className="mt-2 text-xs">
+      {groups.map(([group, gLeaves]) => {
+        const gOpen = openGroups.has(group);
+        const customers = groupBy(gLeaves, (l) => l.account).sort((a, b) => a[0].localeCompare(b[0]));
+        return (
+          <div key={group} className="mb-2 rounded border border-gray-200">
+            <button
+              className="flex w-full items-center gap-2 bg-gray-50 px-2 py-1.5 text-left hover:bg-gray-100"
+              onClick={() => setOpenGroups((s) => toggle(s, group))}
+            >
+              <Caret open={gOpen} />
+              <span className="text-sm font-semibold">{group}</span>
+              <span className="text-gray-500">
+                {customers.length} customer{customers.length === 1 ? "" : "s"}, {many(gLeaves.length)}
+              </span>
+            </button>
+            {gOpen &&
+              customers.map(([account, cLeaves]) => {
+                const cKey = `${group}|${account}`;
+                const cOpen = openCustomers.has(cKey);
+                return (
+                  <div key={cKey} className="border-t border-gray-200">
+                    <button
+                      className="flex w-full items-center gap-2 py-1 pl-6 pr-2 text-left hover:bg-gray-50"
+                      onClick={() => setOpenCustomers((s) => toggle(s, cKey))}
+                    >
+                      <Caret open={cOpen} />
+                      <span className="font-mono font-semibold">{account}</span>
+                      <span className="truncate text-gray-700">{cLeaves[0].name}</span>
+                      <span className="ml-auto whitespace-nowrap text-gray-500">{many(cLeaves.length)}</span>
+                    </button>
+                    {cOpen && (
+                      <div className="pb-2 pl-12 pr-2">
+                        <table className="w-full border-collapse">
+                          <thead className="bg-gray-100 text-left text-gray-700">{header}</thead>
+                          <tbody>
+                            {cLeaves.map((l) => (
+                              <Fragment key={l.key}>{l.node}</Fragment>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** The result line under the search. A search lists at most the newest 200
+ *  (the server's limit, 2026-12-14); when more match it says how many. */
+function HistoryNote({
+  n,
+  unit,
+  more,
+  total,
+  noun,
+  empty,
+}: {
+  n: number | null;
+  unit: string;
+  more: boolean;
+  total: number;
+  noun: string;
+  empty: string;
+}) {
+  if (n == null) return <div className="py-6 text-center text-xs text-gray-500">Pick the dates (and a search if you know it), then Search.</div>;
+  if (n === 0) return <div className="py-6 text-center text-xs text-gray-500">{empty}</div>;
+  if (more)
+    return (
+      <div className="mt-2 rounded border border-amber-300 bg-amber-50 px-2 py-1 text-xs text-amber-900">
+        Showing the newest {n} of {total.toLocaleString("en-ZA")} {noun} ({unit}). Narrow the dates or search to see
+        the rest.
+      </div>
+    );
+  return (
+    <div className="mt-2 text-xs text-gray-600">
+      {n} {noun} ({unit})
+    </div>
+  );
+}
+
+/** History (2026-12-14): settled PO price differences, found on purpose by
+ *  the date they were settled, a status and a customer / PO / order / item.
+ *  Corp Group -> Customer -> PO; a PO opens to its lines. */
+function PoHistory() {
+  const s = useHistorySearch((p) => api.getPoDiffHistory(p));
+  const r = s.result;
+  const leaves: TreeLeaf[] = r
+    ? groupBy(r.lines, (l) => `${l.customer_account}|${l.po_number}|${l.order_num}`).map(([k, lines]) => ({
+        key: k,
+        group: r.customer_groups[lines[0].customer_account] || "Non Corporate",
+        account: lines[0].customer_account,
+        name: r.customer_names[lines[0].customer_account] ?? "",
+        node: <PoHistoryPo lines={lines} />,
+      }))
+    : [];
+  return (
+    <div className="px-3 pb-4">
+      <HistoryBar
+        s={s as ReturnType<typeof useHistorySearch<unknown>>}
+        dateLabel="Settled"
+        statuses={[
+          ["ALL", "All settled"],
+          ["FIXED", "Fixed"],
+          ["TOLERANCE", "Within 5c"],
+          ["DISMISSED", "Dismissed"],
+          ["CANCELLED", "Order cancelled"],
+        ]}
+        placeholder="Customer, PO, order or item"
+      />
+      {s.err && <div className="mt-2 text-sm text-red-700">{s.err}</div>}
+      <HistoryNote
+        n={r ? r.lines.length : null}
+        noun={`settled line${r?.lines.length === 1 && !r.more ? "" : "s"}`}
+        unit={`${leaves.length} PO${leaves.length === 1 ? "" : "s"}`}
+        more={!!r?.more}
+        total={r?.total ?? 0}
+        empty="Nothing settled matches."
+      />
+      {leaves.length > 0 && (
+        <CorpCustomerTree
+          leaves={leaves}
+          unit={["PO", "POs"]}
+          header={
+            <tr className="border-b border-gray-300">
+              <th className="w-5 px-1 py-1" />
+              <th className="px-2 py-1">Settled</th>
+              <th className="px-2 py-1">PO</th>
+              <th className="px-2 py-1">Order</th>
+              <th className="px-2 py-1 text-right">Lines</th>
+              <th className="px-2 py-1 text-right" title="The PO was up to 5c above ours: charged ours automatically">
+                Within 5c
+              </th>
+              <th className="px-2 py-1 text-right" title="Ours was fixed in Evolution to match the PO">
+                Fixed
+              </th>
+              <th className="px-2 py-1 text-right" title="A supervisor chose not to fix it, with a reason">
+                Dismissed
+              </th>
+              <th className="px-2 py-1 text-right" title="Settled by itself: the order was cancelled in Evolution">
+                Cancelled
+              </th>
+            </tr>
+          }
+        />
+      )}
+    </div>
+  );
+}
+
+/** One settled PO in the history tree: a table row with its counts; click
+ *  it to open its lines (a table with its own headings). */
+function PoHistoryPo({ lines }: { lines: PoDiffLine[] }) {
+  const [open, setOpen] = useState(false);
+  const l0 = lines[0];
+  const n = (st: string) => lines.filter((l) => l.status === st).length;
+  const last = lines.reduce((m, l) => ((l.archived_at ?? "") > m ? l.archived_at ?? "" : m), "");
+  const count = (x: number) => (x ? x : <span className="text-gray-300">0</span>);
+  return (
+    <>
+      <tr
+        className={`cursor-pointer border-b border-gray-100 hover:bg-blue-50 ${open ? "bg-blue-50" : ""}`}
+        onClick={() => setOpen((o) => !o)}
+        title={open ? "Hide the lines" : "Show the lines"}
+      >
+        <td className="px-1 py-1">
+          <Caret open={open} />
+        </td>
+        <td className="px-2 py-1 whitespace-nowrap">{dmy(last)}</td>
+        <td className="px-2 py-1 font-mono font-semibold">{l0.po_number}</td>
+        <td className="px-2 py-1 font-mono">{l0.order_num}</td>
+        <td className="px-2 py-1 text-right">{lines.length}</td>
+        <td className="px-2 py-1 text-right">{count(n("TOLERANCE"))}</td>
+        <td className="px-2 py-1 text-right">{count(n("FIXED"))}</td>
+        <td className="px-2 py-1 text-right">{count(n("DISMISSED"))}</td>
+        <td className="px-2 py-1 text-right">{count(n("CANCELLED"))}</td>
+      </tr>
+      {open && (
+        <tr className="border-b border-gray-200">
+          <td />
+          <td colSpan={8} className="px-2 pb-2 pt-1">
+            <table className="w-full border-collapse rounded border border-gray-200">
+              <thead className="bg-gray-50 text-left text-gray-600">
+                <tr className="border-b border-gray-200">
+                  <th className="px-2 py-1">Settled</th>
+                  <th className="px-2 py-1">Status</th>
+                  <th className="px-2 py-1">Code</th>
+                  <th className="px-2 py-1">Description</th>
+                  <th className="px-2 py-1 text-right">Qty</th>
+                  <th className="px-2 py-1 text-right">PO Price</th>
+                  <th className="px-2 py-1 text-right" title="Ours when it was settled">
+                    Our Price
+                  </th>
+                  <th className="px-2 py-1">Reason</th>
+                  <th className="px-2 py-1">By</th>
+                </tr>
+              </thead>
+              <tbody>
+                {lines.map((r) => (
+                  <tr key={r.id} className="border-t border-gray-100">
+                    <td className="px-2 py-1 whitespace-nowrap">{dmy(r.archived_at)}</td>
+                    <td className="px-2 py-1 whitespace-nowrap">
+                      <DiffStatusChip row={r} />
+                    </td>
+                    <td className="px-2 py-1 font-mono font-semibold">{r.stock_code}</td>
+                    <td className="max-w-[18rem] truncate px-2 py-1" title={r.description}>
+                      {r.description}
+                    </td>
+                    <td className="px-2 py-1 text-right">{fmtQty(r.qty)}</td>
+                    <td className="px-2 py-1 text-right">{fmtPrice(r.po_price)}</td>
+                    <td className="px-2 py-1 text-right">{r.our_price_now != null ? fmtPrice(r.our_price_now) : "—"}</td>
+                    <td className="max-w-[16rem] truncate px-2 py-1 text-gray-600" title={r.archive_note || ""}>
+                      {r.archive_note || ""}
+                    </td>
+                    <td className="px-2 py-1 whitespace-nowrap text-gray-600">
+                      {r.archived_by === "system" ? "automatic" : r.archived_by}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </td>
+        </tr>
+      )}
+    </>
+  );
+}
+
+/** Price Review History (2026-12-14): decided reviews (created / rejected),
+ *  by the date a supervisor decided them. Corp Group -> Customer -> orders;
+ *  an order opens the review. */
+function ReviewHistory({ onOpenReview }: { onOpenReview: (id: number) => void }) {
+  const s = useHistorySearch((p) => api.getImportReviewHistory(p));
+  const r = s.result;
+  const leaves: TreeLeaf[] = (r?.reviews ?? []).map((v) => ({
+    key: String(v.id),
+    group: r!.groups[v.customer_account] || "Non Corporate",
+    account: v.customer_account,
+    name: v.customer_name,
+    node: (
+      <tr
+        className="cursor-pointer border-b border-gray-100 hover:bg-blue-50"
+        onClick={() => onOpenReview(v.id)}
+        title="Open this review"
+      >
+        <td className="px-2 py-1 whitespace-nowrap">{dmy(v.reviewed_at)}</td>
+        <td className="px-2 py-1 font-mono font-semibold">{v.po_number}</td>
+        <td className="px-2 py-1 whitespace-nowrap">
+          <span
+            className={`rounded border px-1.5 text-[10px] font-semibold ${
+              v.status === "CREATED" ? "border-green-200 bg-green-100 text-green-800" : "border-gray-300 bg-white text-gray-700"
+            }`}
+          >
+            {v.status === "CREATED" ? "Created" : "Rejected"}
+          </span>
+        </td>
+        <td className="px-2 py-1 font-mono">{v.status === "CREATED" ? v.order_num : ""}</td>
+        <td className="px-2 py-1 text-right">{v.review_lines}</td>
+        <td className="px-2 py-1 text-right whitespace-nowrap">{v.po_total_incl != null ? fmtCurrency(v.po_total_incl) : "—"}</td>
+        <td className="px-2 py-1 whitespace-nowrap">{v.submitted_by}</td>
+        <td className="px-2 py-1 whitespace-nowrap">{v.reviewed_by}</td>
+        <td
+          className="max-w-[22rem] truncate px-2 py-1 text-gray-600"
+          title={[v.submit_note && `Submitted: ${v.submit_note}`, v.review_note && `Decided: ${v.review_note}`]
+            .filter(Boolean)
+            .join("\n")}
+        >
+          {v.review_note || v.submit_note}
+        </td>
+        <td className="px-2 py-1 text-right whitespace-nowrap">
+          {v.document_id && (
+            <button
+              className={`${SOURCE_DOC_BTN} mr-2`}
+              onClick={(e) => {
+                e.stopPropagation();
+                openPo(v.document_id);
+              }}
+              title="Open the document the order was imported from"
+            >
+              <FileText className="w-3.5 h-3.5" /> Source
+            </button>
+          )}
+          <span className="text-blue-700">Open ›</span>
+        </td>
+      </tr>
+    ),
+  }));
+  return (
+    <div className="px-3 pb-4">
+      <HistoryBar
+        s={s as ReturnType<typeof useHistorySearch<unknown>>}
+        dateLabel="Decided"
+        statuses={[["ALL", "Created or rejected"], ["CREATED", "Created"], ["REJECTED", "Rejected"]]}
+        placeholder="Customer, PO, order or person"
+      />
+      {s.err && <div className="mt-2 text-sm text-red-700">{s.err}</div>}
+      <HistoryNote
+        n={r ? r.reviews.length : null}
+        noun={`decided order${r?.reviews.length === 1 && !r.more ? "" : "s"}`}
+        unit={`${new Set(r?.reviews.map((v) => v.customer_account)).size} customers`}
+        more={!!r?.more}
+        total={r?.total ?? 0}
+        empty="No decided reviews match."
+      />
+      {leaves.length > 0 && (
+        <CorpCustomerTree
+          leaves={leaves}
+          unit={["order", "orders"]}
+          header={
+            <tr className="border-b border-gray-300">
+              <th className="px-2 py-1">Decided</th>
+              <th className="px-2 py-1">PO</th>
+              <th className="px-2 py-1">Result</th>
+              <th className="px-2 py-1">Order</th>
+              <th className="px-2 py-1 text-right" title="Lines that needed a price decision">
+                Lines
+              </th>
+              <th className="px-2 py-1 text-right">PO Total</th>
+              <th className="px-2 py-1">Submitted By</th>
+              <th className="px-2 py-1">Decided By</th>
+              <th className="px-2 py-1">Note</th>
+              <th className="px-2 py-1" />
+            </tr>
+          }
+        />
       )}
     </div>
   );
@@ -378,32 +858,57 @@ function PoTree({ pos, onOpen }: { pos: PoDiffPo[]; onOpen: (p: PoDiffPo) => voi
                       <CountChips c={cc} />
                     </button>
                     {cOpen && (
-                      <table className="w-full border-collapse">
-                        <tbody>
-                          {sorted.map((p) => (
-                            <tr
-                              key={poKey(p)}
-                              className="border-t border-gray-100 cursor-pointer hover:bg-blue-50"
-                              onClick={() => onOpen(p)}
-                              title="Open this PO"
-                            >
-                              <td className="pl-12 pr-2 py-1.5 whitespace-nowrap">
-                                PO <span className="font-mono font-semibold">{p.po_number}</span>
-                              </td>
-                              <td className="px-2 py-1.5 whitespace-nowrap text-gray-600">
-                                Order <span className="font-mono">{p.order_num}</span>
-                              </td>
-                              <td className="px-2 py-1.5 whitespace-nowrap text-gray-600">
-                                {p.imported_on ? p.imported_on.split("-").reverse().join("/") : ""}
-                              </td>
-                              <td className="px-2 py-1.5 w-full">
-                                <CountChips c={sumCounts([p])} />
-                              </td>
-                              <td className="px-2 py-1.5 whitespace-nowrap text-right text-blue-700">Open ›</td>
+                      <div className="pb-2 pl-12 pr-2">
+                        <table className="w-full border-collapse">
+                          <thead className="bg-gray-100 text-left text-gray-700">
+                            <tr className="border-b border-gray-300">
+                              <th className="px-2 py-1">PO</th>
+                              <th className="px-2 py-1">Order</th>
+                              <th className="px-2 py-1" title="The order in Evolution now">
+                                Order State
+                              </th>
+                              <th className="px-2 py-1">Imported</th>
+                              <th className="px-2 py-1 text-right" title="Lines that still need fixing">
+                                To Fix
+                              </th>
+                              <th className="px-2 py-1 text-right" title="The PO was up to 5c above ours (settled)">
+                                Within 5c
+                              </th>
+                              <th className="px-2 py-1 text-right" title="Fixed in Evolution since the import (settled)">
+                                Fixed
+                              </th>
+                              <th className="px-2 py-1 text-right" title="A supervisor chose not to fix it (settled)">
+                                Dismissed
+                              </th>
+                              <th className="px-2 py-1" />
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                          </thead>
+                          <tbody>
+                            {sorted.map((p) => (
+                              <tr
+                                key={poKey(p)}
+                                className="border-b border-gray-100 cursor-pointer hover:bg-blue-50"
+                                onClick={() => onOpen(p)}
+                                title="Open this PO"
+                              >
+                                <td className="px-2 py-1.5 font-mono font-semibold">{p.po_number}</td>
+                                <td className="px-2 py-1.5 font-mono">{p.order_num}</td>
+                                <td className="px-2 py-1.5">
+                                  <OrderStateChip state={p.order_state} />
+                                </td>
+                                <td className="px-2 py-1.5 whitespace-nowrap">
+                                  {p.imported_on ? p.imported_on.split("-").reverse().join("/") : ""}
+                                </td>
+                                <td className="px-2 py-1.5 text-right font-semibold text-amber-800">{p.to_fix || ""}</td>
+                                <td className="px-2 py-1.5 text-right">{p.tolerance || <span className="text-gray-300">0</span>}</td>
+                                <td className="px-2 py-1.5 text-right">{p.fixed || <span className="text-gray-300">0</span>}</td>
+                                <td className="px-2 py-1.5 text-right">{p.dismissed || <span className="text-gray-300">0</span>}</td>
+                                <td className="px-2 py-1.5 whitespace-nowrap text-right text-blue-700">Open ›</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
                     )}
                   </div>
                 );
@@ -457,10 +962,19 @@ function PoDetail({
   const [notice, setNotice] = useState<string | null>(null);
   // The notice names several price batches: clicking it opens Price Batches.
   const [noticeToBatches, setNoticeToBatches] = useState(false);
-  const fixable = (l: PoDiffLine) => l.status === "PROBLEM" && l.pending_batch_id == null && l.pending_load_id == null;
+  // Any line still to fix can be ticked (2026-12-14): Fix Our Price and
+  // Dismiss both work on the ticked lines. Fix skips lines whose fix is
+  // already on its way (a draft batch / load has them).
+  const tickable = (l: PoDiffLine) => l.status === "PROBLEM";
+  const fixable = (l: PoDiffLine) => tickable(l) && l.pending_batch_id == null && l.pending_load_id == null;
+  const tickedLines = openLines.filter((l) => picked.has(l.id) && tickable(l));
   async function fixPicked() {
-    const lines = openLines.filter((l) => picked.has(l.id) && fixable(l));
-    if (!lines.length) return;
+    const lines = tickedLines.filter(fixable);
+    const already = tickedLines.length - lines.length;
+    if (!lines.length) {
+      setMsg("The ticked lines already have a fix on its way (see the batch / deal load on each line).");
+      return;
+    }
     const deals = lines.filter((l) => (l.source_now ?? "").includes("Deal")).length;
     const ok = await confirmDialog({
       title: "Fix Our Price?",
@@ -468,6 +982,7 @@ function PoDetail({
         `Our price becomes the PO price for ${lines.length} item${lines.length === 1 ? "" : "s"}. ` +
         (lines.length - deals ? `Price-list prices go into a draft price batch (effective today, for everyone on that price list). ` : "") +
         (deals ? `Deal prices go into a draft deal load for that customer / group. ` : "") +
+        (already ? `${already} ticked line${already === 1 ? " is" : "s are"} skipped: a fix is already on its way. ` : "") +
         "Nothing changes until it's approved.",
       confirmLabel: "Create the draft",
     });
@@ -498,9 +1013,9 @@ function PoDetail({
   const [archived, setArchived] = useState<PoDiffLine[] | null>(null);
   const [archivedErr, setArchivedErr] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
-  const totalArchived = po.tolerance + po.fixed + po.dismissed;
-  // The line being dismissed: its reason is typed in a small modal.
-  const [dismissing, setDismissing] = useState<{ line: PoDiffLine; reason: string } | null>(null);
+  const totalArchived = po.tolerance + po.fixed + po.dismissed + (po.cancelled ?? 0);
+  // The ticked lines being dismissed: one reason, typed in a small modal.
+  const [dismissing, setDismissing] = useState<{ lines: PoDiffLine[]; reason: string } | null>(null);
   const [dismissErr, setDismissErr] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -509,12 +1024,15 @@ function PoDetail({
     setSaving(true);
     setDismissErr(null);
     try {
-      const r = await api.dismissPoDiffLine(dismissing.line.id, dismissing.reason.trim());
+      const r = await api.dismissPoDiffLines(dismissing.lines.map((l) => l.id), dismissing.reason.trim());
       setDismissing(null);
-      if (r.fix_note) {
-        setNoticeToBatches(false);
-        setNotice(r.fix_note);
-      }
+      setPicked(new Set());
+      const n = r.dismissed.length;
+      const parts = [`${n} line${n === 1 ? "" : "s"} dismissed.`];
+      if (r.skipped) parts.push(`${r.skipped} no longer open (refreshed).`);
+      if (r.fix_note) parts.push(r.fix_note);
+      setNoticeToBatches(false);
+      setNotice(parts.join(" "));
       onChanged();
     } catch (e) {
       setDismissErr(extractErrorMsg(e, "Could not dismiss the line"));
@@ -546,6 +1064,7 @@ function PoDetail({
       : f === "TOLERANCE" ? po.tolerance
       : f === "FIXED" ? po.fixed
       : f === "DISMISSED" ? po.dismissed
+      : f === "CANCELLED" ? po.cancelled ?? 0
       : po.to_fix + totalArchived;
 
   return (
@@ -569,16 +1088,18 @@ function PoDetail({
           Order <span className="font-mono">{po.order_num}</span>
           {po.imported_on && <> · imported {po.imported_on.split("-").reverse().join("/")}</>}
         </span>
+        <OrderStateChip state={po.order_state} />
         {po.document_id && (
           <button
-            className="btn btn-secondary"
+            className={SOURCE_DOC_BTN}
             onClick={() =>
               api.openImportDocument(po.document_id!).catch((e) =>
                 setMsg(extractErrorMsg(e, "Could not open the source document")),
               )
             }
+            title="Open the document the order was imported from"
           >
-            <FileText className="w-4 h-4" /> Source document
+            <FileText className="w-3.5 h-3.5" /> Source Document
           </button>
         )}
       </div>
@@ -598,10 +1119,21 @@ function PoDetail({
           ))}
         </div>
         <span className="flex-1" />
-        <span className="text-xs text-gray-600">{picked.size} ticked</span>
+        <span className="text-xs text-gray-600">{tickedLines.length} ticked</span>
+        <button
+          className="btn btn-secondary"
+          disabled={fixing || saving || tickedLines.length === 0}
+          onClick={() => {
+            setDismissErr(null);
+            setDismissing({ lines: tickedLines, reason: "" });
+          }}
+          title="Don't fix these prices: you'll be asked for one reason for all the ticked lines"
+        >
+          Dismiss
+        </button>
         <button
           className="btn btn-primary"
-          disabled={fixing || picked.size === 0}
+          disabled={fixing || saving || tickedLines.length === 0}
           onClick={fixPicked}
           title="Our price is wrong: set it to the PO price (draft price batch / deal load, approved as usual)"
         >
@@ -622,13 +1154,13 @@ function PoDetail({
         <thead className="bg-gray-100">
           <tr className="text-gray-700 border-b border-gray-300 text-left">
             <th className="px-2 py-1.5 w-6">
-              {/* Only when a line here can be fixed (settled / dismissed
-                  lines can't be ticked, so the box did nothing). */}
-              {rows.some(fixable) && (
+              {/* Only when a line here still needs fixing (settled /
+                  dismissed lines can't be ticked). */}
+              {rows.some(tickable) && (
                 <input
                   type="checkbox"
-                  checked={rows.filter(fixable).every((l) => picked.has(l.id))}
-                  onChange={(e) => setPicked(e.target.checked ? new Set(rows.filter(fixable).map((l) => l.id)) : new Set())}
+                  checked={rows.filter(tickable).every((l) => picked.has(l.id))}
+                  onChange={(e) => setPicked(e.target.checked ? new Set(rows.filter(tickable).map((l) => l.id)) : new Set())}
                 />
               )}
             </th>
@@ -650,7 +1182,7 @@ function PoDetail({
               className={`border-b border-gray-200 align-top ${r.status === "PROBLEM" ? "bg-amber-50" : ""}`}
             >
               <td className="px-2 py-1.5">
-                {fixable(r) && (
+                {tickable(r) && (
                   <input
                     type="checkbox"
                     checked={picked.has(r.id)}
@@ -676,7 +1208,7 @@ function PoDetail({
                 <span className="font-mono font-semibold">{r.stock_code}</span> {r.description}
                 <div className="text-gray-500">{r.whse}</div>
               </td>
-              <td className="px-2 py-1.5 text-right">{fmtNumber(r.qty)}</td>
+              <td className="px-2 py-1.5 text-right">{fmtQty(r.qty)}</td>
               <td className="px-2 py-1.5">
                 <SourceCell row={r} />
               </td>
@@ -728,15 +1260,6 @@ function PoDetail({
                       in deal load #{r.pending_load_id}
                     </span>
                   ))}
-                {r.status === "PROBLEM" && (
-                  <button
-                    className="text-gray-600 hover:text-gray-900 hover:underline"
-                    onClick={() => { setDismissErr(null); setDismissing({ line: r, reason: "" }); }}
-                    title="Don't fix this price: you'll be asked for a reason"
-                  >
-                    Dismiss
-                  </button>
-                )}
               </td>
             </tr>
             </Fragment>
@@ -756,19 +1279,27 @@ function PoDetail({
           onMouseDown={(e) => { if (e.target === e.currentTarget && !saving) setDismissing(null); }}
         >
           <div className="bg-white rounded shadow-lg w-full max-w-md text-sm">
-            <div className="px-4 py-3 border-b bg-gray-50 font-semibold">Dismiss price difference</div>
+            <div className="px-4 py-3 border-b bg-gray-50 font-semibold">
+              Dismiss {dismissing.lines.length} Price Difference{dismissing.lines.length === 1 ? "" : "s"}
+            </div>
             <div className="px-4 py-3 space-y-3">
-              <div className="text-xs text-gray-700">
-                <span className="font-mono font-semibold">{dismissing.line.stock_code}</span>{" "}
-                {dismissing.line.description}
-                <div className="text-gray-600 mt-0.5">
-                  PO {fmtPrice(dismissing.line.po_price)} · ours{" "}
-                  {dismissing.line.our_price_now != null ? fmtPrice(dismissing.line.our_price_now) : "—"}
-                  {dismissing.line.diff_now != null && <> · diff {fmtPrice(dismissing.line.diff_now)}</>}
-                </div>
+              <div className="max-h-48 overflow-auto rounded border border-gray-200 text-xs text-gray-700">
+                {dismissing.lines.map((l) => (
+                  <div key={l.id} className="flex items-baseline gap-2 border-b border-gray-100 px-2 py-1 last:border-b-0">
+                    <span className="font-mono font-semibold">{l.stock_code}</span>
+                    <span className="flex-1 truncate" title={l.description}>
+                      {l.description}
+                    </span>
+                    <span className="whitespace-nowrap text-gray-600">
+                      PO {fmtPrice(l.po_price)} · ours {l.our_price_now != null ? fmtPrice(l.our_price_now) : "—"}
+                    </span>
+                  </div>
+                ))}
               </div>
               <label className="block">
-                <span className="text-xs text-gray-700">Why not fix it?</span>
+                <span className="text-xs text-gray-700">
+                  Why not fix {dismissing.lines.length === 1 ? "it" : "them"}? (one reason for all)
+                </span>
                 <textarea
                   autoFocus
                   rows={2}
@@ -783,12 +1314,11 @@ function PoDetail({
                   }}
                 />
               </label>
-              {(dismissing.line.pending_batch_id != null || dismissing.line.pending_load_id != null) && (
+              {dismissing.lines.some((l) => l.pending_batch_id != null || l.pending_load_id != null) && (
                 <div className="rounded border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-900">
-                  A fix is on its way
-                  {dismissing.line.pending_batch_id != null && <> (price batch #{dismissing.line.pending_batch_id})</>}
-                  {dismissing.line.pending_load_id != null && <> (deal load #{dismissing.line.pending_load_id})</>}. If it's
-                  still a draft, this price is taken out of it, and an empty draft is deleted.
+                  {dismissing.lines.filter((l) => l.pending_batch_id != null || l.pending_load_id != null).length} of
+                  these {dismissing.lines.length === 1 ? "has" : "have"} a fix on its way. If it's still a draft, the
+                  price is taken out of it, and an empty draft is deleted.
                 </div>
               )}
               {dismissErr && <div className="text-xs text-red-700">{dismissErr}</div>}
@@ -812,11 +1342,34 @@ function PoDetail({
   );
 }
 
+/** The imported order as Evolution has it now (2026-12-14), so it's clear
+ *  whether a To Fix line is on an order that's still open or long invoiced. */
+function OrderStateChip({ state }: { state?: string }) {
+  const map: Record<string, [string, string, string]> = {
+    OPEN: ["Unprocessed", "border-blue-200 bg-blue-50 text-blue-800", "The order is still unprocessed: it can still be corrected in Evolution"],
+    PARTLY: ["Partly Processed", "border-amber-200 bg-amber-50 text-amber-800", "Part of the order is invoiced; the rest is still open"],
+    INVOICED: ["Invoiced", "border-green-200 bg-green-50 text-green-800",
+      "The order is invoiced: Fix Our Price changes our price from today for later orders; it doesn't change this invoice"],
+    CANCELLED: ["Cancelled", "border-gray-300 bg-gray-100 text-gray-600 line-through", "The order was cancelled in Evolution"],
+    GONE: ["Not in Evolution", "border-gray-300 bg-gray-100 text-gray-600", "The order number no longer exists in Evolution"],
+  };
+  const m = state ? map[state] : undefined;
+  if (!m) return null;
+  return (
+    <span className={`inline-block whitespace-nowrap rounded border px-1.5 text-[10px] font-semibold ${m[1]}`} title={m[2]}>
+      {m[0]}
+    </span>
+  );
+}
+
 function DiffStatusChip({ row }: { row: PoDiffLine }) {
   const d = row.diff_now;
   const when = row.archived_at ? ` (${row.archived_at.slice(0, 10).split("-").reverse().join("/")})` : "";
   const [label, cls, title] =
-    row.status === "FIXED"
+    row.status === "CANCELLED"
+      ? ["Order Cancelled", "bg-gray-100 text-gray-600 border-gray-300",
+         `Settled by itself: the order was cancelled in Evolution (or no longer exists)${when}`]
+      : row.status === "FIXED"
       ? ["Fixed", "bg-green-100 text-green-800 border-green-200", `Fixed in Evolution: ours now matches the PO or is up to 5c below it${when}`]
       : row.status === "TOLERANCE"
       ? ["Within 5c", "bg-gray-100 text-gray-700 border-gray-300",
@@ -857,38 +1410,50 @@ function SourceCell({ row }: { row: PoDiffLine }) {
   if (src === "None") return <span className="text-gray-500">No price</span>;
   const isDeal = src.includes("Deal");
   const fmtD = (iso: string | null) => (iso ? iso.split("-").reverse().join("/") : "?");
+  const changed = !!row.source_then && row.source_then !== src;
+  // One line (2026-12-14: the deal's group, dates and "was" stacked up and
+  // made the row 4 lines tall). The chip opens the details; a short hint
+  // sits beside it, cut off rather than wrapped.
+  const short = isDeal ? row.deal_for : row.price_list;
   return (
-    <div>
-      <span
-        className={`inline-block rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+    <span className="inline-flex max-w-[16rem] items-center gap-1.5 whitespace-nowrap">
+      <MenuPopover
+        ariaLabel={`${src}: details`}
+        width={240}
+        triggerClass={`inline-block flex-shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold hover:brightness-95 ${
           isDeal
             ? DEAL_STYLE[src === "Group Deal" ? "GROUP" : "CUSTOMER"].chip
             : "bg-sky-100 text-sky-800 border-sky-200"
         }`}
+        trigger={
+          <>
+            {src}
+            {changed && <span className="ml-1 inline-block h-1.5 w-1.5 rounded-full bg-amber-500 align-middle" />}
+          </>
+        }
       >
-        {src}
-      </span>
-      <div className="text-gray-600 mt-0.5">
+        <div className="mb-1 font-semibold">{src}</div>
         {isDeal ? (
-          row.deal_for && (
-            <>
+          <>
+            <div>
               {src === "Customer Deal" ? "Customer " : "Customer group "}
-              <span className="font-mono">{row.deal_for}</span>
-              <div className="text-gray-500">
-                {fmtD(row.deal_from)} – {fmtD(row.deal_to)}
-              </div>
-            </>
-          )
+              <span className="font-mono">{row.deal_for || "—"}</span>
+            </div>
+            <div className="text-gray-600">
+              {fmtD(row.deal_from)} – {fmtD(row.deal_to)}
+            </div>
+          </>
         ) : (
-          <>List: {row.price_list || "—"}</>
+          <div>Price list: {row.price_list || "—"}</div>
         )}
-      </div>
-      {row.source_then && row.source_then !== src && (
-        <div className="text-gray-500" title="Where ours came from when the order was imported">
-          was {row.source_then}
-        </div>
+        {changed && <div className="mt-1 text-amber-800">When the order was imported: {row.source_then}</div>}
+      </MenuPopover>
+      {short && (
+        <span className="truncate text-gray-500" title={isDeal ? `For ${short}` : `Price list ${short}`}>
+          {short}
+        </span>
       )}
-    </div>
+    </span>
   );
 }
 

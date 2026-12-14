@@ -1,7 +1,7 @@
-"""Expected schema + module fingerprints from backend/sql/create_views.sql.
+"""Expected schema + module fingerprints from backend/sql/soassistant_setup.sql.
 
 Prints the T-SQL VALUES lists that sql/diagnostics/check_pricing_golive.sql
-compares the live database with. Re-run it after changing create_views.sql
+compares the live database with. Re-run it after changing soassistant_setup.sql
 and paste its output over the "-- BEGIN GENERATED" ... "-- END GENERATED"
 block of the check script:
 
@@ -27,7 +27,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-SQL = Path(__file__).resolve().parents[1] / "sql" / "create_views.sql"
+SQL = Path(__file__).resolve().parents[1] / "sql" / "soassistant_setup.sql"
 
 # Tables the go-live check covers (pricing, deals, Prop Docs, rights, PO prices).
 TABLE_PREFIXES = ("_tb_SOPrice", "_tb_SOPricing", "_tb_SODeal", "_tb_SOProposal", "_tb_SORoleRight",
@@ -74,7 +74,7 @@ def _type(name: str, args: str | None) -> str:
 
 def read(rev: str | None) -> str:
     if rev:
-        return subprocess.run(["git", "show", f"{rev}:backend/sql/create_views.sql"], capture_output=True,
+        return subprocess.run(["git", "show", f"{rev}:backend/sql/soassistant_setup.sql"], capture_output=True,
                               check=True, cwd=SQL.parents[2]).stdout.decode("utf-8")
     return SQL.read_text(encoding="utf-8")
 

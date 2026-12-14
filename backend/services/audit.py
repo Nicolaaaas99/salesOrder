@@ -44,7 +44,7 @@ _has_source_app: Optional[bool] = None
 
 def _detect_source_app(db: Session) -> bool:
     """Cache whether the audit table has cSourceApp yet. Lets the backend
-    deploy ahead of the create_views.sql migration without every audit
+    deploy ahead of the soassistant_setup.sql migration without every audit
     INSERT failing (and with it the litres on the performance strip).
     Only a positive result is cached, so once the migration runs the
     column is picked up without a restart."""
@@ -59,7 +59,7 @@ def _detect_source_app(db: Session) -> bool:
         ).first()
         _has_source_app = row is not None
         if not _has_source_app:
-            logger.warning("audit: cSourceApp column missing — run create_views.sql")
+            logger.warning("audit: cSourceApp column missing — run soassistant_setup.sql")
     return _has_source_app
 
 

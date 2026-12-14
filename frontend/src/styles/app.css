@@ -669,6 +669,11 @@ button { font-family: inherit; }
   background: #fef3c7;  /* amber-100 */
   color:      #92400e;  /* amber-800 */
 }
+.state-badge--cancelled {
+  background: #f3f4f6;  /* gray-100 */
+  color:      #6b7280;  /* gray-500 */
+  text-decoration: line-through;
+}
 
 .date-wrap {
   position: relative;

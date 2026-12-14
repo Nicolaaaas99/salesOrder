@@ -960,6 +960,17 @@ export type ImportReviewSummary = {
   order_num: string;
 };
 
+/** Price Review History (2026-12-14). */
+export type ImportReviewHistory = {
+  reviews: ImportReviewSummary[];
+  /** Customer account -> corporate group. */
+  groups: Record<string, string>;
+  /** More matched than the limit: only the newest are listed. */
+  more: boolean;
+  /** Every match (more than reviews.length when more). */
+  total: number;
+};
+
 export type ImportReviewDetail = ImportReviewSummary & {
   document: ParsedOrder;
   order_date: string | null;
@@ -987,7 +998,7 @@ export type BrokenPriceRow = {
 /** PROBLEM: needs fixing. TOLERANCE: PO up to 5c above ours (charged ours
  *  automatically). FIXED: ours matches the PO. Every
  *  status except PROBLEM is archived. */
-export type PoDifferenceStatus = "PROBLEM" | "TOLERANCE" | "FIXED" | "DISMISSED";
+export type PoDifferenceStatus = "PROBLEM" | "TOLERANCE" | "FIXED" | "DISMISSED" | "CANCELLED";
 
 /** One imported PO line whose PO price differed from ours. */
 export type PoDiffLine = {
@@ -1024,7 +1035,12 @@ export type PoDiffLine = {
   pending_load_id: number | null;
   /** Dismiss only: what happened to the fix that was on its way. */
   fix_note?: string;
+  /** The order in Evolution now (2026-12-14). */
+  order_state?: PoOrderState;
 };
+
+/** OPEN unprocessed · PARTLY partly processed · INVOICED · CANCELLED · GONE (deleted). */
+export type PoOrderState = "OPEN" | "PARTLY" | "INVOICED" | "CANCELLED" | "GONE" | "";
 
 /** One imported PO (= one sales order) with differing lines. */
 export type PoDiffPo = {
@@ -1039,12 +1055,27 @@ export type PoDiffPo = {
   tolerance: number;
   fixed: number;
   dismissed: number;
+  /** Settled because the order was cancelled / deleted in Evolution. */
+  cancelled?: number;
+  order_state?: PoOrderState;
 };
 
 export type PoDiffReport = {
   pos: PoDiffPo[];
   /** The open (not archived) lines. */
   lines: PoDiffLine[];
+};
+/** Settled PO price differences found by a History search (2026-12-14). */
+export type PoDiffHistory = {
+  lines: PoDiffLine[];
+  /** Customer account -> name. */
+  customer_names: Record<string, string>;
+  /** Customer account -> corporate group (the history tree). */
+  customer_groups: Record<string, string>;
+  /** More than the limit matched: only the newest are listed. */
+  more: boolean;
+  /** Every match (more than lines.length when more). */
+  total: number;
 };
 
 export type ImportStoreCheck = {
@@ -1148,7 +1179,7 @@ export type EdiRecheckResult = { checked: number; failed: number; orders: EdiOrd
 
 export type EdiInbox = {
   env: "QA" | "PROD";
-  /** False until create_views.sql has been run. */
+  /** False until soassistant_setup.sql has been run. */
   ready: boolean;
   fetch_allowed: boolean;
   ack_allowed: boolean;
@@ -1259,6 +1290,9 @@ export type PriceBatchSummary = {
   prop_docs?: string;
   /** Made by the app itself (warehouse / PO fix): no Prop Doc needed. */
   no_proposal_reason?: string | null;
+  /** A warehouse fix batch (2026-12-14): the only [price list id, stock id]
+   *  prices it may change (no other lists or items). null = a normal batch. */
+  fix_scope?: [number, number][] | null;
   status: PriceBatchStatus;
   lists: string;
   changes: number;
@@ -1455,6 +1489,8 @@ export type PricingStatus = {
 /** Price Alerts: an order line charged a different price than it should
  *  have (services/price_alerts.py). Open = Unprocessed sales order;
  *  invoiced = archived sales order with an invoice number. */
+export type AlertLineTotal = { excl: number | null; vat: number | null; incl: number };
+
 export type PriceAlertLine = {
   /** "batch": differs from the batch price for its delivery date;
    *  "cancelled": took a price from a batch later cancelled / back to draft. */
@@ -1486,7 +1522,13 @@ export type PriceAlertLine = {
   /** The right unit price incl VAT. */
   expected: number;
   expected_excl: number;
-  /** qty x (charged - expected): above 0 = overcharged (credit note). */
+  /** Each side's line total as Evolution works it out (2026-12-14):
+   *  exclusive orders qty x excl to the cent + VAT to the cent; inclusive
+   *  orders qty x incl to the cent (excl / vat null). */
+  charged_line: AlertLineTotal;
+  expected_line: AlertLineTotal;
+  /** charged_line.incl - expected_line.incl: above 0 = overcharged (credit
+   *  note). Never 0 here: a price that differs only past the cent isn't listed. */
   line_difference: number;
   change_id: number | null;
   batch_id: number | null;
@@ -1520,6 +1562,7 @@ export type WarehousePriceDiff = {
   /** The main pricing warehouse ("mak_*") and the one that differs ("pol_*"),
    *  from the setting (2026-12-12). */
   main_whse?: string;
+  main_whse_id?: number;
   other_whse?: string;
   other_whse_id?: number;
   /** Marked "the difference is intended" (only when asked for). */
@@ -1547,6 +1590,30 @@ export type IntendedWhseDiff = {
 };
 
 export type WarehouseFixChoice = "MAK" | "POL" | "HIGHER" | "LOWER";
+
+/** Removing a warehouse from an item (2026-12-14): what it deletes, and why
+ *  it can't (blockers; empty = it can). */
+export type ItemWhseCheck = {
+  stock_id: number;
+  stock_code: string;
+  whse_id: number;
+  whse: string;
+  price_rows: number;
+  price_lists: number;
+  blockers: string[];
+};
+/** A warehouse removed from an item (history). */
+export type ItemWhseRemoval = {
+  id: number;
+  stock_id: number;
+  stock_code: string;
+  whse: string;
+  price_rows: number;
+  price_lists: number;
+  reason: string;
+  by: string;
+  at: string | null;
+};
 
 export type ScheduledPriceUse = {
   order_num: string;

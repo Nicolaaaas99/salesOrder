@@ -21,7 +21,7 @@
 --
 -- Idempotency: every CREATE TABLE and CREATE INDEX is guarded with
 -- IF OBJECT_ID / IF NOT EXISTS checks matching the pattern used in
--- create_views.sql so this file is safe to re-run.
+-- soassistant_setup.sql so this file is safe to re-run.
 -- =============================================================================
 
 USE [SOAssistant];

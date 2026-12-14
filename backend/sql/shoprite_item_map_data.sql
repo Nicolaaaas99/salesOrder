@@ -5,7 +5,7 @@
 -- Checkers group (scope GROUP:Checkers, supplier code blank: EDI lines key on
 -- the article number). Built on the dev copy; this carries them to live.
 --
--- RUN ORDER on production: create_views.sql first (tables + views), then this
+-- RUN ORDER on production: soassistant_setup.sql first (tables + views), then this
 -- script once. Safe to run again:
 --   * articles not mapped yet are added (cCreatedBy 'EDI-DATA');
 --   * articles already mapped are left alone, and listed at the end when live

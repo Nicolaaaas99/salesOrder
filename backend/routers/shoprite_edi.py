@@ -87,7 +87,7 @@ class EdiOrder(BaseModel):
 
 class EdiInbox(BaseModel):
     env: str
-    # Tables created (create_views.sql run).
+    # Tables created (soassistant_setup.sql run).
     ready: bool = True
     fetch_allowed: bool
     ack_allowed: bool

@@ -107,6 +107,8 @@ class PoDiffLine(BaseModel):
     pending_load_id: Optional[int] = None
     # Dismiss only: what happened to the fix that was on its way.
     fix_note: str = ""
+    # The order in Evolution now: OPEN / PARTLY / INVOICED / CANCELLED / GONE.
+    order_state: str = ""
 
 
 class PoDiffPo(BaseModel):
@@ -122,6 +124,8 @@ class PoDiffPo(BaseModel):
     tolerance: int = 0
     fixed: int = 0
     dismissed: int = 0
+    cancelled: int = 0                # settled: the order was cancelled / deleted
+    order_state: str = ""             # the order in Evolution (see order_state())
 
 
 class PoDiffReport(BaseModel):
@@ -180,19 +184,25 @@ SELECT PD.idPriceDecision, PD.cCustomerAccount, PD.cPONumber, PD.cOrderNum,
        PD.cArchiveNote,
        PriceListId = CL.iARPriceListNameID, StockId = STK.StockLink,
        CustomerDC = CL.DCLink, CustomerGroupId = CL.iClassID,
-       DeliveryDate = ORD.DeliveryDate
+       DeliveryDate = ORD.DeliveryDate,
+       OrderCopies = ORD.Copies, OrderCancelled = ORD.AllCancelled,
+       OrderInvoiced = ORD.Invoiced, OrderPartly = ORD.Partly
 FROM {table} PD
 LEFT JOIN dbo.Client CL   ON CL.Account = PD.cCustomerAccount COLLATE DATABASE_DEFAULT
 LEFT JOIN dbo.StkItem STK ON STK.Code   = PD.cStockCode       COLLATE DATABASE_DEFAULT
 LEFT JOIN dbo._etblPriceListName PN ON PN.IDPriceListName = CL.iARPriceListNameID
--- The order's delivery date: ours is re-priced as of it (2026-12-08). Keyed
--- seek on LPD_INVNUM_IDX (DocType, OrderNum); TOP 1 as OrderNum repeats on
--- split copies (same delivery date).
+-- The order in Evolution: its delivery date (ours is re-priced as of it,
+-- 2026-12-08) and its state (2026-12-14): every copy cancelled / none left
+-- (the line settles as CANCELLED), invoiced, partly processed. Keyed seek on
+-- LPD_INVNUM_IDX (DocType, OrderNum); OrderNum repeats on split copies.
 OUTER APPLY (
-    SELECT TOP 1 DeliveryDate = CAST(N.DeliveryDate AS date)
+    SELECT DeliveryDate = MAX(CAST(N.DeliveryDate AS date)),
+           Copies       = COUNT(*),
+           AllCancelled = MIN(CASE WHEN N.DocState = 7 THEN 1 ELSE 0 END),
+           Invoiced     = MAX(CASE WHEN N.DocState = 4 AND N.InvNumber > '' THEN 1 ELSE 0 END),
+           Partly       = MAX(CASE WHEN N.DocState = 3 THEN 1 ELSE 0 END)
     FROM dbo.InvNum N
     WHERE N.DocType = 4 AND N.OrderNum = PD.cOrderNum COLLATE DATABASE_DEFAULT
-    ORDER BY N.AutoIndex
 ) ORD
 """.format(table=PD_TABLE)
 
@@ -228,7 +238,8 @@ FROM (
            OpenLines  = SUM(CASE WHEN dtArchivedAt IS NULL THEN 1 ELSE 0 END),
            Tolerance  = SUM(CASE WHEN cArchiveStatus = 'TOLERANCE'  THEN 1 ELSE 0 END),
            Fixed      = SUM(CASE WHEN cArchiveStatus = 'FIXED'      THEN 1 ELSE 0 END),
-           Dismissed  = SUM(CASE WHEN cArchiveStatus = 'DISMISSED'  THEN 1 ELSE 0 END)
+           Dismissed  = SUM(CASE WHEN cArchiveStatus = 'DISMISSED'  THEN 1 ELSE 0 END),
+           Cancelled  = SUM(CASE WHEN cArchiveStatus = 'CANCELLED'  THEN 1 ELSE 0 END)
     FROM {PD_TABLE}
     GROUP BY cCustomerAccount, cPONumber, cOrderNum
     HAVING :all_pos = 1 OR SUM(CASE WHEN dtArchivedAt IS NULL THEN 1 ELSE 0 END) > 0
@@ -337,6 +348,28 @@ def _price_today(db: Session, account: str, whse: str, codes: List[str],
 
 _CHARGED = {"PO": "PO", "EVOLUTION": "OURS", "OVERRIDE": "SET", "REMOVED": "REMOVED"}
 ARCHIVE_STATUSES = ("TOLERANCE", "FIXED")
+# Settled on a load without anyone deciding (2026-12-14: + CANCELLED, the
+# order was cancelled in Evolution or no longer exists: nothing to fix).
+AUTO_SETTLE = ARCHIVE_STATUSES + ("CANCELLED",)
+
+
+def order_state(r) -> str:
+    """The imported order as Evolution has it now (2026-12-14):
+      GONE       no copy of the order number left (deleted)
+      CANCELLED  every copy cancelled (DocState 7)
+      PARTLY     partly processed (a copy still to invoice)
+      INVOICED   invoiced (the archived original has an invoice number)
+      OPEN       unprocessed
+    Pure (tested)."""
+    if not int(r.get("OrderCopies") or 0):
+        return "GONE"
+    if int(r.get("OrderCancelled") or 0):
+        return "CANCELLED"
+    if int(r.get("OrderPartly") or 0):
+        return "PARTLY"
+    if int(r.get("OrderInvoiced") or 0):
+        return "INVOICED"
+    return "OPEN"
 
 
 def line_status(diff_now: Optional[float], auto: bool) -> str:
@@ -381,6 +414,7 @@ def _line(r, **extra) -> PoDiffLine:
         our_price_now=round(ours, 5) if ours is not None else None,
         source_now=r["cSourceAtArchive"] or "",
         diff_now=round(po - ours, 5) if ours is not None else None,
+        order_state=order_state(r),
     )
     fields.update(extra)
     return PoDiffLine(**fields)
@@ -388,7 +422,7 @@ def _line(r, **extra) -> PoDiffLine:
 
 def _try(db: Session, what: str, fn) -> bool:
     """Archive writes are best effort: without the UPDATE grant (or before
-    create_views.sql added the columns) the report still works, it just
+    soassistant_setup.sql added the columns) the report still works, it just
     doesn't archive."""
     try:
         fn()
@@ -403,7 +437,7 @@ def _try(db: Session, what: str, fn) -> bool:
 def _missing_schema() -> HTTPException:
     return HTTPException(
         503,
-        "The PO price differences table needs updating: run sql/create_views.sql "
+        "The PO price differences table needs updating: run sql/soassistant_setup.sql "
         "(adds the archive columns).",
     )
 
@@ -449,8 +483,12 @@ def po_differences(all_pos: bool = False, db: Session = Depends(get_db)):
         ours_now = now["incl"] if now else None
         diff_now = round(po - ours_now, 5) if ours_now is not None else None
         deal = now["deal"] if now else {}
+        # The order was cancelled in Evolution (or deleted): its PO price no
+        # longer needs fixing (2026-12-14: PO 363076's first order sat in
+        # To Fix a month after it was cancelled and captured again).
+        st = "CANCELLED" if order_state(r) in ("CANCELLED", "GONE") else line_status(diff_now, bool(r["bAuto"]))
         lines.append(_line(
-            r, status=line_status(diff_now, bool(r["bAuto"])),
+            r, status=st,
             our_price_now=ours_now, source_now=now["source"] if now else "None",
             diff_now=diff_now,
             deal_for=(deal.get("Account") if deal.get("DealType") == "Customer Deal"
@@ -458,13 +496,13 @@ def po_differences(all_pos: bool = False, db: Session = Depends(get_db)):
             deal_from=deal.get("DealFrom"), deal_to=deal.get("DealTo"),
         ))
 
-    settled = [l for l in lines if l.status in ARCHIVE_STATUSES]
+    settled = [l for l in lines if l.status in AUTO_SETTLE]
     if settled and _try(db, "archive settled lines", lambda: db.execute(
         text(ARCHIVE_SQL),
         [{"id": l.id, "status": l.status, "user": "system",
           "ours": l.our_price_now, "source": l.source_now[:20]} for l in settled],
     )):
-        lines = [l for l in lines if l.status not in ARCHIVE_STATUSES]
+        lines = [l for l in lines if l.status not in AUTO_SETTLE]
 
     try:
         po_rows = db.execute(
@@ -477,9 +515,11 @@ def po_differences(all_pos: bool = False, db: Session = Depends(get_db)):
 
     # Counts of the lines still open (archived ones come from the SQL).
     open_counts: Dict[tuple, Dict[str, int]] = {}
+    states: Dict[tuple, str] = {}
     for l in lines:
         c = open_counts.setdefault((l.customer_account, l.po_number, l.order_num), {})
         c[l.status] = c.get(l.status, 0) + 1
+        states[(l.customer_account, l.po_number, l.order_num)] = l.order_state
     pos = []
     for r in po_rows:
         key = ((r["cCustomerAccount"] or "").strip(), r["cPONumber"] or "", r["cOrderNum"] or "")
@@ -493,6 +533,8 @@ def po_differences(all_pos: bool = False, db: Session = Depends(get_db)):
             tolerance=int(r["Tolerance"] or 0) + c.get("TOLERANCE", 0),
             fixed=int(r["Fixed"] or 0) + c.get("FIXED", 0),
             dismissed=int(r["Dismissed"] or 0),
+            cancelled=int(r.get("Cancelled") or 0) + c.get("CANCELLED", 0),
+            order_state=states.get(key, ""),
         ))
 
     alert_counts.record("po", len(lines))
@@ -523,6 +565,76 @@ def po_archived_lines(
     return [_line(r) for r in rows]
 
 
+# A search returns at most this many lines, newest first, so a wide date
+# range can't load thousands of rows into the browser (2026-12-14); the
+# total is counted only when the limit is hit, so the screen can say so.
+HISTORY_LIMIT = 200
+HISTORY_STATUSES = ("FIXED", "TOLERANCE", "DISMISSED", "CANCELLED")
+
+# Settled lines, searched on purpose (2026-12-14): the PO tree only shows
+# what still needs fixing. dtArchivedAt leads IX_SOImportPriceDecision_PO, so
+# the date range is a seek; the text filter runs on the rows in range.
+_HISTORY_WHERE = """
+WHERE PD.dtArchivedAt >= :dfrom AND PD.dtArchivedAt < DATEADD(DAY, 1, CAST(:dto AS date))
+  AND (:status = 'ALL' OR PD.cArchiveStatus = :status)
+  AND (:q = ''
+       OR PD.cCustomerAccount LIKE :like OR CL.Name LIKE :like COLLATE DATABASE_DEFAULT
+       OR PD.cPONumber LIKE :like OR PD.cOrderNum LIKE :like OR PD.cStockCode LIKE :like
+       OR STK.Description_1 LIKE :like COLLATE DATABASE_DEFAULT)
+"""
+HISTORY_SQL = _LINE_COLS + _HISTORY_WHERE + """
+ORDER BY PD.dtArchivedAt DESC, PD.idPriceDecision DESC
+OFFSET 0 ROWS FETCH NEXT :n ROWS ONLY
+"""
+HISTORY_COUNT_SQL = f"""
+SELECT COUNT(*) FROM {PD_TABLE} PD
+LEFT JOIN dbo.Client CL   ON CL.Account = PD.cCustomerAccount COLLATE DATABASE_DEFAULT
+LEFT JOIN dbo.StkItem STK ON STK.Code   = PD.cStockCode       COLLATE DATABASE_DEFAULT
+""" + _HISTORY_WHERE
+
+
+class PoDiffHistory(BaseModel):
+    lines: List[PoDiffLine]
+    customer_names: Dict[str, str] = {}
+    customer_groups: Dict[str, str] = {}   # account -> corporate group (the tree)
+    more: bool = False                # hit the limit: narrow the search
+    total: int = 0                    # every match (only more than `lines` when more)
+    limit: int = HISTORY_LIMIT
+
+
+@router.get("/po-differences/history", response_model=PoDiffHistory)
+def po_history(
+    date_from: date, date_to: date, q: str = "", status: str = "ALL",
+    db: Session = Depends(get_db),
+):
+    """Settled PO price differences (fixed / within 5c / dismissed), by the
+    date they were settled, optionally a customer, PO, order or item. Newest
+    first, at most HISTORY_LIMIT rows."""
+    status = (status or "ALL").upper()
+    if status != "ALL" and status not in HISTORY_STATUSES:
+        raise HTTPException(400, f"Unknown status {status}.")
+    if date_to < date_from:
+        raise HTTPException(400, "The To date is before the From date.")
+    if (date_to - date_from).days > 400:
+        raise HTTPException(400, "Search at most 400 days at a time.")
+    q = (q or "").strip()[:60]
+    like = "%" + q.replace("[", "[[]").replace("%", "[%]").replace("_", "[_]") + "%"
+    params = {"dfrom": date_from, "dto": date_to, "status": status, "q": q, "like": like}
+    try:
+        rows = db.execute(text(HISTORY_SQL), {**params, "n": HISTORY_LIMIT + 1}).mappings().all()
+        more = len(rows) > HISTORY_LIMIT
+        total = int(db.execute(text(HISTORY_COUNT_SQL), params).scalar() or 0) if more else len(rows)
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logger.exception("price-review: history query failed")
+        raise _missing_schema()
+    rows = rows[:HISTORY_LIMIT]
+    from services.order_import import store
+    info = store.customer_groups(db, [r["cCustomerAccount"] for r in rows])
+    return PoDiffHistory(lines=[_line(r) for r in rows], customer_names={a: n for a, (n, _) in info.items()},
+                         customer_groups={a: g for a, (_, g) in info.items()}, more=more, total=total)
+
+
 class DismissRequest(BaseModel):
     reason: str
 
@@ -535,6 +647,13 @@ WHERE idPriceDecision = :id AND dtArchivedAt IS NULL
 """
 
 
+def _clean_reason(reason: Optional[str]) -> str:
+    reason = " ".join((reason or "").split())
+    if len(reason) < 3:
+        raise HTTPException(400, "Give a reason for dismissing this price difference.")
+    return reason
+
+
 @router.post("/po-differences/{line_id}/dismiss", response_model=PoDiffLine)
 def dismiss_line(
     line_id: int,
@@ -545,9 +664,44 @@ def dismiss_line(
     """A supervisor decides NOT to fix a price difference (e.g. the
     customer's PO price was never agreed). A reason is required; who, when
     and why are kept, and the line moves to "Dismissed" inside its PO."""
-    reason = " ".join((payload.reason or "").split())
-    if len(reason) < 3:
-        raise HTTPException(400, "Give a reason for dismissing this price difference.")
+    return _dismiss_one(db, line_id, _clean_reason(payload.reason), username)
+
+
+class DismissManyRequest(BaseModel):
+    line_ids: List[int]
+    reason: str
+
+
+@router.post("/po-differences/dismiss")
+def dismiss_lines(
+    payload: DismissManyRequest,
+    db: Session = Depends(get_db),
+    username: str = Depends(get_current_user),
+):
+    """Dismiss the ticked lines with one reason (2026-12-14: the button sits
+    next to Fix Our Price and works on the ticked lines). Each line goes
+    through the same steps as a single dismiss, its draft fix included.
+    Lines no longer open are skipped, not an error."""
+    reason = _clean_reason(payload.reason)
+    ids = list(dict.fromkeys(int(i) for i in payload.line_ids))
+    if not ids:
+        raise HTTPException(400, "Tick at least one line.")
+    done, skipped, notes = [], 0, []
+    for i in ids:
+        try:
+            out = _dismiss_one(db, i, reason, username)
+        except HTTPException as e:
+            if e.status_code != 409:
+                raise
+            skipped += 1
+            continue
+        done.append(out.id)
+        if out.fix_note:
+            notes.append(out.fix_note)
+    return {"dismissed": done, "skipped": skipped, "fix_note": " ".join(notes)}
+
+
+def _dismiss_one(db: Session, line_id: int, reason: str, username: str) -> PoDiffLine:
     try:
         n = db.execute(
             text(DISMISS_SQL),
@@ -558,7 +712,7 @@ def dismiss_line(
         db.rollback()
         logger.exception("price-review: dismiss failed for line %s", line_id)
         raise HTTPException(
-            500, "Could not dismiss: run sql/create_views.sql (adds cArchiveNote) and "
+            500, "Could not dismiss: run sql/soassistant_setup.sql (adds cArchiveNote) and "
                  "the grants block (UPDATE on _tb_SOImportPriceDecision).")
     if not n:
         raise HTTPException(409, "This line is no longer open: refresh the list.")
@@ -800,6 +954,9 @@ def fix_po_lines(
             except HTTPException:
                 pl.delete_draft(db, bid)
                 raise
+            # Only the ticked lines' prices can change in it (2026-12-14, as
+            # the warehouse fix): no other lists or items.
+            pl.set_fix_scope(db, bid, [(c["price_list_id"], c["stock_id"]) for c in chunk])
             proposals.set_no_proposal_reason(db, "PRICE", bid, reason)
             batch_ids.append(bid)
     for (ttype, tid), items in deal_groups.items():

@@ -367,7 +367,7 @@ c:\Dev\salesOrder\
     │           ├── base_median.py           (2a)
     │           └── seasonal_naive_yoy.py    (2b)
     ├── sql\
-    │   ├── create_views.sql            (legacy — unchanged by this build)
+    │   ├── soassistant_setup.sql            (legacy — unchanged by this build)
     │   ├── forecasting_schema.sql      (Phase 1)
     │   ├── forecasting_seed.sql        (Phase 1)
     │   └── forecasting_inspection.sql  (Phase 1)

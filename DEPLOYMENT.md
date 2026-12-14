@@ -21,7 +21,7 @@ Order matters where noted. Everything else can be done in any order.
 ### Next release: pricing screen changes, Order Intake category + tick-box filters
 **SQL first, then the app** (the Order Intake report calls the function with a new parameter:
 the new app on the old function, or the old app on the new one, makes the report fail).
-- [ ] Re-run `backend/sql/create_views.sql` (safe to re-run). `_fn_SOOrderIntake` gains a third
+- [ ] Re-run `backend/sql/soassistant_setup.sql` (safe to re-run). `_fn_SOOrderIntake` gains a third
       parameter `@cats` (category filter). The grants template now also covers the three Proposal
       Document tables (only matters if the app's login isn't db_owner).
 - [ ] Verify: `SELECT COUNT(*) FROM [SOAssistant].dbo._fn_SOOrderIntake(CAST(GETDATE() AS date), CAST(GETDATE() AS date), NULL);`
@@ -31,7 +31,7 @@ the new app on the old function, or the old app on the new one, makes the report
 - [ ] Pricing round 2, Phase 2 (same deploy, **no SQL**): editor keys / search, Price Enquiry warehouse
       lines and **By Item**, **Print** on a price list and a contract (PDF; fpdf2 is already installed).
       Check: Price Batches → Price Lists → a list → Print opens a PDF.
-- [ ] Pricing round 2, Phase 3: run `backend/sql/rollout/pricing_round2_phase3.sql` (or `create_views.sql`;
+- [ ] Pricing round 2, Phase 3: run `backend/sql/rollout/pricing_round2_phase3.sql` (or `soassistant_setup.sql`;
       safe to re-run) BEFORE the app. Creates `_tb_SOPricingWarehouse` (seeded 49 01.HOF_MAK MAIN + 48
       01.HOF_POL) and `_tb_SOPriceWhseException`. The app works without them too (same two warehouses).
       Check: the script's last SELECT shows the two rows; Price Alerts → Warehouse Prices has **Intended**.
@@ -42,7 +42,7 @@ the new app on the old function, or the old app on the new one, makes the report
       start-up, and without them it won't start and login hangs on "Signing in…"). Always install the
       whole list: `cd C:\inetpub\salesOrder\backend` then
       `.\.venv\Scripts\python.exe -m pip install -r requirements.txt` (done on the server 2026-12-11)
-- [ ] Re-run `backend/sql/create_views.sql` (safe to re-run). It adds: `_tb_SOPriceBatch.dEvoDate`
+- [ ] Re-run `backend/sql/soassistant_setup.sql` (safe to re-run). It adds: `_tb_SOPriceBatch.dEvoDate`
       ("Update Evolution on"); the new `_sp_SOApplyScheduledPrices` (writes a batch on its "Update
       Evolution on" day) and `_fn_SOCustomerPriceAsOf` (old price for deliveries before the effective
       date once Evolution is ahead); Proposal Documents `_tb_SOProposal`, `_tb_SOProposalFile` (PDFs),
@@ -65,7 +65,7 @@ the new app on the old function, or the old app on the new one, makes the report
       Price Lists / Proposal Documents** tabs; New Price Batch shows **Update Evolution on**.
 
 ### Release — Volume Discount Contracts (deal loads written to Evolution) (same deploy as below)
-- [ ] `create_views.sql` (re-run below) also: rebuilds `_vw_SOActiveDeals` (contracts
+- [ ] `soassistant_setup.sql` (re-run below) also: rebuilds `_vw_SOActiveDeals` (contracts
       ON HOLD give no deals; a customer without a customer group still gets its own
       deals; a fixed tie-break when two deal lines of one contract overlap — latest
       start, then newest line, also in `_fn_SOCustomerPriceAsOf`); adds section 5b
@@ -90,7 +90,7 @@ the new app on the old function, or the old app on the new one, makes the report
       who load deals.
 
 ### Release — Access rights, warehouse kept in the app, price batch approval (same deploy as below)
-- [ ] `create_views.sql` (re-run below) also adds: `_tb_SOAppUsers.iDefWhseID` + a
+- [ ] `soassistant_setup.sql` (re-run below) also adds: `_tb_SOAppUsers.iDefWhseID` + a
       one-time copy of every user's warehouse FROM Evolution's `_rtblAgents.iDefWhseId`
       (read only); `_tb_SORoleRight`, `_tb_SOAppUserRight` (access rights);
       batch status `SUBMITTED`, `_tb_SOPriceBatchEvent`, `_tb_SOPriceBatchSubmitted`
@@ -114,7 +114,7 @@ the new app on the old function, or the old app on the new one, makes the report
       All Branches, but each branch's own row in `StDfTbl` stays at 2 (changing All
       Branches in Evolution only updates row 0). The SDK saves orders using the
       BRANCH row (orders save in 01.HOF), so 18.88525 was saved as 18.89
-      (12 units: R226.68 instead of R226.62). **`create_views.sql` now does this itself**
+      (12 units: R226.68 instead of R226.62). **`soassistant_setup.sql` now does this itself**
       (block "Pricing module — selling-price decimals = 5 in EVERY branch"): every
       `StDfTbl` row not on 5 is set to 5, Global included (a fresh copy of the live
       data on 2026-12-04 had Global below 5 too). It prints how many rows it changed;
@@ -129,13 +129,13 @@ the new app on the old function, or the old app on the new one, makes the report
       any branch is below 5 (e.g. a new branch created later).
 - [ ] Check `SELECT * FROM [BA_00_LPD_CON].dbo.zzPriceUpdates` is empty (or let the
       old 01:00 job apply what's left) — the app no longer writes to it.
-- [ ] Re-run `backend/sql/create_views.sql` (safe to re-run). Adds section 5a:
+- [ ] Re-run `backend/sql/soassistant_setup.sql` (safe to re-run). Adds section 5a:
       `_tb_SOPriceBatch`, `_tb_SOPriceBatchList`, `_tb_SOPriceChange`,
       `_tb_SOPriceApplyLog`, `_tb_SOPriceScheduledUse` (+ order warehouse / old price
       columns), `_tb_SOPriceInvoiceAlert` (Price alerts), `_sp_SOApplyScheduledPrices`;
       `_fn_SOCustomerPriceAsOf` charges scheduled prices by delivery date;
       `_vw_SOActiveDeals` derives deal prices to 5 decimals (was the cent).
-- [ ] Grants for the app login (template at the bottom of `create_views.sql`, the
+- [ ] Grants for the app login (template at the bottom of `soassistant_setup.sql`, the
       Pricing lines only): INSERT/UPDATE/DELETE on the batch / list / change tables,
       INSERT on `_tb_SOPriceApplyLog`, INSERT+DELETE on `_tb_SOPriceScheduledUse`,
       INSERT/UPDATE/DELETE on `_tb_SOPriceInvoiceAlert`,
@@ -146,7 +146,7 @@ the new app on the old function, or the old app on the new one, makes the report
       moved out of Sales Order Entry).
       On start-up the backend applies any due scheduled prices (logged).
 - [x] Create the SQL Agent job (template "Pricing module — SQL Agent job" near the
-      bottom of `create_views.sql`): daily 00:05,
+      bottom of `soassistant_setup.sql`): daily 00:05,
       `EXEC dbo._sp_SOApplyScheduledPrices @AppliedBy = 'SQL Agent'`.
       (Done on live 2026-12-12: "SOAssistant - apply scheduled prices", owner sa; test run succeeded.)
 - [x] **Disable the old 01:00 zzPriceUpdates price-update job** once the new job is
@@ -159,7 +159,7 @@ the new app on the old function, or the old app on the new one, makes the report
 
 ### Release — Warehouse rules, Deliveries by route, Order Intake drill page
 **SQL first, then the app** (the "fix card" button writes the new audit columns).
-- [ ] Re-run `backend/sql/create_views.sql` (safe to re-run). `_vw_SOCustomerDetail`
+- [ ] Re-run `backend/sql/soassistant_setup.sql` (safe to re-run). `_vw_SOCustomerDetail`
       adds `DistCentre` (the customer card's Dist Centre);
       `_tb_SOCustomerAssignmentAudit` gets `cPrevDistCentre` / `cNewDistCentre`.
 - [ ] Verify: `SELECT TOP 1 DistCentre FROM [SOAssistant].dbo._vw_SOCustomerDetail;` runs.
@@ -200,7 +200,7 @@ the new app on the old function, or the old app on the new one, makes the report
 - [ ] Install the two new Python packages into the server's backend Python
       (the one `backend\start_backend.bat` runs):
       `<python.exe> -m pip install "pdfplumber>=0.11,<0.12" "python-multipart>=0.0.9"`
-- [ ] `create_views.sql` (the re-run below) creates `_tb_SOCustomerItemMap`,
+- [ ] `soassistant_setup.sql` (the re-run below) creates `_tb_SOCustomerItemMap`,
       `_tb_SOImportPriceDecision`, `_tb_SOImportDocument`, `_tb_SOImportReview`.
       Grant the app login (`DB_USERNAME` in `backend\.env`) write access, in SSMS:
       ```sql
@@ -216,7 +216,7 @@ the new app on the old function, or the old app on the new one, makes the report
 ### Release — Order Intake: DC + Route filters and drill levels
 **SQL first, then the app.** The new backend reads `DistCentre` / `Route`
 from the function; the old app ignores them, so SQL first costs no downtime.
-- [ ] Re-run `backend/sql/create_views.sql` end-to-end on the server (safe to re-run).
+- [ ] Re-run `backend/sql/soassistant_setup.sql` end-to-end on the server (safe to re-run).
       `_fn_SOOrderIntake` now counts **DC warehouse lines only** (48 + 62 →
       Polokwane, 49 + 61 → Makhado, incl. the damaged-goods warehouses);
       orders with no DC line (01.HOF_MAN1 bulk/factory, 01.HOF, FFACT, …)
@@ -233,7 +233,7 @@ from the function; the old app ignores them, so SQL first costs no downtime.
 **SQL first, then the app.** The new backend reads the `Lost*` columns, so
 the new app on the old function would error. The old app on the new
 function is fine, so applying the SQL first causes no downtime.
-- [ ] Re-run `backend/sql/create_views.sql` end-to-end on the server (safe to re-run).
+- [ ] Re-run `backend/sql/soassistant_setup.sql` end-to-end on the server (safe to re-run).
       `_fn_SOOrderIntake` now counts DocState 1 + 4 only (DocState 3 is
       always a split copy), takes Invoiced amount from
       `fQtyProcessedLineTotExcl`, and adds `LostQty` / `LostLitres` /
@@ -254,7 +254,7 @@ function is fine, so applying the SQL first causes no downtime.
 Do these in this order: **SQL first, then the app.** (If the backend goes
 first, Sales Order Entry orders placed in between get no source and the
 backfill would label them ORDER_ASSISTANT.)
-- [ ] Re-run `backend/sql/create_views.sql` end-to-end on the server. This release adds:
+- [ ] Re-run `backend/sql/soassistant_setup.sql` end-to-end on the server. This release adds:
       - `cSourceApp` column on `_tb_SOOrderAssistantAudit` (+ automatic
         backfill: CREATE -> ORDER_ASSISTANT, UPDATE -> SALES_ORDER_ENTRY).
       - Contact-log `cSourceApp` relabel `SO_ASSISTANT` -> `ORDER_ASSISTANT` (automatic).
@@ -284,7 +284,7 @@ backfill would label them ORDER_ASSISTANT.)
       suggestions — expected, harmless.
 
 ### SQL — safe to re-run end-to-end
-- [ ] Run `backend/sql/create_views.sql` on the server (SSMS). Adds /
+- [ ] Run `backend/sql/soassistant_setup.sql` on the server (SSMS). Adds /
       updates all views, tables, columns, indexes. Idempotent — guarded
       with `CREATE OR ALTER`, `IF OBJECT_ID IS NULL`, `IF NOT EXISTS` so
       re-running is a no-op where the object already exists.
@@ -350,7 +350,7 @@ backfill would label them ORDER_ASSISTANT.)
         inside the cap. Lift the cap in `_vw_SOCustomerInvoiceHistory`
         if long custom windows become important.
 
-### SQL — one-time backfills (templates live at the bottom of create_views.sql)
+### SQL — one-time backfills (templates live at the bottom of soassistant_setup.sql)
 - [ ] **`dDeliveryDate` backfill** for pre-existing PLACED rows in
       `_tb_SOCustomerContactLog`. The template uses `CROSS APPLY TOP 1`
       against `InvNum`. Preview-count first, then run the UPDATE.
@@ -358,7 +358,7 @@ backfill would label them ORDER_ASSISTANT.)
       `_tb_SOCustomerContactLog`. Same shape (CROSS APPLY TOP 1 on
       `InvNum.AutoIndex` by `OrderNum`). You've got your own saved copy.
 - [ ] **Audit `cUsername` casing fix + Target `iAgentID` backfill**
-      (template at the bottom of `create_views.sql`). Canonicalises
+      (template at the bottom of `soassistant_setup.sql`). Canonicalises
       historical audit/target rows against `_rtblAgents.cAgentName` so
       drift ("Brendas" vs "BrendaS") no longer causes
       Target-measurement misses. Preview-count SELECTs run first; the
@@ -373,7 +373,7 @@ backfill would label them ORDER_ASSISTANT.)
 
 ### Permissions — only on fresh installs
 - [ ] If the backend login has never been used on `[SOAssistant]`, run
-      the GRANT template at the bottom of `create_views.sql` (replace
+      the GRANT template at the bottom of `soassistant_setup.sql` (replace
       `<app_login>` first). Grants `SELECT` on the schema + `INSERT` on
       the three app tables + `UPDATE` on `[BA_00_LPD_CON].dbo.Client`
       (needed for the Customer Sales History maintenance modal). Also
@@ -384,7 +384,7 @@ backfill would label them ORDER_ASSISTANT.)
 - [ ] **Phase 3.1 user-rights foundation**: login is gated on
       `_tb_SOAppUsers` membership. With that table empty on first
       deploy, NOBODY (including you) can log in. Run the bootstrap
-      INSERT template at the bottom of `create_views.sql`:
+      INSERT template at the bottom of `soassistant_setup.sql`:
       1. Find your Evolution agent id:
          `SELECT idAgents, cAgentName FROM [BA_00_LPD_CON].dbo._rtblAgents WHERE cAgentName = '<your-login>';`
       2. Uncomment the `INSERT INTO _tb_SOAppUsers ... VALUES (<id>, 'ADMIN', 1, 'bootstrap');` block and edit the id.
@@ -439,7 +439,7 @@ backfill would label them ORDER_ASSISTANT.)
    options) via Evolution UI first. The `_vw_SO*Options` views read from
    `_rtblUserDict`, so new user-dict entries only appear in the app's
    dropdowns after Evolution has saved them.
-3. **Run `create_views.sql`** in SSMS against `[SOAssistant]`. Verification
+3. **Run `soassistant_setup.sql`** in SSMS against `[SOAssistant]`. Verification
    `SELECT`s at the bottom print row counts — eyeball them.
 4. **Run any one-time backfills** that are listed in Pending deploy.
    Each backfill template:
@@ -458,7 +458,7 @@ backfill would label them ORDER_ASSISTANT.)
    old code: PowerShell carried on after a failed `git pull`.)
 7. **Smoke test** per the checklist above.
 
-### Why `create_views.sql` is always safe to re-run
+### Why `soassistant_setup.sql` is always safe to re-run
 - Views → `CREATE OR ALTER` (overwrites definition only).
 - Tables → `IF OBJECT_ID … IS NULL BEGIN CREATE TABLE` (creates only
   when missing; existing data untouched).
@@ -491,7 +491,7 @@ code pull:
    (which file, which block, in what order, any preview-count to look at
    first).
 2. If the item is a one-time thing, write it as a template at the bottom
-   of `create_views.sql` (commented, with the preview `SELECT` above the
+   of `soassistant_setup.sql` (commented, with the preview `SELECT` above the
    `UPDATE` / `INSERT`).
 3. When you deploy, tick the item off here. Optionally move it under a
    `## Done — YYYY-MM-DD` heading if you want a trail of what shipped

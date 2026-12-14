@@ -5,7 +5,7 @@ Evolution) and by who captured it.
 
 Source of truth is [SOAssistant].dbo._fn_SOOrderIntake(@from, @to): one row
 per order (originals only — split-order copies are excluded there), keyed on
-InvNum_dCreatedDate. See create_views.sql for the counting rules and
+InvNum_dCreatedDate. See soassistant_setup.sql for the counting rules and
 order_intake_checks.sql for the verification queries.
 
 Cost (PERFORMANCE.md): runs on screen open / Refresh / filter change only —

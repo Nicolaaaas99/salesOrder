@@ -4,7 +4,7 @@
 
  Run order:
    1. Check 1 FIRST — confirms the operator column the function uses exists.
-   2. Create / re-create _fn_SOOrderIntake via create_views.sql.
+   2. Create / re-create _fn_SOOrderIntake via soassistant_setup.sql.
    3. Checks 2-4: how often each known risk actually occurs in the data.
    4. Check 5: side-by-side comparison with the original hand-written query
       for one day. Change @d to a recent busy day. 5c is the timing — read

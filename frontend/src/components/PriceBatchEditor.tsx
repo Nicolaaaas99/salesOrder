@@ -30,7 +30,7 @@ import type {
 import { extractErrorMsg, fmtNumber } from "../utils/format";
 import { fmtPrice, floor5 } from "../utils/price";
 import { IncExToggle, vatLabel, type VatMode } from "./IncExToggle";
-import { VatHover, bothVat } from "./VatHover";
+import { VatHover } from "./VatHover";
 import { GroupFilter } from "./GroupFilter";
 import { BatchPropDocs } from "./proposals/PropDocParts";
 import { defaultEvoDate, today } from "../utils/date";
@@ -49,6 +49,7 @@ import {
 } from "../utils/priceAdjust";
 import { DateInput } from "./DateInput";
 import { backdropClose } from "../utils/backdrop";
+import { caretAtStart } from "../utils/gridKeys";
 import { confirmDialog } from "./ConfirmDialog";
 import { OrderSummaryModal } from "./OrderSummaryModal";
 import { AlertOrdersTable, groupAlertLines, type AlertLineLike, type AlertOrder } from "./PriceAlertParts";
@@ -146,6 +147,14 @@ export function PriceBatchEditor({
   const { can } = useAuth();
   const canApprove = can("pricing.approve");
   const editable = batch?.status === "DRAFT" || (batch?.status === "SUBMITTED" && canApprove);
+  // A warehouse fix batch (from Price Alerts → Warehouse Prices, 2026-12-14):
+  // only the flagged price list + item prices can change. No lists added or
+  // removed, no other items or lists priced (the server checks it too).
+  const fixScope = useMemo(
+    () => (batch?.fix_scope ? new Set(batch.fix_scope.map(([l, s]) => key(l, s))) : null),
+    [batch?.fix_scope],
+  );
+  const inScope = (l: number, s: number) => !fixScope || fixScope.has(key(l, s));
   const [returning, setReturning] = useState(false);
 
   const init = useCallback((d: PriceBatchDetail) => {
@@ -269,15 +278,18 @@ export function PriceBatchEditor({
         // buildSave() walks every item, so a hidden price is still saved.
         (!q || it.code.toLowerCase().includes(q) || it.description.toLowerCase().includes(q)
           || (it.item_group ?? "").toLowerCase().includes(q)) &&
-        // A search looks through every item, even with "only items with a
-        // new price" ticked — otherwise searching for an item to price finds nothing.
-        (!changedOnly ||
-          !!q ||
-          (picked.length
-            ? picked.some((l) => parsePrice(entries[key(l, it.stock_id)]?.text ?? "") != null)
-            : rowHasEntry(it.stock_id))),
+        // A warehouse fix batch shows only its flagged items, priced or not.
+        (fixScope
+          ? listIds.some((l) => fixScope.has(key(l, it.stock_id)))
+          : // A search looks through every item, even with "only items with a
+            // new price" ticked — otherwise searching for an item to price finds nothing.
+            !changedOnly ||
+            !!q ||
+            (picked.length
+              ? picked.some((l) => parsePrice(entries[key(l, it.stock_id)]?.text ?? "") != null)
+              : rowHasEntry(it.stock_id))),
     );
-  }, [items, groups, search, changedOnly, rowHasEntry, picked, entries]);
+  }, [items, groups, search, changedOnly, rowHasEntry, picked, entries, fixScope, listIds]);
 
   // The price lists shown as columns: with "Only items with a new price"
   // ticked (and no search), only the lists that HAVE a new price
@@ -285,12 +297,12 @@ export function PriceBatchEditor({
   // each, spread over a ~5,000px grid, so the prices looked missing).
   const gridLists = useMemo(() => {
     if (picked.length) return picked;
-    if (!changedOnly || search.trim()) return listIds;
+    if (fixScope || !changedOnly || search.trim()) return listIds;
     const withPrices = listIds.filter((l) =>
       items.some((it) => parsePrice(entries[key(l, it.stock_id)]?.text ?? "") != null),
     );
     return withPrices.length ? withPrices : listIds;
-  }, [picked, changedOnly, search, listIds, items, entries]);
+  }, [picked, changedOnly, search, listIds, items, entries, fixScope]);
 
   // -- per-cell calculations ---------------------------------------------------
   function cellCalc(it: CatalogItem, listId: number) {
@@ -422,6 +434,36 @@ export function PriceBatchEditor({
     return false;
   }
 
+  // Keyboard path search box <-> price boxes (2026-12-13): Tab / Enter /
+  // Arrow Down in the search box goes to the first New price box; Arrow Up
+  // from the top line (or back from the first box) returns to the search box.
+  const searchRef = useRef<HTMLInputElement>(null);
+  function focusSearch() {
+    searchRef.current?.focus();
+    searchRef.current?.select();
+  }
+  function focusFirstCell(): boolean {
+    for (let r = 0; r < visible.length; r++)
+      for (let col = 0; col < gridLists.length; col++) if (focusCell(r, col)) return true;
+    return false;
+  }
+  /** The next (+1) / previous (-1) price list's New box, wrapping to the
+   *  next / previous line; skips lists the item isn't on. Back from the
+   *  first box goes to the search box. */
+  function moveAcross(rowIdx: number, colIdx: number, step: 1 | -1) {
+    const n = gridLists.length;
+    let r = rowIdx;
+    let col = colIdx;
+    for (let k = 0; k < n * visible.length; k++) {
+      col += step;
+      if (col >= n) { col = 0; r += 1; }
+      if (col < 0) { col = n - 1; r -= 1; }
+      if (r < 0) { focusSearch(); return; }
+      if (r >= visible.length) return;
+      if (focusCell(r, col)) return;
+    }
+  }
+
   /** Type a cell's new price (as the cell's unit / pack choice). Clearing
    *  it removes the cell's new price. */
   function setEntryAs(listId: number, stockId: number, kind: EntryMode, typed: string) {
@@ -462,7 +504,7 @@ export function PriceBatchEditor({
         if (!it) return;
         line.split("\t").forEach((cellText, j) => {
           const listId = gridLists[col + j];
-          if (listId == null || !it.prices[String(listId)]?.has_row) return;
+          if (listId == null || !it.prices[String(listId)]?.has_row || !inScope(listId, it.stock_id)) return;
           next[key(listId, it.stock_id)] = { text: cut5(cellText.trim()), pct: null, ie: vat };
         });
       });
@@ -534,7 +576,7 @@ export function PriceBatchEditor({
     items.forEach((it) =>
       listIds.forEach((l) => {
         const c = cellCalc(it, l);
-        if (c.entered == null || !c.hasRow) return;
+        if (c.entered == null || !c.hasRow || !inScope(l, it.stock_id)) return;
         changes.push({
           price_list_id: l,
           stock_id: it.stock_id,
@@ -1016,15 +1058,31 @@ export function PriceBatchEditor({
           title="Filters the lines by code, description or category. Hidden lines keep their prices and are saved."
           value={search}
           onChange={(e) => setSearch(e.target.value)}
+          ref={searchRef}
+          onKeyDown={(e) => {
+            // Tab / Enter / Arrow Down: straight to the first New price box.
+            if ((e.key === "Tab" && !e.shiftKey) || e.key === "Enter" || e.key === "ArrowDown") {
+              if (focusFirstCell()) e.preventDefault();
+            }
+          }}
         />
         <span className="text-gray-500 whitespace-nowrap" title="Lines shown / all lines. Hidden lines are still saved.">
           {visible.length} of {items.length} lines
         </span>
         <GroupFilter groups={itemGroups} value={groups} onChange={setGroups} />
-        <label className="inline-flex items-center gap-1 cursor-pointer" title="Only lines that have a new price">
-          <input type="checkbox" checked={changedOnly} onChange={(e) => setChangedOnly(e.target.checked)} />
-          New prices only
-        </label>
+        {fixScope ? (
+          <span
+            className="rounded bg-amber-100 px-1.5 py-0.5 text-amber-800 whitespace-nowrap"
+            title={`${batch.no_proposal_reason || "Made from Price Alerts"}: only the flagged prices can change`}
+          >
+            Fix batch: flagged prices only
+          </span>
+        ) : (
+          <label className="inline-flex items-center gap-1 cursor-pointer" title="Only lines that have a new price">
+            <input type="checkbox" checked={changedOnly} onChange={(e) => setChangedOnly(e.target.checked)} />
+            New prices only
+          </label>
+        )}
 
         <span className="mx-1 h-5 w-px bg-gray-200" />
 
@@ -1082,7 +1140,7 @@ export function PriceBatchEditor({
                 <span className="truncate">{listNames[l] ?? l}</span>
                 {newCount[l] > 0 && <span className="rounded-full bg-gray-100 px-1.5 text-[10px] text-gray-600">{newCount[l]}</span>}
               </label>
-              {editable && listIds.length > 1 && (
+              {editable && !fixScope && listIds.length > 1 && (
                 <button
                   type="button"
                   className="text-gray-400 hover:text-red-600"
@@ -1097,7 +1155,7 @@ export function PriceBatchEditor({
           {picked.length === 0 && gridLists.length < listIds.length && (
             <div className="mt-1 text-gray-400">Lists with no new prices are hidden while "New prices only" is ticked.</div>
           )}
-          {editable && (
+          {editable && !fixScope && (
             <div className="mt-1.5 border-t border-gray-100 pt-1.5">
               {listIds.length >= MAX_LISTS_PER_BATCH ? (
                 <span className="text-amber-700">Maximum of {MAX_LISTS_PER_BATCH} price lists reached</span>
@@ -1177,7 +1235,7 @@ export function PriceBatchEditor({
               targetLists.forEach((l) => {
                 const cur = it.prices[String(l)];
                 const curSide = vat === "E" ? cur?.excl : cur?.incl;
-                if (!cur?.has_row || !curSide) return;
+                if (!cur?.has_row || !curSide || !inScope(l, it.stock_id)) return;
                 const m = basis === "row" ? modeOf(it.stock_id, l) : basis;
                 const base = inMode(m, curSide, it.pack_size);
                 upd[key(l, it.stock_id)] = { text: String(adjustPrice(base, pct, step, dir)), pct, ie: vat };
@@ -1345,29 +1403,43 @@ export function PriceBatchEditor({
                     );
                   }
                   const pct = entries[key(l, it.stock_id)]?.pct;
+                  // Warehouse fix batch: only the flagged prices can be typed.
+                  const cellEdit = editable && inScope(l, it.stock_id);
                   return (
                     <Fragment key={l}>
                       <td className={`px-1 py-1 text-center border-l-4 ${colorOf(l).border}`}>
-                        {editable ? (
+                        {cellEdit ? (
                           <ModeToggle mode={c.mode} small onChange={(m) => switchMode([it.stock_id], m, l)} />
                         ) : (
                           <span className="text-gray-600">{c.mode === "P" ? "pack" : "unit"}</span>
                         )}
                       </td>
-                      <td className="px-2 py-1 text-right whitespace-nowrap overflow-hidden">
-                        {c.curUnit != null ? (
-                          <VatHover label="Current" incl={c.cur?.incl} excl={c.cur?.excl} packSize={it.pack_size}>
-                            {fmtPrice(inMode(c.mode, c.curUnit, it.pack_size))}
-                          </VatHover>
-                        ) : "—"}
-                        {polDiffers && (
-                          <div className="text-[10px] text-amber-700 truncate" title="01.HOF_POL has a different price; both get the new price">
-                            01.HOF_POL{" "}
-                            <VatHover label="Current in 01.HOF_POL" {...bothVat(c.cur!.pol_incl!, "I", it.tax_rate)} packSize={it.pack_size}>
-                              {fmtPrice(inMode(c.mode, polSide!, it.pack_size))}
+                      <td className="px-2 py-1 text-right whitespace-nowrap">
+                        <span className="inline-flex items-center justify-end gap-1">
+                          {/* The warehouses' prices differ: an amber dot; click for
+                              both prices (2026-12-14, was a second line under it). */}
+                          {polDiffers && (
+                            <DotPopover dotClass="bg-amber-500" ariaLabel="The warehouses have different prices" width={230}>
+                              <div className="mb-1 font-semibold text-amber-800">Different price per warehouse</div>
+                              <div className="flex justify-between gap-3 font-mono">
+                                <span className="font-sans">01.HOF_MAK</span>
+                                {fmtPrice(inMode(c.mode, c.curUnit ?? 0, it.pack_size))}
+                              </div>
+                              <div className="flex justify-between gap-3 font-mono">
+                                <span className="font-sans">01.HOF_POL</span>
+                                {fmtPrice(inMode(c.mode, polSide!, it.pack_size))}
+                              </div>
+                              <div className="mt-1 text-gray-500">
+                                {c.mode === "P" ? "Pack" : "Unit"} prices, {c.ie === "E" ? "excl" : "incl"} VAT. Both warehouses get the new price.
+                              </div>
+                            </DotPopover>
+                          )}
+                          {c.curUnit != null ? (
+                            <VatHover label="Current" incl={c.cur?.incl} excl={c.cur?.excl} packSize={it.pack_size}>
+                              {fmtPrice(inMode(c.mode, c.curUnit, it.pack_size))}
                             </VatHover>
-                          </div>
-                        )}
+                          ) : "—"}
+                        </span>
                       </td>
                       <td className="px-1 py-1 text-right">
                         <div className="flex items-center justify-end gap-1">
@@ -1384,7 +1456,11 @@ export function PriceBatchEditor({
                           mode={c.mode}
                           packSize={it.pack_size}
                         />
-                        {editable ? (
+                        {editable && !cellEdit ? (
+                          <span className="text-gray-300" title="Not part of this fix: this price stays as it is">
+                            —
+                          </span>
+                        ) : editable ? (
                           <input
                             data-pcell={`${rowIdx}:${colIdx}`}
                             className={`cell-input num ${big ? "!bg-amber-50 !border-amber-400 font-semibold" : c.entered != null ? "!bg-blue-50 !border-blue-400 font-semibold !text-blue-900" : ""}`}
@@ -1406,27 +1482,24 @@ export function PriceBatchEditor({
                                 // (after the last list, the first list on the
                                 // next line); Shift+Tab goes back.
                                 e.preventDefault();
-                                // Skips lists the item isn't on (no box).
-                                const n = gridLists.length;
-                                const step = e.shiftKey ? -1 : 1;
-                                let r = rowIdx;
-                                let col = colIdx;
-                                for (let k = 0; k < n * 3; k++) {
-                                  col += step;
-                                  if (col >= n) { col = 0; r += 1; }
-                                  if (col < 0) { col = n - 1; r -= 1; }
-                                  if (r < 0 || r >= visible.length) break;
-                                  if (focusCell(r, col)) break;
-                                }
+                                moveAcross(rowIdx, colIdx, e.shiftKey ? -1 : 1);
+                              } else if (e.key === "ArrowLeft" && caretAtStart(e.currentTarget)) {
+                                // Left: the previous list's New box, unless the
+                                // cursor is inside a typed price (then it moves
+                                // the cursor, as normal).
+                                e.preventDefault();
+                                moveAcross(rowIdx, colIdx, -1);
                               } else if (e.key === "Enter" || e.key === "ArrowDown" || e.key === "ArrowUp") {
                                 // Same column, the line below / above, like Excel;
                                 // lines the item isn't priced on (no box) are skipped.
+                                // Up from the top line: the search box.
                                 // Moving only moves focus: no value changes.
                                 e.preventDefault();
                                 const step = e.key === "ArrowUp" ? -1 : 1;
                                 for (let r = rowIdx + step; r >= 0 && r < visible.length; r += step) {
-                                  if (focusCell(r, colIdx)) break;
+                                  if (focusCell(r, colIdx)) return;
                                 }
+                                if (step < 0) focusSearch();
                               }
                             }}
                           />
@@ -1496,7 +1569,9 @@ export function PriceBatchEditor({
             switchMode(rows.map((r) => r.stockId), mode, listId);
             setEntries((prev) => {
               const next = { ...prev };
-              rows.forEach((r) => (next[key(listId, r.stockId)] = { text: String(r.price), pct: null, ie: vat }));
+              rows.forEach((r) => {
+                if (inScope(listId, r.stockId)) next[key(listId, r.stockId)] = { text: String(r.price), pct: null, ie: vat };
+              });
               return next;
             });
             setDirty(true);
